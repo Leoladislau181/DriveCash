@@ -1,0 +1,1221 @@
+import React, { useMemo, useState, useEffect } from 'react';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, getMostUsedVehicleId, cn } from '@/lib/utils';
+import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal } from '@/types';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfDay, isSameDay } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
+
+import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp } from 'lucide-react';
+import { Modal } from '@/components/ui/modal';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { CustomSelect } from '@/components/ui/custom-select';
+import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { docToCalculatorGoal, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import { PremiumModal } from '@/components/premium-modal';
+import { OnboardingGuide } from '@/components/onboarding-guide';
+import { useFeatures } from '@/contexts/FeatureContext';
+import { InstallPWAButton } from '@/components/InstallPWAButton';
+
+interface DashboardProps {
+  lancamentos: Lancamento[];
+  categorias: Categoria[];
+  vehicles: Vehicle[];
+  manutencoes: Manutencao[];
+  refetch: () => void;
+  user: User;
+  onNavigate?: (tab: string) => void;
+  onNavigateToNewVehicle?: () => void;
+  onNavigateToNewCategory?: () => void;
+}
+
+export function Dashboard({ 
+  lancamentos, 
+  categorias, 
+  vehicles, 
+  manutencoes, 
+  refetch, 
+  user, 
+  onNavigate,
+  onNavigateToNewVehicle,
+  onNavigateToNewCategory
+}: DashboardProps) {
+  const { preferences } = useFeatures();
+  const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
+  const [premiumFeatureName, setPremiumFeatureName] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const now = new Date();
+  const start = startOfMonth(now);
+  const end = endOfMonth(now);
+
+  const [monthsFilter, setMonthsFilter] = useState<number>(6);
+  const [showFilter, setShowFilter] = useState(false);
+  const [quickEntryOpen, setQuickEntryOpen] = useState(false);
+  const [quickValueStr, setQuickValueStr] = useState('');
+  const [quickKM, setQuickKM] = useState('');
+  const [quickPricePerLiterStr, setQuickPricePerLiterStr] = useState('');
+  const [quickFuelType, setQuickFuelType] = useState<FuelType | null>(null);
+  const [quickVehicleId, setQuickVehicleId] = useState('');
+  const [quickIsFullTank, setQuickIsFullTank] = useState(true);
+  const [quickLoading, setQuickLoading] = useState(false);
+
+  // Income Entry States
+  const [incomeEntryOpen, setIncomeEntryOpen] = useState(false);
+  const [incomeValueStr, setIncomeValueStr] = useState('');
+  const [incomeCategoryId, setIncomeCategoryId] = useState('');
+  const [incomeVehicleId, setIncomeVehicleId] = useState('');
+  const [incomeLoading, setIncomeLoading] = useState(false);
+
+  // Auto-fill states for Quick Refuel
+  const [isQuickOdometerManuallyEdited, setIsQuickOdometerManuallyEdited] = useState(false);
+
+  const [performModalOpen, setPerformModalOpen] = useState(false);
+  const [performManutencao, setPerformManutencao] = useState<Manutencao | null>(null);
+  const [performVehicle, setPerformVehicle] = useState<Vehicle | null>(null);
+  const [performDate, setPerformDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [performKm, setPerformKm] = useState('');
+  const [performValueStr, setPerformValueStr] = useState('');
+  const [performObs, setPerformObs] = useState('');
+  const [performLoading, setPerformLoading] = useState(false);
+
+  const hasVehicles = vehicles.length > 0;
+  const hasCategories = categorias.some(c => !c.is_system_default);
+  const hasTransactions = lancamentos.length > 0;
+
+  const daysUntilPremiumExpires = useMemo(() => {
+    if (!user.premium_until || user.premium_status !== 'active') return null;
+    const expiryDate = parseLocalDate(user.premium_until);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    expiryDate.setHours(0, 0, 0, 0);
+    const diffTime = expiryDate.getTime() - today.getTime();
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    return diffDays < 0 ? null : diffDays;
+  }, [user.premium_until, user.premium_status]);
+
+  useEffect(() => {
+    if (vehicles.length > 0 && quickEntryOpen) {
+      const mostUsedId = getMostUsedVehicleId(vehicles, lancamentos);
+      setQuickVehicleId(mostUsedId);
+    }
+  }, [vehicles, lancamentos, quickEntryOpen]);
+
+  useEffect(() => {
+    if (quickEntryOpen && quickVehicleId) {
+      const vehicle = vehicles.find(v => v.id === quickVehicleId);
+      if (vehicle) {
+        if (vehicle.fuel_type && vehicle.fuel_type !== 'flex') {
+          setQuickFuelType(vehicle.fuel_type);
+        } else {
+          // If flex or undefined, look for the last refueling of this vehicle to pre-select
+          const lastRefueling = lancamentos
+            .filter(l => l.vehicle_id === quickVehicleId && l.fuel_type)
+            .sort((a,b) => {
+              const dateA = parseLocalDate(a.data).getTime();
+              const dateB = parseLocalDate(b.data).getTime();
+              if (dateA !== dateB) return dateB - dateA;
+              return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+            })[0];
+          
+          if (lastRefueling) {
+            setQuickFuelType(lastRefueling.fuel_type as FuelType);
+          } else if (vehicle.fuel_type === 'flex') {
+            setQuickFuelType('gasolina'); // Default for flex if no history
+          } else {
+             setQuickFuelType(null);
+          }
+        }
+      }
+    }
+  }, [quickEntryOpen, quickVehicleId, vehicles, lancamentos]);
+
+  useEffect(() => {
+    // Set default based on screen size on initial load
+    if (window.innerWidth < 768) {
+      setMonthsFilter(3);
+    }
+  }, []);
+
+  const {
+    suggestedPricePerLiter: quickSuggestedPricePerLiter,
+    suggestedOdometer: quickSuggestedOdometer,
+    setLastAutoFillTrigger: setLastQuickAutoFillTrigger
+  } = useFuelAutoFill({
+    vehicleId: quickVehicleId,
+    fuelType: quickFuelType,
+    lancamentos,
+    vehicles,
+    isActive: quickEntryOpen && quickVehicleId !== '',
+    valorStr: quickValueStr,
+    pricePerLiterStr: quickPricePerLiterStr,
+    isOdometerManuallyEdited: isQuickOdometerManuallyEdited
+  });
+
+  useEffect(() => {
+    if (quickSuggestedPricePerLiter !== null) {
+      setQuickPricePerLiterStr(quickSuggestedPricePerLiter);
+    }
+  }, [quickSuggestedPricePerLiter]);
+
+  useEffect(() => {
+    if (quickSuggestedOdometer !== null) {
+      setQuickKM(quickSuggestedOdometer);
+    }
+  }, [quickSuggestedOdometer]);
+
+  const [activeGoals, setActiveGoals] = useState<CalculatorGoal[]>([]);
+  const [expandedGoalId, setExpandedGoalId] = useState<string | null>(null);
+
+  const toggleGoalCollapse = (id: string) => {
+    setExpandedGoalId(prev => prev === id ? null : id);
+  };
+
+  useEffect(() => {
+    const fetchActiveGoals = async () => {
+      if (!user.id) return;
+
+      try {
+        const todayStr = format(new Date(), 'yyyy-MM-dd');
+        let snap;
+        try {
+          snap = await getDocs(query(collection(db, 'calculator_goals'), where('user_id', '==', user.id), limit(50)));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.LIST, 'calculator_goals');
+        }
+        const vehMap = new Map(vehicles.map((v) => [v.id, v]));
+        const goals = (snap?.docs || [])
+          .map((d) => {
+            const goal = docToCalculatorGoal(d.id, d.data());
+            goal.vehicles = vehMap.get(goal.vehicle_id);
+            return goal;
+          })
+          .filter((g) => g.start_date <= todayStr && g.end_date >= todayStr);
+
+        setActiveGoals(goals);
+      } catch {
+        // Error already logged by handleFirestoreError
+      }
+    };
+
+    void fetchActiveGoals();
+  }, [user.id, vehicles]);
+
+  const isVisibleTime = useMemo(() => {
+    const hours = new Date().getHours();
+    return hours >= 12;
+  }, []);
+
+  const stats = useMemo(() => {
+    let receitasMes = 0;
+    let despesasMes = 0;
+    let saldoGeral = 0;
+
+    lancamentos.forEach((l) => {
+      const valor = Number(l.valor);
+      const data = parseLocalDate(l.data);
+      const isCurrentMonth = isWithinInterval(data, { start, end });
+
+      if (l.tipo === 'receita') {
+        saldoGeral += valor;
+        if (isCurrentMonth) receitasMes += valor;
+      } else if (l.tipo === 'despesa') {
+        saldoGeral -= valor;
+        if (isCurrentMonth) despesasMes += valor;
+      }
+    });
+
+    return {
+      receitasMes,
+      despesasMes,
+      lucroLiquido: receitasMes - despesasMes,
+      saldoGeral,
+    };
+  }, [lancamentos, start, end]);
+
+  const handleQuickEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!quickValueStr || !quickKM) return;
+
+    if (!isPremium(user)) {
+      const currentMonth = new Date().getMonth();
+      const currentYear = new Date().getFullYear();
+      const transactionsThisMonth = lancamentos.filter(l => {
+        const d = parseLocalDate(l.data);
+        return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+      });
+
+      if (transactionsThisMonth.length >= 50) {
+        setPremiumFeatureName('Lançamentos Ilimitados');
+        setIsPremiumModalOpen(true);
+        return;
+      }
+    }
+
+    const valorNum = parseCurrency(quickValueStr);
+    if (valorNum <= 0) {
+      setErrorMsg('O valor deve ser maior que zero.');
+      return;
+    }
+
+    const fuelCategory = categorias.find(c => c.nome.toLowerCase().includes('combustível') || c.nome.toLowerCase().includes('fuel'));
+    const selectedVehicle = vehicles.find(v => v.id === quickVehicleId);
+
+    if (!fuelCategory) {
+      setErrorMsg('Categoria "Combustível" não encontrada. Por favor, crie uma categoria de despesa com esse nome primeiro nas configurações.');
+      return;
+    }
+
+    if (!selectedVehicle) {
+      setErrorMsg('Selecione um veículo.');
+      return;
+    }
+
+    const pricePerLiter = parseCurrency(quickPricePerLiterStr);
+    let fuelLiters = null;
+    if (pricePerLiter > 0) {
+      fuelLiters = valorNum / pricePerLiter;
+    }
+
+    setQuickLoading(true);
+    try {
+      try {
+        await addDoc(collection(db, 'lancamentos'), {
+          ...sanitizeLancamentoInput({
+            user_id: user.id,
+            tipo: 'despesa',
+            categoria_id: fuelCategory.id,
+            vehicle_id: selectedVehicle.id,
+            valor: valorNum,
+            data: format(new Date(), 'yyyy-MM-dd'),
+            odometer: Number(quickKM),
+            fuel_price_per_liter: pricePerLiter > 0 ? pricePerLiter : undefined,
+            fuel_liters: fuelLiters ?? undefined,
+            fuel_type: quickFuelType || undefined,
+            is_full_tank: quickIsFullTank,
+            observacao: 'Abastecimento',
+          }),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+      }
+
+      setQuickValueStr('');
+      setQuickKM('');
+      setQuickPricePerLiterStr('');
+      setQuickFuelType(null);
+      setQuickIsFullTank(true);
+      setQuickEntryOpen(false);
+      refetch();
+    } catch {
+      setErrorMsg('Erro ao registrar abastecimento.');
+    } finally {
+      setQuickLoading(false);
+    }
+  };
+
+  const chartData = useMemo(() => {
+    const data = [];
+    for (let i = monthsFilter - 1; i >= 0; i--) {
+      const targetMonth = subMonths(now, i);
+      const monthStart = startOfMonth(targetMonth);
+      const monthEnd = endOfMonth(targetMonth);
+
+      let receitas = 0;
+      let despesas = 0;
+
+      lancamentos.forEach((l) => {
+        const valor = Number(l.valor);
+        const dataLancamento = parseLocalDate(l.data);
+        if (isWithinInterval(dataLancamento, { start: monthStart, end: monthEnd })) {
+          if (l.tipo === 'receita') receitas += valor;
+          else despesas += valor;
+        }
+      });
+
+      data.push({
+        name: format(targetMonth, 'MMM/yy', { locale: ptBR }).toUpperCase(),
+        Receitas: receitas,
+        Despesas: despesas,
+      });
+    }
+    return data;
+  }, [lancamentos, monthsFilter, now]);
+
+  const maintenanceAlerts = useMemo(() => {
+    const alerts: { vehicle: Vehicle; manutencao: Manutencao; kmFaltante: number; status: 'warning' | 'danger'; currentOdometer: number }[] = [];
+    
+    manutencoes.forEach(m => {
+      const vehicle = vehicles.find(v => v.id === m.vehicle_id);
+      if (!vehicle) return;
+
+      // Find current odometer for this vehicle
+      const vLancamentos = lancamentos.filter(l => l.vehicle_id === vehicle.id && l.odometer);
+      let currentOdometer = vehicle.initial_odometer;
+      
+      if (vLancamentos.length > 0) {
+        currentOdometer = Math.max(...vLancamentos.map(l => l.odometer || 0), currentOdometer);
+      }
+
+      const kmProximaManutencao = m.ultimo_km_realizado + m.intervalo_km;
+      const kmFaltante = kmProximaManutencao - currentOdometer;
+
+      if (kmFaltante <= 0) {
+        alerts.push({ vehicle, manutencao: m, kmFaltante, status: 'danger', currentOdometer });
+      } else if (kmFaltante <= (m.aviso_km_antes || 1000)) {
+        alerts.push({ vehicle, manutencao: m, kmFaltante, status: 'warning', currentOdometer });
+      }
+    });
+
+    return alerts.sort((a, b) => a.kmFaltante - b.kmFaltante);
+  }, [manutencoes, vehicles, lancamentos]);
+
+  const handleOpenPerform = (alert: any) => {
+    setPerformManutencao(alert.manutencao);
+    setPerformVehicle(alert.vehicle);
+    setPerformDate(format(new Date(), 'yyyy-MM-dd'));
+    setPerformKm(alert.currentOdometer.toString());
+    setPerformValueStr('');
+    setPerformObs(`Manutenção: ${alert.manutencao.tipo}`);
+    setPerformModalOpen(true);
+  };
+
+  const handleConfirmPerform = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!performManutencao || !performVehicle || !performKm || !performValueStr || !performDate) return;
+
+    const valorNum = parseCurrency(performValueStr);
+    if (valorNum <= 0) {
+      setErrorMsg('O valor deve ser maior que zero.');
+      return;
+    }
+
+    const maintCategory = categorias.find(c => c.nome.toLowerCase().includes('manuten'));
+    if (!maintCategory) {
+      setErrorMsg('Categoria "Manutenção" não encontrada. Por favor, crie uma categoria de despesa com esse nome primeiro nas configurações.');
+      return;
+    }
+
+    setPerformLoading(true);
+    try {
+      try {
+        await updateDoc(doc(db, 'manutencoes', performManutencao.id), {
+          ultimo_km_realizado: Math.max(0, Number(performKm) || 0),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `manutencoes/${performManutencao.id}`);
+      }
+
+      try {
+        await addDoc(collection(db, 'lancamentos'), {
+          ...sanitizeLancamentoInput({
+            user_id: user.id,
+            tipo: 'despesa',
+            categoria_id: maintCategory.id,
+            vehicle_id: performVehicle.id,
+            valor: valorNum,
+            data: performDate,
+            odometer: Number(performKm),
+            observacao: performObs,
+          }),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+      }
+
+      setPerformModalOpen(false);
+      refetch();
+    } catch {
+      setErrorMsg('Erro ao registrar manutenção.');
+    } finally {
+      setPerformLoading(false);
+    }
+  };
+
+  const handleIncomeEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    const valorNum = parseCurrency(incomeValueStr);
+    if (valorNum <= 0) {
+      setErrorMsg('O valor deve ser maior que zero.');
+      return;
+    }
+
+    if (!incomeCategoryId) {
+      setErrorMsg('Selecione uma categoria.');
+      return;
+    }
+
+    setIncomeLoading(true);
+    try {
+      try {
+        await addDoc(collection(db, 'lancamentos'), {
+          ...sanitizeLancamentoInput({
+            user_id: user.id,
+            tipo: 'receita',
+            categoria_id: incomeCategoryId,
+            valor: valorNum,
+            data: format(new Date(), 'yyyy-MM-dd'),
+            vehicle_id: incomeVehicleId || undefined,
+            observacao: 'Lançamento de ganhos',
+          }),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+      }
+
+      setIncomeEntryOpen(false);
+      setIncomeValueStr('');
+      refetch();
+    } catch {
+      setErrorMsg('Erro ao salvar ganhos.');
+    } finally {
+      setIncomeLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {daysUntilPremiumExpires !== null && daysUntilPremiumExpires <= 1 && daysUntilPremiumExpires >= 0 && (
+        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-in fade-in slide-in-from-top-2">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-amber-100 dark:bg-amber-900/50 rounded-full shrink-0">
+              <Clock className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+            </div>
+            <div>
+              <h4 className="font-bold text-amber-800 dark:text-amber-300">
+                Sua assinatura Premium vence {daysUntilPremiumExpires === 0 ? 'hoje' : `em ${daysUntilPremiumExpires} dia${daysUntilPremiumExpires > 1 ? 's' : ''}`}!
+              </h4>
+              <p className="text-sm text-amber-700 dark:text-amber-400/80 mt-0.5">
+                Renove agora para não perder o acesso aos recursos exclusivos.
+              </p>
+            </div>
+          </div>
+          <Button 
+            onClick={() => onNavigate && onNavigate('premium')}
+            className="w-full sm:w-auto bg-amber-600 hover:bg-amber-700 text-white shrink-0"
+          >
+            Renovar Agora
+          </Button>
+        </div>
+      )}
+
+      <InstallPWAButton />
+
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Resumo</h2>
+        <div className="flex items-center gap-2">
+          <Button 
+            onClick={() => {
+              setQuickEntryOpen(true);
+              setIsQuickOdometerManuallyEdited(false);
+              setLastQuickAutoFillTrigger('');
+            }}
+            className="bg-[#F59E0B] hover:bg-[#D97706] text-white shadow-sm gap-2"
+          >
+            <Fuel className="h-4 w-4" />
+            <span className="hidden sm:inline">Abastecer</span>
+            <span className="sm:hidden">Abastecer</span>
+          </Button>
+        </div>
+      </div>
+
+      {!hasVehicles ? (
+        <OnboardingGuide
+          step="vehicle"
+          title="Cadastre seu primeiro veículo"
+          description="Para começar a controlar seus gastos, adicione o carro ou moto que você utiliza."
+          onClick={() => onNavigateToNewVehicle ? onNavigateToNewVehicle() : (onNavigate && onNavigate('veiculos'))}
+          buttonText="Adicionar Veículo"
+        />
+      ) : !hasCategories ? (
+        <OnboardingGuide
+          step="category"
+          title="Crie suas categorias"
+          description="Organize suas finanças! Crie categorias personalizadas como 'Alimentação' ou 'Impostos'."
+          onClick={() => onNavigateToNewCategory ? onNavigateToNewCategory() : (onNavigate && onNavigate('categorias'))}
+          buttonText="Criar Categoria"
+        />
+      ) : !hasTransactions ? (
+        <OnboardingGuide
+          step="transaction"
+          title="Registre seu primeiro lançamento"
+          description="Tudo pronto! Agora é só registrar seu primeiro gasto ou ganho para ver os gráficos."
+          onClick={() => onNavigate && onNavigate('lancamentos')}
+          buttonText="Novo Lançamento"
+        />
+      ) : null}
+
+      {maintenanceAlerts.length > 0 && preferences.alerta_manutencao && isPremium(user) && (
+        <div className="grid grid-cols-1 gap-3">
+          {maintenanceAlerts.map((alert, idx) => (
+            <div 
+              key={idx} 
+              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border ${
+                alert.status === 'danger' 
+                  ? 'bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800/50' 
+                  : 'bg-yellow-50 border-yellow-200 dark:bg-yellow-900/20 dark:border-yellow-800/50'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <AlertTriangle className={`h-6 w-6 shrink-0 ${alert.status === 'danger' ? 'text-red-500 dark:text-red-400' : 'text-yellow-500 dark:text-yellow-400'}`} />
+                <div>
+                  <h4 className={`font-bold ${alert.status === 'danger' ? 'text-red-800 dark:text-red-300' : 'text-yellow-800 dark:text-yellow-300'}`}>
+                    {alert.status === 'danger' ? 'Manutenção Atrasada!' : 'Atenção: Manutenção Próxima'}
+                  </h4>
+                  <p className={`text-sm ${alert.status === 'danger' ? 'text-red-600 dark:text-red-400' : 'text-yellow-700 dark:text-yellow-400'}`}>
+                    {alert.manutencao.tipo} do veículo <strong>{alert.vehicle.name}</strong>. 
+                    {alert.status === 'danger' 
+                      ? ` Passou ${Math.abs(alert.kmFaltante).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} km do limite.` 
+                      : ` Faltam apenas ${alert.kmFaltante.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} km.`}
+                  </p>
+                </div>
+              </div>
+              <Button 
+                onClick={() => handleOpenPerform(alert)}
+                className={`shrink-0 self-start sm:self-auto ${alert.status === 'danger' ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-yellow-600 hover:bg-yellow-700 text-white'}`}
+              >
+                <CheckCircle className="h-4 w-4 mr-2" />
+                Realizar
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
+        <Card 
+          onClick={() => onNavigate && onNavigate('lancamentos')}
+          className="col-span-2 lg:col-span-1 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 relative cursor-pointer active:scale-[0.98] group overflow-hidden"
+        >
+          <div className="flex items-center justify-center sm:block p-4 sm:p-0">
+            {/* Mobile-only larger arrow */}
+            <div className="sm:hidden pr-4">
+              <ChevronRight className="h-10 w-10 text-[#F59E0B]" />
+            </div>
+
+            <div className="flex-1 text-left sm:text-center">
+              <CardHeader className="flex flex-row items-center justify-start sm:justify-center gap-2 space-y-0 p-0 sm:pt-4 sm:pb-2">
+                <DollarSign className={`h-5 w-5 sm:h-6 sm:w-6 ${stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'}`} />
+                <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Saldo Total</CardTitle>
+              </CardHeader>
+              <CardContent className="p-0 sm:px-2 sm:pb-4">
+                <div
+                  className={`text-xl sm:text-4xl font-bold break-words ${
+                    stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(stats.lucroLiquido)}
+                </div>
+              </CardContent>
+            </div>
+          </div>
+
+          {/* Bottom Right Corner: Extrato + Arrow (Desktop) / Extrato only (Mobile) */}
+          <div className="absolute bottom-2 right-3 flex items-center gap-1 group-hover:scale-110 transition-transform origin-right">
+            <span className="text-[10px] text-[#F59E0B] font-bold uppercase underline decoration-2 underline-offset-4">Extrato</span>
+            <ChevronRight className="hidden sm:block h-4 w-4 text-[#F59E0B]" />
+          </div>
+        </Card>
+
+        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-3 sm:py-4">
+          <CardHeader className="flex flex-row items-center justify-center gap-2 space-y-0 pb-1 sm:pb-2">
+            <ArrowUpCircle className="h-5 w-5 sm:h-6 sm:w-6 text-[#059568] dark:text-[#10B981]" />
+            <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Ganhos</CardTitle>
+          </CardHeader>
+          <CardContent className="px-1 sm:px-2">
+            <div className="text-base sm:text-3xl font-bold text-[#059568] dark:text-[#10B981] break-words px-1">
+              {formatCurrency(stats.receitasMes)}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-3 sm:py-4">
+          <CardHeader className="flex flex-row items-center justify-center gap-2 space-y-0 pb-1 sm:pb-2">
+            <ArrowDownCircle className="h-5 w-5 sm:h-6 sm:w-6 text-[#EF4444] dark:text-[#F87171]" />
+            <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Gastos</CardTitle>
+          </CardHeader>
+          <CardContent className="px-1 sm:px-2">
+            <div className="text-base sm:text-3xl font-bold text-[#EF4444] dark:text-[#F87171] break-words px-1">
+              {formatCurrency(stats.despesasMes)}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card className="col-span-3 border-none shadow-sm bg-white dark:bg-gray-900">
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="text-lg font-semibold text-gray-900 dark:text-gray-100">Comparativo Mensal</CardTitle>
+          <div className="relative">
+            <Button 
+              variant="ghost" 
+              size="icon" 
+              onClick={() => setShowFilter(!showFilter)} 
+              className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+            >
+              <Filter className="h-4 w-4" />
+            </Button>
+            {showFilter && (
+              <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-100 dark:border-gray-700 z-10 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="py-1">
+                  {[3, 6, 12].map((months) => (
+                    <button
+                      key={months}
+                      onClick={() => {
+                        setMonthsFilter(months);
+                        setShowFilter(false);
+                      }}
+                      className={`block w-full text-left px-4 py-2.5 text-sm transition-colors ${
+                        monthsFilter === months 
+                          ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 font-medium' 
+                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      Últimos {months} meses
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="pl-0 pr-2">
+          <div className="h-[280px] sm:h-[300px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={chartData} margin={{ top: 20, right: 10, left: -20, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-gray-200 dark:text-gray-800" />
+                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: 'currentColor', fontSize: 10 }} className="text-gray-500 dark:text-gray-400" dy={10} />
+                <YAxis
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value) => `v.${(value/1000).toFixed(0)}k`}
+                  tick={{ fill: 'currentColor', fontSize: 10 }}
+                  className="text-gray-500 dark:text-gray-400"
+                  dx={0}
+                />
+                <Tooltip
+                  formatter={(value: number) => formatCurrency(value)}
+                  cursor={{ fill: 'currentColor', opacity: 0.1 }}
+                  contentStyle={{ 
+                    borderRadius: '12px', 
+                    border: 'none', 
+                    boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)', 
+                    backgroundColor: '#FFFFFF',
+                    color: '#000000'
+                  }}
+                  itemStyle={{ color: '#000000' }}
+                  labelStyle={{ color: '#000000', fontWeight: 'bold' }}
+                />
+                <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
+                <Bar dataKey="Receitas" fill="#059568" radius={[6, 6, 0, 0]} maxBarSize={50} />
+                <Bar dataKey="Despesas" fill="#EF4444" radius={[6, 6, 0, 0]} maxBarSize={50} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </CardContent>
+      </Card>
+
+      {isVisibleTime && activeGoals.length > 0 && (
+        <div className="space-y-4 pt-2">
+          <div className="flex items-center justify-between px-1">
+            <div className="flex items-center gap-2">
+              <Target className="h-5 w-5 text-[#F59E0B]" />
+              <h3 className="text-lg font-black text-gray-900 dark:text-gray-100 uppercase tracking-tight">Análise de Meta Diária</h3>
+            </div>
+            <div className="flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-lg border border-emerald-100 dark:border-emerald-800/50">
+              <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase">Em Tempo Real</span>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            {activeGoals.map(goal => {
+              const vehicle = goal.vehicles;
+              const daysInMode = goal.mode === 'weekly' ? 7 : 30;
+              const todayStr = format(new Date(), 'yyyy-MM-dd');
+              
+              // Filter data specifically for today and this vehicle
+              const vehicleLancamentosToday = lancamentos.filter(l => l.data?.startsWith(todayStr));
+
+              // 1. Ganho Bruto (Meta vs Real)
+              const metaGross = goal.daily_gross_target;
+              const realGross = vehicleLancamentosToday
+                .filter(l => l.tipo === 'receita' && (!l.vehicle_id || l.vehicle_id === goal.vehicle_id))
+                .reduce((acc, l) => acc + Number(l.valor || 0), 0);
+
+              // 2. KM (Meta vs Real)
+              const metaKM = goal.km_per_day;
+              const realKM = vehicleLancamentosToday
+                .filter(l => l.vehicle_id === goal.vehicle_id)
+                .reduce((acc, l) => acc + Number(l.km_rodados || 0), 0);
+
+              // 3. Receita/KM (Meta vs Real)
+              const metaRevKm = goal.min_price_per_km;
+              const realRevKm = realKM > 0 ? realGross / realKM : 0;
+
+              // 4. Custo Estimado (Meta vs Real)
+              // Fixed: Pro-rata of Rent, Maint and Other Fixed from Goal
+              const dailyRent = (vehicle?.contract_value || 0) / 30;
+              const dailyMaint = (vehicle?.maintenance_reserve || 0) / 30;
+              const dailyOtherFixed = (goal.other_fixed || 0) / daysInMode;
+              const fixedDailyBase = dailyRent + dailyMaint + dailyOtherFixed;
+              
+              const fuelCostPerKm = goal.consumption > 0 ? goal.fuel_price / goal.consumption : 0;
+              
+              const metaFuel = metaKM * fuelCostPerKm;
+              const metaCost = metaFuel + fixedDailyBase;
+
+              const realFuel = realKM * fuelCostPerKm;
+              
+              // Real Other Expenses: Today's expenses not related to Fuel/Rent/Maint categories
+              const realOtherExpenses = vehicleLancamentosToday.filter(l => {
+                if (l.tipo !== 'despesa') return false;
+                if (l.vehicle_id && l.vehicle_id !== goal.vehicle_id) return false;
+                const catName = l.categorias?.nome?.toLowerCase() || '';
+                return !(catName.includes('combust') || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
+              }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
+
+              const realCost = realFuel + fixedDailyBase + realOtherExpenses;
+
+              const metaProfit = goal.profit_goal / daysInMode;
+              const realProfit = realGross - realCost;
+
+              // Progress based on costs vs revenue logic requested by user
+              let barColor = "bg-red-500";
+              let barWidth = 0;
+              let barLabelPercent = "0";
+
+              if (realGross < realCost) {
+                // Phase 1: Zone Red (Paying off costs)
+                // If revenue is 0, we still need to pay 100% of costs (bar is 100% red).
+                // If revenue == cost, bar is 0% red.
+                const remainingCost = realCost > 0 ? ((realCost - realGross) / realCost) * 100 : 0;
+                barWidth = Math.min(100, Math.max(0, remainingCost));
+                barColor = "bg-red-500";
+                barLabelPercent = `-${barWidth.toFixed(0)}`;
+              } else {
+                // Phase 2: Zone Yellow/Green (Building profit)
+                const visibleProfit = realGross - realCost; 
+                const profitProgressRaw = metaProfit > 0 ? (visibleProfit / metaProfit) * 100 : 0;
+                barWidth = Math.min(100, Math.max(0, profitProgressRaw));
+                barColor = visibleProfit >= metaProfit ? "bg-emerald-500" : "bg-amber-500";
+                barLabelPercent = `${profitProgressRaw.toFixed(0)}`;
+              }
+
+              const isExpanded = expandedGoalId === goal.id;
+              const isCollapsed = !isExpanded;
+              const allGoalsMet = realGross >= metaGross && 
+                                 realKM >= metaKM && 
+                                 realRevKm >= metaRevKm && 
+                                 realCost <= metaCost;
+
+              const goalStart = parseLocalDate(goal.start_date);
+              const goalEnd = parseLocalDate(goal.end_date);
+              const goalType = goal.mode === 'weekly' ? 'Semanal' : 'Mensal';
+
+              return (
+                <Card key={goal.id} className="border-none shadow-md bg-white dark:bg-gray-900 overflow-hidden rounded-3xl relative group">
+                  <CardContent className="p-0">
+                    {/* Header with Vehicle Info */}
+                    <div 
+                      className="px-4 py-4 border-b border-gray-100 dark:border-gray-800 bg-gray-50/30 dark:bg-gray-800/20 flex items-center justify-between cursor-pointer hover:bg-gray-100/50 dark:hover:bg-gray-800/40 transition-colors gap-2"
+                      onClick={() => toggleGoalCollapse(goal.id)}
+                    >
+                      <div className="flex items-center gap-2 overflow-hidden whitespace-nowrap min-w-0">
+                        <Car className="h-4 w-4 text-gray-400 shrink-0" />
+                        <span className="text-[10px] sm:text-[11px] font-black text-gray-900 dark:text-gray-100 uppercase tracking-widest truncate">
+                          {vehicle?.name}
+                          <span className="hidden sm:inline text-gray-400 font-bold ml-1">
+                            • {vehicle?.plate}
+                          </span>
+                          <span className="text-indigo-500 mx-1.5 font-bold">
+                            • {goalType}
+                          </span>
+                          <span className="text-gray-500 font-bold">
+                            • {format(goalStart, "dd/MM", { locale: ptBR })}
+                            <span className="hidden sm:inline">
+                              {' '}até {format(goalEnd, "dd/MM", { locale: ptBR })}
+                            </span>
+                          </span>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 ml-2">
+                        {isCollapsed ? <ChevronDown className="h-4 w-4 text-gray-400" /> : <ChevronUp className="h-4 w-4 text-gray-400" />}
+                      </div>
+                    </div>
+
+                    {isCollapsed ? (
+                      /* Collapsed State with Progress Bar */
+                      <div className="px-5 pb-4 pt-1 flex flex-col gap-1.5">
+                        <div className="flex justify-between items-center px-1">
+                          <span className="text-[9px] font-black uppercase text-gray-400 tracking-wider">Metas</span>
+                          <span className={cn("font-black text-[11px]", barColor.replace('bg-', 'text-'))}>
+                            <span>{barLabelPercent}%</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 overflow-hidden rounded-full">
+                          <div 
+                            className={cn("h-full transition-all duration-1000", barColor)}
+                            style={{ width: `${barWidth}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      /* Comparison List (Expanded Only) */
+                      <div className="p-5 space-y-6">
+                        {/* Metric 5: Lucro Líquido Real */}
+                        <div className="space-y-2">
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1 text-center">Lucro Líquido Real do Dia</p>
+                          <div className="flex items-center justify-between bg-gray-50/50 dark:bg-gray-800/30 p-3 rounded-2xl border border-gray-100 dark:border-gray-800">
+                            <div className="flex flex-col">
+                              <span className="text-[9px] font-black text-blue-500/70 uppercase">Meta</span>
+                              <span className="text-lg font-black text-blue-600 dark:text-blue-400">
+                                {formatCurrency(metaProfit)}
+                              </span>
+                            </div>
+                            <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-2" />
+                            <div className="flex flex-col text-right">
+                              <span className="text-[9px] font-black text-gray-400 uppercase">Realizado</span>
+                              <span className={cn(
+                                "text-xl font-black",
+                                realProfit < 0 
+                                  ? "text-red-500" 
+                                  : (realProfit >= metaProfit ? "text-emerald-500" : "text-amber-500")
+                              )}>
+                                {formatCurrency(realProfit)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Metric 1: Ganho Bruto */}
+                        <div className="space-y-2">
+                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1 text-center">Ganho Bruto Diário</p>
+                        <div className="flex items-center justify-between bg-gray-50/50 dark:bg-gray-800/30 p-3 rounded-2xl border border-gray-100 dark:border-gray-800">
+                          <div className="flex flex-col">
+                            <span className="text-[9px] font-black text-blue-500/70 uppercase">Meta</span>
+                            <span className="text-lg font-black text-blue-600 dark:text-blue-400">{formatCurrency(metaGross)}</span>
+                          </div>
+                          <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-2" />
+                          <div className="flex flex-col text-right">
+                            <span className="text-[9px] font-black text-gray-400 uppercase">Realizado</span>
+                            <span className={cn(
+                              "text-xl font-black",
+                              realGross >= metaGross ? "text-emerald-500" : "text-amber-500"
+                            )}>
+                              {formatCurrency(realGross)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Metric 2: Quilometragem */}
+                      <div className="space-y-2">
+                        <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1 text-center">Quilometragem do Dia</p>
+                        <div className="flex items-center justify-between bg-gray-50/50 dark:bg-gray-800/30 p-3 rounded-2xl border border-gray-100 dark:border-gray-800">
+                          <div className="flex flex-col">
+                            <span className="text-[9px] font-black text-blue-500/70 uppercase">Meta</span>
+                            <span className="text-lg font-black text-blue-600 dark:text-blue-400">{metaKM} KM</span>
+                          </div>
+                          <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-2" />
+                          <div className="flex flex-col text-right">
+                            <span className="text-[9px] font-black text-gray-400 uppercase">Realizado</span>
+                            <span className={cn(
+                              "text-xl font-black",
+                              realKM >= metaKM ? "text-emerald-500" : "text-amber-500"
+                            )}>
+                              {realKM} KM
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom Metrics: Efficiency and Costs */}
+                      <div className="space-y-4">
+                        {/* Metric 3: Receita/KM */}
+                        <div className="space-y-2">
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1 text-center">Eficiência (Receita por KM)</p>
+                          <div className="flex items-center justify-between bg-gray-50/50 dark:bg-gray-800/30 p-3 rounded-2xl border border-gray-100 dark:border-gray-800">
+                            <div className="flex flex-col">
+                              <span className="text-[9px] font-black text-blue-500/70 uppercase">Meta</span>
+                              <span className="text-lg font-black text-blue-600 dark:text-blue-400">{formatCurrency(metaRevKm)}</span>
+                            </div>
+                            <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-2" />
+                            <div className="flex flex-col text-right">
+                              <span className="text-[9px] font-black text-gray-400 uppercase">Realizado</span>
+                              <span className={cn(
+                                "text-xl font-black",
+                                realRevKm >= metaRevKm ? "text-emerald-500" : "text-amber-500"
+                              )}>
+                                {formatCurrency(realRevKm)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Metric 4: Custo Estimado */}
+                        <div className="space-y-2">
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1 text-center">Custo Estimado Diário</p>
+                          <div className="flex items-center justify-between bg-gray-50/50 dark:bg-gray-800/30 p-3 rounded-2xl border border-gray-100 dark:border-gray-800">
+                            <div className="flex flex-col">
+                              <span className="text-[9px] font-black text-blue-500/70 uppercase">Meta</span>
+                              <span className="text-lg font-black text-blue-600 dark:text-blue-400">{formatCurrency(metaCost)}</span>
+                            </div>
+                            <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-2" />
+                            <div className="flex flex-col text-right">
+                              <span className="text-[9px] font-black text-gray-400 uppercase">Realizado</span>
+                              <span className="text-xl font-black text-red-500">
+                                {formatCurrency(realCost)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Info Footer */}
+                      <div className="pt-2 flex justify-between items-center text-[10px] text-gray-400 font-medium italic border-t border-dashed border-gray-100 dark:border-gray-800">
+                        <span>Custo Real inclui KM rodada + Pro-rata Aluguel/Manut.</span>
+                        <span>{format(new Date(), "HH:mm", { locale: ptBR })}</span>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {(isPremium(user) || !hasVehicles) && (
+        <div className="flex flex-col sm:flex-row gap-4 pt-4 sm:pt-6 pb-[20px]">
+          <Button 
+            onClick={onNavigateToNewVehicle}
+            className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-6 rounded-2xl transition-all"
+          >
+            <Car className="h-5 w-5" />
+            Cadastrar novo veículo
+          </Button>
+          <Button 
+            onClick={onNavigateToNewCategory}
+            className="w-full flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-600 text-white font-semibold py-6 rounded-2xl transition-all"
+          >
+            <Tag className="h-5 w-5" />
+            Cadastrar nova categoria
+          </Button>
+        </div>
+      )}
+
+      <Modal
+        isOpen={quickEntryOpen}
+        onClose={() => {
+          setQuickEntryOpen(false);
+          setErrorMsg('');
+        }}
+        title="Registrar Abastecimento"
+        className="max-w-lg"
+      >
+        <form onSubmit={handleQuickEntry} className="space-y-4">
+          {errorMsg && (
+            <div className="p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm rounded-lg border border-red-100 dark:border-red-800/50">
+              {errorMsg}
+            </div>
+          )}
+          {vehicles.length > 1 && (
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo</label>
+              <CustomSelect 
+                value={quickVehicleId} 
+                onChange={setQuickVehicleId}
+                options={[
+                  { value: '', label: 'Selecione um veículo' },
+                  ...vehicles
+                    .filter(v => v.status === 'active')
+                    .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
+                ]}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor Pago (R$)</label>
+              <Input
+                type="text"
+                inputMode="decimal"
+                value={quickValueStr}
+                onChange={(e) => setQuickValueStr(formatCurrencyInput(e.target.value))}
+                placeholder="R$ 0,00"
+                required
+                autoFocus
+              />
+            </div>
+
+            {preferences.modulo_abastecimento_detalhado && isPremium(user) && (!quickVehicleId || vehicles.find(v => v.id === quickVehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === quickVehicleId)?.fuel_type) && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível</label>
+                <CustomSelect
+                  value={quickFuelType || ''}
+                  onChange={(val) => setQuickFuelType(val as FuelType)}
+                  options={[
+                    { value: 'gasolina', label: 'Gasolina' },
+                    { value: 'etanol', label: 'Etanol' },
+                    { value: 'diesel', label: 'Diesel' },
+                    { value: 'gnv', label: 'GNV' },
+                  ]}
+                  placeholder="Selecione"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Preço por Litro</label>
+                <Input
+                  type="text"
+                  inputMode="decimal"
+                  value={quickPricePerLiterStr}
+                  onChange={(e) => setQuickPricePerLiterStr(formatCurrencyInput(e.target.value))}
+                  placeholder="R$ 0,00"
+                />
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+              <Input
+                type="number"
+                inputMode="numeric"
+                value={quickKM}
+                onChange={(e) => {
+                  setQuickKM(e.target.value);
+                  setIsQuickOdometerManuallyEdited(true);
+                }}
+                placeholder="0"
+                required
+              />
+            </div>
+          </div>
+
+          {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
+            <div className="space-y-2 flex items-center pt-2">
+              <input
+                type="checkbox"
+                id="quickIsFullTank"
+                checked={quickIsFullTank}
+                onChange={(e) => setQuickIsFullTank(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+              />
+              <label htmlFor="quickIsFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                Tanque Cheio? (Usado para calcular a média de consumo)
+              </label>
+            </div>
+          )}
+
+          <div className="pt-4">
+            <Button 
+              type="submit" 
+              disabled={quickLoading}
+              className="w-full bg-[#F59E0B] hover:bg-[#D97706] text-white"
+            >
+              {quickLoading ? 'Salvando...' : 'Confirmar Abastecimento'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        isOpen={performModalOpen}
+        onClose={() => {
+          setPerformModalOpen(false);
+          setErrorMsg('');
+        }}
+        title="Realizar Manutenção"
+        className="max-w-md"
+      >
+        <form onSubmit={handleConfirmPerform} className="space-y-4">
+          {errorMsg && (
+            <div className="p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm rounded-lg border border-red-100 dark:border-red-800/50">
+              {errorMsg}
+            </div>
+          )}
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo e Serviço</label>
+            <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-md border border-gray-200 dark:border-gray-700 text-sm font-medium text-gray-700 dark:text-gray-300">
+              {performVehicle?.name} - {performManutencao?.tipo}
+            </div>
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data da Manutenção *</label>
+            <Input
+              type="date"
+              value={performDate}
+              onChange={(e) => setPerformDate(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual *</label>
+            <Input
+              type="number"
+              inputMode="numeric"
+              value={performKm}
+              onChange={(e) => setPerformKm(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor Gasto (R$) *</label>
+            <Input
+              type="text"
+              inputMode="decimal"
+              placeholder="R$ 0,00"
+              value={performValueStr}
+              onChange={(e) => setPerformValueStr(formatCurrencyInput(e.target.value))}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Observação</label>
+            <Input
+              type="text"
+              placeholder="Ex: Troca de óleo Motul e filtro"
+              value={performObs}
+              onChange={(e) => setPerformObs(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col sm:flex-row justify-end pt-4 gap-2">
+            <Button type="button" variant="outline" onClick={() => setPerformModalOpen(false)} className="w-full sm:w-auto">
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={performLoading} className="w-full sm:w-auto bg-[#059568] hover:bg-[#047857] text-white">
+              {performLoading ? 'Salvando...' : 'Confirmar e Lançar'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <PremiumModal
+        isOpen={isPremiumModalOpen}
+        onClose={() => setIsPremiumModalOpen(false)}
+        featureName={premiumFeatureName}
+        user={user}
+      />
+    </div>
+  );
+}

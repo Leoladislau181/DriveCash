@@ -1,0 +1,160 @@
+export type TipoLancamento = 'receita' | 'despesa' | 'pessoal';
+
+export interface Categoria {
+  id: string;
+  user_id: string;
+  nome: string;
+  tipo: TipoLancamento;
+  is_system_default?: boolean;
+  is_deductible?: boolean;
+  created_at: string;
+}
+
+export interface Vehicle {
+  id: string;
+  user_id: string;
+  name: string;
+  plate: string;
+  type: 'own' | 'rented';
+  vehicle_category?: 'car' | 'motorcycle' | 'truck' | 'other';
+  status: 'active' | 'sold' | 'deactivated';
+  initial_odometer: number;
+  fuel_type?: FuelType;
+  contract_value?: number;
+  contract_start_date?: string;
+  contract_end_date?: string;
+  contract_initial_km?: number;
+  contract_km_limit?: number;
+  profit_goal?: number;
+  maintenance_reserve?: number;
+  created_at: string;
+}
+
+export interface Manutencao {
+  id: string;
+  user_id: string;
+  vehicle_id: string;
+  tipo: string;
+  intervalo_km: number;
+  ultimo_km_realizado: number;
+  aviso_km_antes: number;
+  created_at: string;
+}
+
+export interface WorkShift {
+  id: string;
+  user_id: string;
+  vehicle_id: string;
+  type: 'work' | 'personal';
+  date: string;
+  start_time: string;
+  end_time?: string;
+  odometer?: number; // Legacy, keeping for backwards compatibility during migration
+  start_odometer?: number;
+  end_odometer?: number;
+  status?: 'open' | 'paused' | 'closed';
+  paused_at?: string;
+  pause_duration_minutes?: number;
+  goal?: number;
+  group_id?: string;
+  created_at: string;
+}
+
+export type FuelType = 'gasolina' | 'etanol' | 'diesel' | 'flex' | 'gnv';
+
+export interface Lancamento {
+  id: string;
+  user_id: string;
+  tipo: TipoLancamento;
+  categoria_id: string;
+  valor: number;
+  data: string;
+  observacao: string;
+  created_at: string;
+  categorias?: Categoria; // Joined data
+  vehicle_id?: string;
+  shift_id?: string;
+  odometer?: number;
+  fuel_liters?: number;
+  fuel_price_per_liter?: number;
+  fuel_type?: FuelType;
+  is_full_tank?: boolean;
+  group_id?: string;
+  odometro_receita?: number;
+  km_rodados?: number;
+  vehicles?: Vehicle; // Joined data
+}
+
+export interface SupportTicket {
+  id: string;
+  user_id: string;
+  subject: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  priority: 'low' | 'normal' | 'high';
+  created_at: string;
+  updated_at: string;
+  user?: User; // Joined data
+}
+
+export interface SupportMessage {
+  id: string;
+  ticket_id: string;
+  user_id: string;
+  message: string;
+  is_admin_reply: boolean;
+  created_at: string;
+}
+
+export interface UserPreferences {
+  modulo_pessoal?: boolean;
+  modulo_turnos?: boolean;
+  modulo_abastecimento_detalhado?: boolean;
+  modulo_multiplas_categorias?: boolean;
+  alerta_manutencao?: boolean;
+  modulo_importacao?: boolean;
+  tema_escuro?: boolean;
+}
+
+export interface User {
+  id: string;
+  email: string;
+  nome?: string;
+  telefone?: string;
+  foto_url?: string;
+  referral_code?: string;
+  referred_by?: string;
+  premium_until?: string;
+  premium_status?: 'active' | 'pending' | 'none';
+  premium_plan?: 'monthly' | 'yearly';
+  payment_receipt_id?: string;
+  payment_receipt_url?: string;
+  was_premium_before_renewal?: boolean;
+  last_rewarded_referral_id?: string;
+  role?: 'user' | 'admin';
+  status?: 'active' | 'blocked';
+  preferences?: UserPreferences;
+  created_at?: string;
+  vehicle_count?: number;
+  lancamentos_count?: number;
+  total_movimentado?: number;
+}
+
+export interface CalculatorGoal {
+  id: string;
+  user_id: string;
+  vehicle_id: string;
+  mode: 'weekly' | 'monthly';
+  days_per_week: number;
+  km_per_day: number;
+  profit_goal: number;
+  fuel_price: number;
+  consumption: number;
+  other_fixed: number;
+  min_price_per_km: number;
+  total_revenue_needed: number;
+  daily_gross_target: number;
+  start_date: string;
+  end_date: string;
+  created_at: string;
+  vehicles?: Vehicle;
+}

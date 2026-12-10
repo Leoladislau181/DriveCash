@@ -1,0 +1,13 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Background Rounded Square -->
+  <rect width="512" height="512" rx="112" fill="#111827"/>
+
+  <!-- Stylized DriveCash 'D' + Route Emblem -->
+  <path d="M132 124H252C342 124 402 180 402 256C402 332 342 388 252 388H132V124Z" stroke="#F59E0B" stroke-width="44" stroke-linejoin="round"/>
+
+  <!-- Rising Profit / Cash Line -->
+  <path d="M196 312L252 256L304 282L376 196" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Accent Dot -->
+  <circle cx="376" cy="196" r="14" fill="#F59E0B" stroke="#FFFFFF" stroke-width="5"/>
+</svg>

@@ -1,0 +1,422 @@
+import React, { useState, useEffect, Suspense, useCallback } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { docToProfile, ensureUserProfile, redeemEligibleReferrals } from '@/lib/firestoreHelpers';
+import { User } from '@/types';
+import { isPremium, parseLocalDate } from '@/lib/utils';
+import { Auth } from '@/pages/auth';
+import { Layout } from '@/components/layout';
+import { useFinanceData } from '@/hooks/useFinanceData';
+import { ThemeProvider } from '@/components/theme-provider';
+import { FeatureProvider } from '@/contexts/FeatureContext';
+import { PremiumModal } from '@/components/premium-modal';
+import { WelcomeWizard } from '@/components/welcome-wizard';
+import { ShieldAlert, LogOut } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+
+const Dashboard = React.lazy(() => import('@/pages/dashboard').then((m) => ({ default: m.Dashboard })));
+const Lancamentos = React.lazy(() => import('@/pages/lancamentos').then((m) => ({ default: m.Lancamentos })));
+const Relatorios = React.lazy(() => import('@/pages/relatorios').then((m) => ({ default: m.Relatorios })));
+const Configuracoes = React.lazy(() => import('@/pages/configuracoes').then((m) => ({ default: m.Configuracoes })));
+const VeiculosManutencaoPage = React.lazy(() =>
+  import('@/pages/veiculos_manutencao_page').then((m) => ({ default: m.VeiculosManutencaoPage })),
+);
+const Funcionalidades = React.lazy(() =>
+  import('@/pages/funcionalidades').then((m) => ({ default: m.Funcionalidades })),
+);
+const CategoriasPage = React.lazy(() =>
+  import('@/pages/categorias_page').then((m) => ({ default: m.CategoriasPage })),
+);
+const Premium = React.lazy(() => import('@/pages/premium').then((m) => ({ default: m.Premium })));
+const Admin = React.lazy(() => import('@/pages/admin').then((m) => ({ default: m.Admin })));
+const Suporte = React.lazy(() => import('@/pages/suporte').then((m) => ({ default: m.Suporte })));
+const PlanoIndicacoesPage = React.lazy(() =>
+  import('@/pages/plano_indicacoes').then((m) => ({ default: m.PlanoIndicacoesPage })),
+);
+const PerfilPage = React.lazy(() => import('@/pages/perfil_page').then((m) => ({ default: m.PerfilPage })));
+const CalculadoraGanhos = React.lazy(() =>
+  import('@/pages/calculadora_ganhos').then((m) => ({ default: m.CalculadoraGanhos })),
+);
+const TurnosPage = React.lazy(() => import('@/pages/turnos_page').then((m) => ({ default: m.TurnosPage })));
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const refCode = sessionStorage.getItem('drivecash_referred_by');
+        const profile = await ensureUserProfile(firebaseUser, refCode);
+        if (refCode) {
+          sessionStorage.removeItem('drivecash_referred_by');
+        }
+
+        // Check and redeem any newly eligible referral rewards
+        try {
+          const rewardRes = await redeemEligibleReferrals(profile);
+          if (rewardRes.redeemedCount > 0 && rewardRes.updatedPremiumUntil) {
+            profile.premium_until = rewardRes.updatedPremiumUntil;
+          }
+        } catch {
+          // Non-blocking on login
+        }
+
+        setUser(profile);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        setAuthReady(true);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (user?.foto_url) {
+      const link = (document.querySelector("link[rel~='icon']") as HTMLLinkElement) || document.createElement('link');
+      link.type = 'image/x-icon';
+      link.rel = 'icon';
+      link.href = user.foto_url;
+      document.getElementsByTagName('head')[0].appendChild(link);
+    }
+  }, [user?.foto_url]);
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F9FAFB] dark:bg-gray-950">
+        <div className="h-10 w-10 animate-spin rounded-full border-4 border-amber-500/20 border-t-amber-500" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Auth />;
+  }
+
+  if (user.status === 'blocked') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50 dark:bg-gray-950 p-4">
+        <div className="w-full max-w-md rounded-3xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 p-8 text-center shadow-xl space-y-5">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-red-500/10 text-red-500">
+            <ShieldAlert className="h-8 w-8" />
+          </div>
+          <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Conta Suspensa</h2>
+          <p className="text-sm text-gray-600 dark:text-gray-400">
+            Sua conta está temporariamente bloqueada pelo administrador. Entre em contato com o suporte para mais detalhes.
+          </p>
+          <Button variant="outline" className="w-full" onClick={() => signOut(auth)}>
+            <LogOut className="mr-2 h-4 w-4" />
+            Sair da conta
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ThemeProvider defaultTheme="light" storageKey="drivecash-theme">
+      <FeatureProvider user={user}>
+        <MainApp user={user} setUser={setUser} />
+      </FeatureProvider>
+    </ThemeProvider>
+  );
+}
+
+function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) {
+  const [activeTab, setActiveTab] = useState('inicio');
+  const { categorias, lancamentos, vehicles, manutencoes, workShifts, loading, refetch } = useFinanceData(user.id);
+  const [isNewLancamentoOpen, setIsNewLancamentoOpen] = useState(false);
+  const [forceOpenProfile, setForceOpenProfile] = useState(false);
+  const [forceOpenVehicle, setForceOpenVehicle] = useState(false);
+  const [forceOpenCategory, setForceOpenCategory] = useState(false);
+  const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
+  const [premiumFeatureName, setPremiumFeatureName] = useState('');
+  const [isWizardOpen, setIsWizardOpen] = useState(false);
+
+  const refetchAll = useCallback(async () => {
+    try {
+      const profileSnap = await getDoc(doc(db, 'profiles', user.id));
+      if (profileSnap.exists()) {
+        const refreshed = docToProfile(profileSnap.id, profileSnap.data());
+        setUser(refreshed);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `profiles/${user.id}`);
+    }
+    await refetch();
+  }, [user.id, setUser, refetch]);
+
+  useEffect(() => {
+    if (!loading && user) {
+      const needsName = !user.nome || user.nome === '';
+      const needsVehicle = vehicles.length === 0;
+      const needsCategory = categorias.length === 0;
+
+      const wizardDismissed =
+        localStorage.getItem(`drivecash_wizard_completed_${user.id}`) ||
+        localStorage.getItem(`atlas_wizard_completed_${user.id}`);
+
+      if ((needsName || needsVehicle || needsCategory) && !wizardDismissed) {
+        setIsWizardOpen(true);
+      } else if (isWizardOpen) {
+        setIsWizardOpen(false);
+      }
+    }
+  }, [loading, user?.nome, vehicles.length, categorias.length, user?.id, isWizardOpen]);
+
+  const handleWizardComplete = () => {
+    localStorage.setItem(`drivecash_wizard_completed_${user.id}`, 'true');
+    setIsWizardOpen(false);
+    void refetchAll();
+  };
+
+  const handleUserUpdate = (updatedUser: Partial<User>) => {
+    setUser({ ...user, ...updatedUser });
+  };
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen flex-col bg-[#F9FAFB] dark:bg-gray-950">
+        <div className="h-16 w-full bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 animate-pulse" />
+        <div className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8 space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-32 rounded-2xl bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 animate-pulse"
+              />
+            ))}
+          </div>
+          <div className="h-96 rounded-2xl bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  const handleNewLancamento = () => {
+    if (!isPremium(user)) {
+      const currentMonth = new Date().getMonth();
+      const currentYear = new Date().getFullYear();
+      const transactionsThisMonth = lancamentos.filter((l) => {
+        const d = parseLocalDate(l.data);
+        return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+      });
+
+      if (transactionsThisMonth.length >= 50) {
+        setPremiumFeatureName('Lançamentos Ilimitados');
+        setIsPremiumModalOpen(true);
+        return;
+      }
+    }
+    setActiveTab('lancamentos');
+    setIsNewLancamentoOpen(true);
+  };
+
+  const handleProfileClick = () => {
+    setActiveTab('configuracoes');
+    setForceOpenProfile(true);
+  };
+
+  const handleNavigateToNewVehicle = () => {
+    setActiveTab('veiculos');
+    setForceOpenVehicle(true);
+  };
+
+  const handleNavigateToNewCategory = () => {
+    setActiveTab('categorias');
+    setForceOpenCategory(true);
+  };
+
+  return (
+    <Layout
+      activeTab={activeTab}
+      setActiveTab={setActiveTab}
+      onNewLancamento={handleNewLancamento}
+      onProfileClick={handleProfileClick}
+      user={user}
+    >
+      <Suspense
+        fallback={
+          <div className="flex h-[50vh] items-center justify-center">
+            <div className="flex flex-col items-center gap-4">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-gray-200 border-t-[#F59E0B] dark:border-gray-800 dark:border-t-[#F59E0B]" />
+              <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Carregando interface...</p>
+            </div>
+          </div>
+        }
+      >
+        {activeTab === 'inicio' && (
+          <Dashboard
+            lancamentos={lancamentos}
+            categorias={categorias}
+            vehicles={vehicles}
+            manutencoes={manutencoes}
+            refetch={refetchAll}
+            user={user}
+            onNavigate={setActiveTab}
+            onNavigateToNewVehicle={handleNavigateToNewVehicle}
+            onNavigateToNewCategory={handleNavigateToNewCategory}
+          />
+        )}
+        {activeTab === 'lancamentos' && (
+          <Lancamentos
+            categorias={categorias}
+            lancamentos={lancamentos}
+            vehicles={vehicles}
+            workShifts={workShifts}
+            refetch={refetchAll}
+            user={user}
+            forceOpenForm={isNewLancamentoOpen}
+            onFormClose={() => setIsNewLancamentoOpen(false)}
+            onBack={() => setActiveTab('inicio')}
+          />
+        )}
+        {activeTab === 'relatorios' && (
+          <Relatorios
+            lancamentos={lancamentos}
+            vehicles={vehicles}
+            categorias={categorias}
+            workShifts={workShifts}
+            user={user}
+            refetch={refetchAll}
+            onBack={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+          />
+        )}
+        {activeTab === 'veiculos' && (
+          <VeiculosManutencaoPage
+            user={user}
+            vehicles={vehicles}
+            lancamentos={lancamentos}
+            manutencoes={manutencoes}
+            workShifts={workShifts}
+            refetch={refetchAll}
+            onBack={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+            forceOpenAdd={forceOpenVehicle}
+            onForceOpenReset={() => setForceOpenVehicle(false)}
+          />
+        )}
+        {activeTab === 'funcionalidades' && (
+          <Funcionalidades
+            user={user}
+            onBackToConfig={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+            onNavigateToPremium={() => setActiveTab('premium')}
+          />
+        )}
+        {activeTab === 'categorias' && (
+          <CategoriasPage
+            categorias={categorias}
+            user={user}
+            refetch={refetchAll}
+            onBackToConfig={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+            onNavigateToPremium={() => setActiveTab('premium')}
+            forceOpenAdd={forceOpenCategory}
+            onForceOpenReset={() => setForceOpenCategory(false)}
+          />
+        )}
+        {activeTab === 'premium' && <Premium user={user} refetch={refetchAll} />}
+        {activeTab === 'admin' && <Admin user={user} onBack={() => setActiveTab('configuracoes')} />}
+        {activeTab === 'suporte' && (
+          <Suporte
+            user={user}
+            onBack={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+          />
+        )}
+        {activeTab === 'plano_indicacoes' && (
+          <PlanoIndicacoesPage
+            user={user}
+            onBack={() => setActiveTab('configuracoes')}
+            onNavigateToPremium={() => setActiveTab('premium')}
+          />
+        )}
+        {activeTab === 'perfil' && (
+          <PerfilPage
+            user={user}
+            refetch={refetchAll}
+            onBackToConfig={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+          />
+        )}
+        {activeTab === 'calculadora' && (
+          <CalculadoraGanhos
+            user={user}
+            vehicles={vehicles}
+            lancamentos={lancamentos}
+            onBack={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+          />
+        )}
+        {activeTab === 'turnos' && (
+          <TurnosPage
+            user={user}
+            workShifts={workShifts}
+            vehicles={vehicles}
+            lancamentos={lancamentos}
+            refetch={refetchAll}
+            onBack={() => setActiveTab('configuracoes')}
+            onBackToHome={() => setActiveTab('inicio')}
+          />
+        )}
+        {activeTab === 'configuracoes' && (
+          <Configuracoes
+            categorias={categorias}
+            workShifts={workShifts}
+            vehicles={vehicles}
+            lancamentos={lancamentos}
+            user={user}
+            refetch={refetchAll}
+            onNavigateToRelatorios={() => setActiveTab('relatorios')}
+            onNavigateToPremium={() => setActiveTab('premium')}
+            onNavigateToVeiculos={() => setActiveTab('veiculos')}
+            onNavigateToManutencao={() => setActiveTab('manutencao')}
+            onNavigateToFuncionalidades={() => setActiveTab('funcionalidades')}
+            onNavigateToCategorias={() => setActiveTab('categorias')}
+            onNavigateToSuporte={() => setActiveTab('suporte')}
+            onNavigateToPlanoIndicacoes={() => setActiveTab('plano_indicacoes')}
+            onNavigateToPerfil={() => setActiveTab('perfil')}
+            onNavigateToCalculadora={() => setActiveTab('calculadora')}
+            onNavigateToTurnos={() => setActiveTab('turnos')}
+            onNavigateToAdmin={() => setActiveTab('admin')}
+            forceOpenProfile={forceOpenProfile}
+            onProfileOpened={() => setForceOpenProfile(false)}
+          />
+        )}
+      </Suspense>
+
+      <PremiumModal
+        isOpen={isPremiumModalOpen}
+        onClose={() => setIsPremiumModalOpen(false)}
+        featureName={premiumFeatureName}
+        user={user}
+      />
+
+      <WelcomeWizard
+        user={user}
+        vehicles={vehicles}
+        categorias={categorias}
+        refetch={refetchAll}
+        onUserUpdate={handleUserUpdate}
+        isOpen={isWizardOpen}
+        onComplete={handleWizardComplete}
+      />
+    </Layout>
+  );
+}

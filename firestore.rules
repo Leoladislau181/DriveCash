@@ -1,0 +1,715 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          || request.auth.token.email == 'leoladislau181@gmail.com'
+        );
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is bool);
+    }
+
+    function hasValidTimestampsOnCreate(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function hasValidTimestampsOnUpdate() {
+      return incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints
+    // =========================================================================
+    function isValidProfile(data) {
+      return data.keys().hasAll(['id', 'email', 'role', 'status', 'premium_status', 'referral_code', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'email', 'nome', 'telefone', 'foto_url',
+          'referral_code', 'referred_by', 'premium_until', 'premium_status',
+          'premium_plan', 'payment_receipt_id', 'was_premium_before_renewal',
+          'last_rewarded_referral_id', 'role', 'status', 'preferences',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 255
+        && isOptionalString(data, 'nome', 120)
+        && isOptionalString(data, 'telefone', 30)
+        && isOptionalString(data, 'foto_url', 65536)
+        && data.referral_code is string && data.referral_code.size() >= 4 && data.referral_code.size() <= 16
+        && isOptionalString(data, 'referred_by', 128)
+        && isOptionalString(data, 'premium_until', 40)
+        && data.premium_status in ['active', 'pending', 'none']
+        && isOptionalString(data, 'premium_plan', 20)
+        && isOptionalString(data, 'payment_receipt_id', 128)
+        && isOptionalBool(data, 'was_premium_before_renewal')
+        && isOptionalString(data, 'last_rewarded_referral_id', 128)
+        && data.role in ['user', 'admin']
+        && data.status in ['active', 'blocked']
+        && (!('preferences' in data) || data.preferences == null || (data.preferences is map && data.preferences.keys().size() <= 15))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferralCode(data) {
+      return data.keys().hasAll(['code', 'user_id', 'createdAt'])
+        && data.keys().hasOnly(['code', 'user_id', 'createdAt'])
+        && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 16
+        && isValidId(data.user_id)
+        && data.createdAt == request.time;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll(['referrer_id', 'referred_id', 'referred_name', 'lancamentos_count', 'rewarded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['referrer_id', 'referred_id', 'referred_name', 'lancamentos_count', 'rewarded', 'createdAt', 'updatedAt'])
+        && isValidId(data.referrer_id)
+        && isValidId(data.referred_id)
+        && data.referrer_id != data.referred_id
+        && data.referred_name is string && data.referred_name.size() >= 1 && data.referred_name.size() <= 80
+        && data.lancamentos_count is int && data.lancamentos_count >= 0 && data.lancamentos_count <= 100000
+        && data.rewarded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentReceipt(data) {
+      return data.keys().hasAll(['user_id', 'plan', 'status', 'receipt_data', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'plan', 'status', 'receipt_data', 'createdAt', 'updatedAt'])
+        && isValidId(data.user_id)
+        && data.plan in ['monthly', 'yearly']
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.receipt_data is string && data.receipt_data.size() >= 10 && data.receipt_data.size() <= 350000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategoria(data) {
+      return data.keys().hasAll(['user_id', 'nome', 'tipo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'nome', 'tipo', 'is_system_default', 'is_deductible', 'createdAt', 'updatedAt'])
+        && isValidId(data.user_id)
+        && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 80
+        && data.tipo in ['receita', 'despesa', 'pessoal']
+        && isOptionalBool(data, 'is_system_default')
+        && isOptionalBool(data, 'is_deductible')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll(['user_id', 'name', 'plate', 'type', 'status', 'initial_odometer', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'user_id', 'name', 'plate', 'type', 'vehicle_category', 'status',
+          'initial_odometer', 'fuel_type', 'contract_value', 'contract_start_date',
+          'contract_end_date', 'contract_initial_km', 'contract_km_limit',
+          'profit_goal', 'maintenance_reserve', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 20
+        && data.type in ['own', 'rented']
+        && (!('vehicle_category' in data) || data.vehicle_category == null || data.vehicle_category in ['car', 'motorcycle', 'truck', 'other'])
+        && data.status in ['active', 'sold', 'deactivated']
+        && data.initial_odometer is number && data.initial_odometer >= 0
+        && isOptionalString(data, 'fuel_type', 20)
+        && isOptionalNumber(data, 'contract_value')
+        && isOptionalString(data, 'contract_start_date', 20)
+        && isOptionalString(data, 'contract_end_date', 20)
+        && isOptionalNumber(data, 'contract_initial_km')
+        && isOptionalNumber(data, 'contract_km_limit')
+        && isOptionalNumber(data, 'profit_goal')
+        && isOptionalNumber(data, 'maintenance_reserve')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManutencao(data) {
+      return data.keys().hasAll(['user_id', 'vehicle_id', 'tipo', 'intervalo_km', 'ultimo_km_realizado', 'aviso_km_antes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'vehicle_id', 'tipo', 'intervalo_km', 'ultimo_km_realizado', 'aviso_km_antes', 'createdAt', 'updatedAt'])
+        && isValidId(data.user_id)
+        && isValidId(data.vehicle_id)
+        && data.tipo is string && data.tipo.size() >= 1 && data.tipo.size() <= 100
+        && data.intervalo_km is number && data.intervalo_km > 0
+        && data.ultimo_km_realizado is number && data.ultimo_km_realizado >= 0
+        && data.aviso_km_antes is number && data.aviso_km_antes >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkShift(data) {
+      return data.keys().hasAll(['user_id', 'vehicle_id', 'type', 'date', 'start_time', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'user_id', 'vehicle_id', 'type', 'date', 'start_time', 'end_time',
+          'odometer', 'start_odometer', 'end_odometer', 'status', 'paused_at',
+          'pause_duration_minutes', 'goal', 'group_id', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && isValidId(data.vehicle_id)
+        && data.type in ['work', 'personal']
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 20
+        && data.start_time is string && data.start_time.size() >= 4 && data.start_time.size() <= 16
+        && isOptionalString(data, 'end_time', 16)
+        && isOptionalNumber(data, 'odometer')
+        && isOptionalNumber(data, 'start_odometer')
+        && isOptionalNumber(data, 'end_odometer')
+        && (!('status' in data) || data.status == null || data.status in ['open', 'paused', 'closed'])
+        && isOptionalString(data, 'paused_at', 40)
+        && isOptionalNumber(data, 'pause_duration_minutes')
+        && isOptionalNumber(data, 'goal')
+        && isOptionalString(data, 'group_id', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLancamento(data) {
+      return data.keys().hasAll(['user_id', 'tipo', 'categoria_id', 'valor', 'data', 'observacao', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'user_id', 'tipo', 'categoria_id', 'valor', 'data', 'observacao',
+          'vehicle_id', 'shift_id', 'odometer', 'fuel_liters', 'fuel_price_per_liter',
+          'fuel_type', 'is_full_tank', 'group_id', 'odometro_receita', 'km_rodados',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && data.tipo in ['receita', 'despesa', 'pessoal']
+        && isValidId(data.categoria_id)
+        && data.valor is number && data.valor >= 0
+        && data.data is string && data.data.size() >= 8 && data.data.size() <= 20
+        && data.observacao is string && data.observacao.size() <= 500
+        && isOptionalString(data, 'vehicle_id', 128)
+        && isOptionalString(data, 'shift_id', 128)
+        && isOptionalNumber(data, 'odometer')
+        && isOptionalNumber(data, 'fuel_liters')
+        && isOptionalNumber(data, 'fuel_price_per_liter')
+        && isOptionalString(data, 'fuel_type', 20)
+        && isOptionalBool(data, 'is_full_tank')
+        && isOptionalString(data, 'group_id', 128)
+        && isOptionalNumber(data, 'odometro_receita')
+        && isOptionalNumber(data, 'km_rodados')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalculatorGoal(data) {
+      return data.keys().hasAll([
+          'user_id', 'vehicle_id', 'mode', 'days_per_week', 'km_per_day',
+          'profit_goal', 'fuel_price', 'consumption', 'other_fixed',
+          'min_price_per_km', 'total_revenue_needed', 'daily_gross_target',
+          'start_date', 'end_date', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'user_id', 'vehicle_id', 'mode', 'days_per_week', 'km_per_day',
+          'profit_goal', 'fuel_price', 'consumption', 'other_fixed',
+          'min_price_per_km', 'total_revenue_needed', 'daily_gross_target',
+          'start_date', 'end_date', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && isValidId(data.vehicle_id)
+        && data.mode in ['weekly', 'monthly']
+        && data.days_per_week is number && data.days_per_week >= 0
+        && data.km_per_day is number && data.km_per_day >= 0
+        && data.profit_goal is number
+        && data.fuel_price is number && data.fuel_price >= 0
+        && data.consumption is number && data.consumption >= 0
+        && data.other_fixed is number && data.other_fixed >= 0
+        && data.min_price_per_km is number && data.min_price_per_km >= 0
+        && data.total_revenue_needed is number && data.total_revenue_needed >= 0
+        && data.daily_gross_target is number && data.daily_gross_target >= 0
+        && data.start_date is string && data.start_date.size() >= 8 && data.start_date.size() <= 20
+        && data.end_date is string && data.end_date.size() >= 8 && data.end_date.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['user_id', 'subject', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'subject', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && isValidId(data.user_id)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.priority in ['low', 'normal', 'high']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data) {
+      return data.keys().hasAll(['ticket_id', 'user_id', 'message', 'is_admin_reply', 'createdAt'])
+        && data.keys().hasOnly(['ticket_id', 'user_id', 'message', 'is_admin_reply', 'createdAt'])
+        && isValidId(data.ticket_id)
+        && isValidId(data.user_id)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 4000
+        && data.is_admin_reply is bool
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /profiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidProfile(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().id == userId
+        && isValidId(incoming().referral_code)
+        && existsAfter(/databases/$(database)/documents/referral_codes/$(incoming().referral_code))
+        && getAfter(/databases/$(database)/documents/referral_codes/$(incoming().referral_code)).data.user_id == userId
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().email == request.auth.token.email
+            && incoming().role == 'user'
+            && incoming().status == 'active'
+            && incoming().premium_status == 'none'
+            && (
+              (!('referred_by' in incoming()) || incoming().referred_by == null || incoming().referred_by == '')
+              || (
+                isValidId(incoming().referred_by)
+                && incoming().referred_by != userId
+                && existsAfter(/databases/$(database)/documents/referrals/$(userId))
+                && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referrer_id == incoming().referred_by
+                && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referred_id == userId
+              )
+            )
+            && (
+              (!('referred_by' in incoming()) || incoming().referred_by == null || incoming().referred_by == '')
+                ? (!('premium_until' in incoming()) || incoming().premium_until == null || incoming().premium_until == '')
+                : (incoming().premium_until is string && incoming().premium_until.size() >= 10 && incoming().premium_until.size() <= 40)
+            )
+          )
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidProfile(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && (
+              // Action 1: Edit profile info & preferences
+              (incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'telefone', 'foto_url', 'preferences', 'updatedAt']))
+              ||
+              // Action 2: Submit payment receipt for pending approval
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'premium_status', 'premium_plan', 'payment_receipt_id', 'was_premium_before_renewal', 'updatedAt'
+                ])
+                && incoming().premium_status == 'pending'
+                && incoming().premium_plan in ['monthly', 'yearly']
+                && isValidId(incoming().payment_receipt_id)
+                && existsAfter(/databases/$(database)/documents/payment_receipts/$(incoming().payment_receipt_id))
+                && getAfter(/databases/$(database)/documents/payment_receipts/$(incoming().payment_receipt_id)).data.user_id == request.auth.uid
+                && getAfter(/databases/$(database)/documents/payment_receipts/$(incoming().payment_receipt_id)).data.status == 'pending'
+              )
+              ||
+              // Action 3: Atomic referral reward redemption
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['premium_until', 'last_rewarded_referral_id', 'updatedAt'])
+                && incoming().premium_until is string && incoming().premium_until.size() >= 10 && incoming().premium_until.size() <= 40
+                && isValidId(incoming().last_rewarded_referral_id)
+                && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.referrer_id == request.auth.uid
+                && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.lancamentos_count >= 10
+                && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == false
+                && getAfter(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == true
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /referral_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(code)
+        && isValidReferralCode(incoming())
+        && incoming().code == code
+        && incoming().user_id == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(code);
+    }
+
+    match /referrals/{referredUserId} {
+      allow get: if isSignedIn() && isValidId(referredUserId)
+        && (existing().referrer_id == request.auth.uid || existing().referred_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (existing().referrer_id == request.auth.uid || existing().referred_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(referredUserId)
+        && isValidReferral(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().referred_id == request.auth.uid
+        && referredUserId == request.auth.uid
+        && incoming().lancamentos_count == 0
+        && incoming().rewarded == false
+        && exists(/databases/$(database)/documents/profiles/$(incoming().referrer_id))
+        && existsAfter(/databases/$(database)/documents/profiles/$(referredUserId));
+
+      allow update: if isVerified()
+        && isValidId(referredUserId)
+        && isValidReferral(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().referrer_id == existing().referrer_id
+        && incoming().referred_id == existing().referred_id
+        && (
+          isAdmin()
+          || (
+            existing().referred_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lancamentos_count', 'updatedAt'])
+            && incoming().lancamentos_count >= existing().lancamentos_count
+            && incoming().lancamentos_count <= existing().lancamentos_count + 100
+          )
+          || (
+            existing().referrer_id == request.auth.uid
+            && existing().rewarded == false
+            && existing().lancamentos_count >= 10
+            && incoming().diff(existing()).affectedKeys().hasOnly(['rewarded', 'updatedAt'])
+            && incoming().rewarded == true
+            && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.last_rewarded_referral_id == referredUserId
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(referredUserId);
+    }
+
+    match /payment_receipts/{receiptId} {
+      allow get: if isSignedIn() && isValidId(receiptId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(receiptId)
+        && isValidPaymentReceipt(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && incoming().status == 'pending';
+
+      allow update: if isVerified()
+        && isValidId(receiptId)
+        && isValidPaymentReceipt(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(receiptId);
+    }
+
+    match /categorias/{categoriaId} {
+      allow get: if isSignedIn() && isValidId(categoriaId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(categoriaId)
+        && isValidCategoria(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid;
+
+      allow update: if isVerified()
+        && isValidId(categoriaId)
+        && isValidCategoria(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'tipo', 'is_deductible', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(categoriaId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /vehicles/{vehicleId} {
+      allow get: if isSignedIn() && isValidId(vehicleId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(vehicleId)
+        && isValidVehicle(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid;
+
+      allow update: if isVerified()
+        && isValidId(vehicleId)
+        && isValidVehicle(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'plate', 'type', 'vehicle_category', 'status',
+              'initial_odometer', 'fuel_type', 'contract_value',
+              'contract_start_date', 'contract_end_date', 'contract_initial_km',
+              'contract_km_limit', 'profit_goal', 'maintenance_reserve', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(vehicleId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /manutencoes/{manutencaoId} {
+      allow get: if isSignedIn() && isValidId(manutencaoId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(manutencaoId)
+        && isValidManutencao(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid;
+
+      allow update: if isVerified()
+        && isValidId(manutencaoId)
+        && isValidManutencao(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'vehicle_id', 'tipo', 'intervalo_km', 'ultimo_km_realizado', 'aviso_km_antes', 'updatedAt'
+            ])
+            && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(manutencaoId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /work_shifts/{shiftId} {
+      allow get: if isSignedIn() && isValidId(shiftId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(shiftId)
+        && isValidWorkShift(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid;
+
+      allow update: if isVerified()
+        && isValidId(shiftId)
+        && isValidWorkShift(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'vehicle_id', 'type', 'date', 'start_time', 'end_time',
+              'odometer', 'start_odometer', 'end_odometer', 'status',
+              'paused_at', 'pause_duration_minutes', 'goal', 'group_id', 'updatedAt'
+            ])
+            && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(shiftId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /lancamentos/{lancamentoId} {
+      allow get: if isSignedIn() && isValidId(lancamentoId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(lancamentoId)
+        && isValidLancamento(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && get(/databases/$(database)/documents/categorias/$(incoming().categoria_id)).data.user_id == request.auth.uid
+        && (
+          !('vehicle_id' in incoming())
+          || incoming().vehicle_id == null
+          || get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+        );
+
+      allow update: if isVerified()
+        && isValidId(lancamentoId)
+        && isValidLancamento(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'tipo', 'categoria_id', 'valor', 'data', 'observacao',
+              'vehicle_id', 'shift_id', 'odometer', 'fuel_liters',
+              'fuel_price_per_liter', 'fuel_type', 'is_full_tank',
+              'group_id', 'odometro_receita', 'km_rodados', 'updatedAt'
+            ])
+            && get(/databases/$(database)/documents/categorias/$(incoming().categoria_id)).data.user_id == request.auth.uid
+            && (
+              !('vehicle_id' in incoming())
+              || incoming().vehicle_id == null
+              || get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+            )
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(lancamentoId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /calculator_goals/{goalId} {
+      allow get: if isSignedIn() && isValidId(goalId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(goalId)
+        && isValidCalculatorGoal(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid;
+
+      allow update: if isVerified()
+        && isValidId(goalId)
+        && isValidCalculatorGoal(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'vehicle_id', 'mode', 'days_per_week', 'km_per_day',
+              'profit_goal', 'fuel_price', 'consumption', 'other_fixed',
+              'min_price_per_km', 'total_revenue_needed', 'daily_gross_target',
+              'start_date', 'end_date', 'updatedAt'
+            ])
+            && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(goalId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && incoming().status == 'open';
+
+      allow update: if isVerified()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && existing().status != 'resolved'
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(ticketId);
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(ticketId) && isValidId(messageId)
+          && (
+            get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.user_id == request.auth.uid
+            || isAdmin()
+          );
+        allow list: if isSignedIn() && isValidId(ticketId)
+          && (
+            get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.user_id == request.auth.uid
+            || isAdmin()
+          );
+
+        allow create: if isVerified()
+          && isValidId(ticketId)
+          && isValidId(messageId)
+          && isValidSupportMessage(incoming())
+          && incoming().createdAt == request.time
+          && incoming().ticket_id == ticketId
+          && incoming().user_id == request.auth.uid
+          && (
+            isAdmin()
+            || (
+              get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.user_id == request.auth.uid
+              && get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.status != 'resolved'
+              && incoming().is_admin_reply == false
+            )
+          );
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(ticketId) && isValidId(messageId);
+      }
+    }
+  }
+}

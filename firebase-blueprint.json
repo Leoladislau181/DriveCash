@@ -1,0 +1,292 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Profile",
+      "description": "User account profile, preferences, and subscription state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 255 },
+        "nome": { "type": "string", "maxLength": 120 },
+        "telefone": { "type": "string", "maxLength": 30 },
+        "foto_url": { "type": "string", "maxLength": 65536 },
+        "referral_code": { "type": "string", "maxLength": 16 },
+        "referred_by": { "type": "string", "maxLength": 128 },
+        "premium_until": { "type": "string", "maxLength": 40 },
+        "premium_status": { "type": "string", "enum": ["active", "pending", "none"] },
+        "premium_plan": { "type": "string", "enum": ["monthly", "yearly", ""] },
+        "payment_receipt_id": { "type": "string", "maxLength": 128 },
+        "was_premium_before_renewal": { "type": "boolean" },
+        "last_rewarded_referral_id": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "status": { "type": "string", "enum": ["active", "blocked"] },
+        "preferences": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "role", "status", "premium_status", "referral_code", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted administrator marker document keyed by UID.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 255 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "email", "createdAt"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Publicly resolvable single-document lookup mapping referral codes to user IDs without exposing PII.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "user_id", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Tracks referral relationship and progress toward the 10-entry reward threshold without exposing PII.",
+      "type": "object",
+      "properties": {
+        "referrer_id": { "type": "string", "maxLength": 128 },
+        "referred_id": { "type": "string", "maxLength": 128 },
+        "referred_name": { "type": "string", "maxLength": 80 },
+        "lancamentos_count": { "type": "number" },
+        "rewarded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referrer_id", "referred_id", "referred_name", "lancamentos_count", "rewarded", "createdAt", "updatedAt"]
+    },
+    "PaymentReceipt": {
+      "title": "PaymentReceipt",
+      "description": "Stores compressed PIX payment receipt image data for admin verification.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "plan": { "type": "string", "enum": ["monthly", "yearly"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "receipt_data": { "type": "string", "maxLength": 350000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "plan", "status", "receipt_data", "createdAt", "updatedAt"]
+    },
+    "Categoria": {
+      "title": "Categoria",
+      "description": "Financial transaction category owned by a user.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "nome": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tipo": { "type": "string", "enum": ["receita", "despesa", "pessoal"] },
+        "is_system_default": { "type": "boolean" },
+        "is_deductible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "nome", "tipo", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Fleet vehicle (own or rented) with contract and odometer settings.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "plate": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["own", "rented"] },
+        "vehicle_category": { "type": "string", "enum": ["car", "motorcycle", "truck", "other"] },
+        "status": { "type": "string", "enum": ["active", "sold", "deactivated"] },
+        "initial_odometer": { "type": "number" },
+        "fuel_type": { "type": "string", "maxLength": 20 },
+        "contract_value": { "type": "number" },
+        "contract_start_date": { "type": "string", "maxLength": 20 },
+        "contract_end_date": { "type": "string", "maxLength": 20 },
+        "contract_initial_km": { "type": "number" },
+        "contract_km_limit": { "type": "number" },
+        "profit_goal": { "type": "number" },
+        "maintenance_reserve": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "name", "plate", "type", "status", "initial_odometer", "createdAt", "updatedAt"]
+    },
+    "Manutencao": {
+      "title": "Manutencao",
+      "description": "Scheduled preventive maintenance item linked to a vehicle.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "vehicle_id": { "type": "string", "maxLength": 128 },
+        "tipo": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "intervalo_km": { "type": "number" },
+        "ultimo_km_realizado": { "type": "number" },
+        "aviso_km_antes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "vehicle_id", "tipo", "intervalo_km", "ultimo_km_realizado", "aviso_km_antes", "createdAt", "updatedAt"]
+    },
+    "WorkShift": {
+      "title": "WorkShift",
+      "description": "Driver work or personal shift record linked to a vehicle.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "vehicle_id": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["work", "personal"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "start_time": { "type": "string", "maxLength": 16 },
+        "end_time": { "type": "string", "maxLength": 16 },
+        "odometer": { "type": "number" },
+        "start_odometer": { "type": "number" },
+        "end_odometer": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "paused", "closed"] },
+        "paused_at": { "type": "string", "maxLength": 40 },
+        "pause_duration_minutes": { "type": "number" },
+        "goal": { "type": "number" },
+        "group_id": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "vehicle_id", "type", "date", "start_time", "createdAt", "updatedAt"]
+    },
+    "Lancamento": {
+      "title": "Lancamento",
+      "description": "Financial transaction entry (revenue, expense, or personal use).",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "tipo": { "type": "string", "enum": ["receita", "despesa", "pessoal"] },
+        "categoria_id": { "type": "string", "maxLength": 128 },
+        "valor": { "type": "number" },
+        "data": { "type": "string", "maxLength": 20 },
+        "observacao": { "type": "string", "maxLength": 500 },
+        "vehicle_id": { "type": "string", "maxLength": 128 },
+        "shift_id": { "type": "string", "maxLength": 128 },
+        "odometer": { "type": "number" },
+        "fuel_liters": { "type": "number" },
+        "fuel_price_per_liter": { "type": "number" },
+        "fuel_type": { "type": "string", "maxLength": 20 },
+        "is_full_tank": { "type": "boolean" },
+        "group_id": { "type": "string", "maxLength": 128 },
+        "odometro_receita": { "type": "number" },
+        "km_rodados": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "tipo", "categoria_id", "valor", "data", "observacao", "createdAt", "updatedAt"]
+    },
+    "CalculatorGoal": {
+      "title": "CalculatorGoal",
+      "description": "Active or historical earnings goal calculated for a vehicle.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "vehicle_id": { "type": "string", "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["weekly", "monthly"] },
+        "days_per_week": { "type": "number" },
+        "km_per_day": { "type": "number" },
+        "profit_goal": { "type": "number" },
+        "fuel_price": { "type": "number" },
+        "consumption": { "type": "number" },
+        "other_fixed": { "type": "number" },
+        "min_price_per_km": { "type": "number" },
+        "total_revenue_needed": { "type": "number" },
+        "daily_gross_target": { "type": "number" },
+        "start_date": { "type": "string", "maxLength": 20 },
+        "end_date": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "vehicle_id", "mode", "days_per_week", "km_per_day", "profit_goal", "fuel_price", "consumption", "other_fixed", "min_price_per_km", "total_revenue_needed", "daily_gross_target", "start_date", "end_date", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User support ticket.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "priority": { "type": "string", "enum": ["low", "normal", "high"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "subject", "status", "priority", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Message inside a support ticket subcollection.",
+      "type": "object",
+      "properties": {
+        "ticket_id": { "type": "string", "maxLength": 128 },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "is_admin_reply": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticket_id", "user_id", "message", "is_admin_reply", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "Private user profiles isolated by owner UID and admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin role markers keyed by UID."
+    },
+    "/referral_codes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "Single-document lookup mapping referral code to referrer UID."
+    },
+    "/referrals/{referredUserId}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Referral relationships and reward eligibility tracking."
+    },
+    "/payment_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PaymentReceipt" },
+      "description": "PIX payment receipts submitted by users for admin approval."
+    },
+    "/categorias/{categoriaId}": {
+      "schema": { "$ref": "#/entities/Categoria" },
+      "description": "User financial categories."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "User vehicles and rental contract configurations."
+    },
+    "/manutencoes/{manutencaoId}": {
+      "schema": { "$ref": "#/entities/Manutencao" },
+      "description": "Preventive maintenance schedules tied to user vehicles."
+    },
+    "/work_shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/WorkShift" },
+      "description": "Driver work and personal shifts tied to user vehicles."
+    },
+    "/lancamentos/{lancamentoId}": {
+      "schema": { "$ref": "#/entities/Lancamento" },
+      "description": "Financial entries tied to categories and optionally vehicles."
+    },
+    "/calculator_goals/{goalId}": {
+      "schema": { "$ref": "#/entities/CalculatorGoal" },
+      "description": "Savings and revenue target goals tied to user vehicles."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support tickets."
+    },
+    "/support_tickets/{ticketId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Support conversation messages under parent ticket."
+    }
+  }
+}
