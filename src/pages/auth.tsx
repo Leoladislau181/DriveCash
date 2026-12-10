@@ -65,6 +65,8 @@ export function Auth() {
         setError('Login cancelado. Clique novamente para continuar.');
       } else if (code === 'auth/popup-blocked') {
         setError('O navegador bloqueou a janela de login. Permita pop-ups e tente novamente.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError('Domínio ainda não autorizado no Firebase Authentication. Adicione este domínio em Domínios Autorizados no Console do Firebase.');
       } else {
         setError(err?.message || 'Erro ao autenticar com o Google. Tente novamente.');
       }

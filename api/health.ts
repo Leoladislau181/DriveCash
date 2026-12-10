@@ -1,11 +1,21 @@
-import type { Request, Response } from "express";
+interface ServerlessRequest {
+  method?: string;
+}
 
-export default function handler(req: Request, res: Response) {
+interface ServerlessResponse {
+  setHeader(name: string, value: string | string[]): unknown;
+  status(code: number): {
+    json(body: unknown): unknown;
+  };
+}
+
+export default function handler(req: ServerlessRequest, res: ServerlessResponse) {
   if (req.method !== "GET") {
     res.setHeader("Allow", ["GET"]);
-    return res.status(405).json({ error: `Method ${req.method} Not Allowed` });
+    return res.status(405).json({ error: `Method ${req.method ?? "UNKNOWN"} Not Allowed` });
   }
 
   res.setHeader("Content-Type", "application/json");
-  res.status(200).json({ ok: true, service: "drivecash-api" });
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(200).json({ ok: true, service: "drivecash-api" });
 }

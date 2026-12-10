@@ -67,10 +67,14 @@ Sistema completo para gestão financeira e controle de veículos, desenvolvido p
 ## Publicação (Deploy)
 
 ### Vercel
-O arquivo `vercel.json` já está configurado para rotear `/api/*` e fazer fallback das demais rotas para `index.html`:
-1. Conecte o repositório na Vercel.
-2. Build Command: `npm run build` | Output Directory: `dist`.
-3. Adicione o domínio `.vercel.app` (ou domínio customizado) nos domínios autorizados do Firebase Authentication.
+O arquivo `vercel.json` já está configurado com build Vite (`dist/`), cabeçalhos de cache para PWA, roteamento das funções em `api/` (`/api/health`) e fallback da SPA para `index.html`:
+1. Conecte o repositório na Vercel (Framework Preset: **Vite**).
+2. Mantenha `Build Command: npm run build` e `Output Directory: dist` (nenhuma variável de ambiente secreta é necessária para o build).
+3. Após o deploy, adicione a URL gerada (ex.: `seu-projeto.vercel.app` e domínio customizado, se houver) em **Firebase Console → Authentication → Settings → Authorized domains**.
+4. Opcionalmente, valide o deploy executando:
+   ```bash
+   npm run verify-deploy -- https://seu-projeto.vercel.app
+   ```
 
 ### Servidor Node (Render, Railway, VPS, Cloud Run)
 ```bash

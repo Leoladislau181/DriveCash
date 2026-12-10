@@ -1,0 +1,16 @@
+.git/
+.github/
+.aistudio/
+.playwright-cli/
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+!.env.example
+README.md
+security_spec.md
+firestore.rules.test.ts
+src/**/*.test.ts
