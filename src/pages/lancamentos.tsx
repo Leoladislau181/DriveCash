@@ -10,7 +10,7 @@ import { Categoria, Lancamento, TipoLancamento, Vehicle, User, FuelType, WorkShi
 import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { docToLancamento, docToWorkShift, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
-import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X } from 'lucide-react';
+import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check } from 'lucide-react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
@@ -19,6 +19,19 @@ import { PremiumModal } from '@/components/premium-modal';
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { ShiftTimePicker } from '@/components/ui/shift-time-picker';
+import { LancamentosBulkBar, LancamentosBulkModals } from '@/components/lancamentos-bulk-modals';
+import {
+  buildDefaultMergedObservacao,
+  buildMergedLancamentoPayloads,
+  buildUpdatedObservacao,
+  chunkArray,
+  expandSelectedLancamentos,
+  getDefaultMergeDate,
+  getDefaultMergeVehicleId,
+  getRowSelectionKey,
+  ObservacaoBulkMode,
+  validateMergeEligibility,
+} from '@/lib/lancamentosBulk';
 
 interface LancamentosProps {
   categorias: Categoria[];
@@ -42,6 +55,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [personalCalculatedValue, setPersonalCalculatedValue] = useState<number>(0);
   const [personalKmRodados, setPersonalKmRodados] = useState<number>(0);
@@ -85,6 +99,21 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [visibleCount, setVisibleCount] = useState(20);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // Multi-select bulk actions state
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [bulkLoading, setBulkLoading] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkVehicleOpen, setBulkVehicleOpen] = useState(false);
+  const [bulkVehicleId, setBulkVehicleId] = useState('');
+  const [bulkObsOpen, setBulkObsOpen] = useState(false);
+  const [bulkObservacao, setBulkObservacao] = useState('');
+  const [bulkObservacaoMode, setBulkObservacaoMode] = useState<ObservacaoBulkMode>('append');
+  const [bulkMergeOpen, setBulkMergeOpen] = useState(false);
+  const [mergeDate, setMergeDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [mergeVehicleId, setMergeVehicleId] = useState('');
+  const [mergeObservacao, setMergeObservacao] = useState('');
 
   const mostUsedVehicleId = useMemo(() => getMostUsedVehicleId(vehicles, lancamentos), [vehicles, lancamentos]);
 
@@ -1080,8 +1109,332 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
   const hasTransactions = lancamentos.length > 0;
 
+  // Clear selection whenever period or filters change to avoid accidental mutations
+  useEffect(() => {
+    setSelectedKeys(new Set());
+  }, [selectedDate, filterTipo, filterCategoriaId, filterVehicleId, searchTerm]);
+
+  const filteredRowKeys = useMemo(
+    () => groupedLancamentos.map((row) => getRowSelectionKey(row)),
+    [groupedLancamentos],
+  );
+
+  const selectedRawLancamentos = useMemo(
+    () => expandSelectedLancamentos(selectedKeys, lancamentos),
+    [selectedKeys, lancamentos],
+  );
+
+  const selectedRowCount = selectedKeys.size;
+  const allFilteredSelected =
+    filteredRowKeys.length > 0 && filteredRowKeys.every((key) => selectedKeys.has(key));
+
+  const selectedTotalValue = useMemo(
+    () =>
+      groupedLancamentos.reduce((acc, row) => {
+        if (!selectedKeys.has(getRowSelectionKey(row))) return acc;
+        return acc + (Number(row.valor) || 0);
+      }, 0),
+    [groupedLancamentos, selectedKeys],
+  );
+
+  const hasSelectedLinkedGroups = useMemo(
+    () => selectedRawLancamentos.some((item) => Boolean(item.group_id)),
+    [selectedRawLancamentos],
+  );
+
+  const mergeEligibility = useMemo(
+    () => validateMergeEligibility(selectedRowCount, selectedRawLancamentos),
+    [selectedRowCount, selectedRawLancamentos],
+  );
+
+  const mergePreview = useMemo(() => {
+    if (!bulkMergeOpen || !mergeEligibility.canMerge || !mergeEligibility.tipo) return null;
+    return buildMergedLancamentoPayloads(
+      selectedRawLancamentos,
+      lancamentos,
+      vehicles,
+      categorias,
+      {
+        userId: user.id,
+        tipo: mergeEligibility.tipo,
+        data: mergeDate,
+        vehicleId: mergeVehicleId || null,
+        observacao: mergeObservacao,
+        newGroupId: 'preview-group',
+      },
+    );
+  }, [
+    bulkMergeOpen,
+    mergeEligibility,
+    selectedRawLancamentos,
+    lancamentos,
+    vehicles,
+    categorias,
+    user.id,
+    mergeDate,
+    mergeVehicleId,
+    mergeObservacao,
+  ]);
+
+  const toggleRowSelection = (row: Pick<Lancamento, 'id' | 'group_id'>) => {
+    const key = getRowSelectionKey(row);
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedKeys(new Set());
+    } else {
+      setSelectedKeys(new Set(filteredRowKeys));
+    }
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedKeys(new Set());
+  };
+
+  const toggleSelectionMode = () => {
+    if (selectionMode) {
+      exitSelectionMode();
+    } else {
+      setExpandedId(null);
+      setSelectionMode(true);
+      setErrorMsg('');
+      setSuccessMsg('');
+    }
+  };
+
+  const openBulkVehicleModal = () => {
+    setBulkVehicleId(getDefaultMergeVehicleId(selectedRawLancamentos));
+    setBulkVehicleOpen(true);
+  };
+
+  const openBulkObservacaoModal = () => {
+    setBulkObservacao('');
+    setBulkObservacaoMode('append');
+    setBulkObsOpen(true);
+  };
+
+  const openBulkMergeModal = () => {
+    if (!mergeEligibility.canMerge) return;
+    setMergeDate(getDefaultMergeDate(selectedRawLancamentos, format(new Date(), 'yyyy-MM-dd')));
+    setMergeVehicleId(getDefaultMergeVehicleId(selectedRawLancamentos));
+    setMergeObservacao(buildDefaultMergedObservacao(selectedRawLancamentos));
+    setBulkMergeOpen(true);
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedRawLancamentos.length === 0) return;
+    setBulkLoading(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const groupIds = new Set(
+        selectedRawLancamentos.map((item) => item.group_id).filter((g): g is string => Boolean(g)),
+      );
+      const refsToDelete = selectedRawLancamentos.map((item) => doc(db, 'lancamentos', item.id));
+
+      if (groupIds.size > 0) {
+        const shiftSnap = await getDocs(
+          query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000)),
+        );
+        shiftSnap.docs.forEach((d) => {
+          const gId = d.data().group_id;
+          if (gId && groupIds.has(gId)) {
+            refsToDelete.push(d.ref);
+          }
+        });
+      }
+
+      for (const chunk of chunkArray(refsToDelete, 400)) {
+        const batch = writeBatch(db);
+        chunk.forEach((ref) => batch.delete(ref));
+        await batch.commit();
+      }
+
+      const removedRows = selectedRowCount;
+      setBulkDeleteOpen(false);
+      exitSelectionMode();
+      setSuccessMsg(`${removedRows} ${removedRows === 1 ? 'lançamento excluído' : 'lançamentos excluídos'} com sucesso.`);
+      refetch();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao excluir lançamentos selecionados.');
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  const handleBulkAssignVehicle = async () => {
+    if (selectedRawLancamentos.length === 0) return;
+    setBulkLoading(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nowTs = serverTimestamp();
+      const targetVehicle = bulkVehicleId || null;
+
+      for (const chunk of chunkArray(selectedRawLancamentos, 400)) {
+        const batch = writeBatch(db);
+        chunk.forEach((item) => {
+          batch.update(doc(db, 'lancamentos', item.id), {
+            vehicle_id: targetVehicle,
+            updatedAt: nowTs,
+          });
+        });
+        await batch.commit();
+      }
+
+      const updatedRows = selectedRowCount;
+      setBulkVehicleOpen(false);
+      exitSelectionMode();
+      setSuccessMsg(
+        targetVehicle
+          ? `Veículo atribuído a ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`
+          : `Veículo removido de ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`,
+      );
+      refetch();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao atribuir veículo aos lançamentos.');
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  const handleBulkObservacao = async () => {
+    if (selectedRawLancamentos.length === 0) return;
+    if (bulkObservacaoMode === 'append' && !bulkObservacao.trim()) return;
+    setBulkLoading(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nowTs = serverTimestamp();
+
+      for (const chunk of chunkArray(selectedRawLancamentos, 400)) {
+        const batch = writeBatch(db);
+        chunk.forEach((item) => {
+          const nextObs = buildUpdatedObservacao(item.observacao, bulkObservacao, bulkObservacaoMode);
+          batch.update(doc(db, 'lancamentos', item.id), {
+            observacao: nextObs,
+            updatedAt: nowTs,
+          });
+        });
+        await batch.commit();
+      }
+
+      const updatedRows = selectedRowCount;
+      setBulkObsOpen(false);
+      exitSelectionMode();
+      setSuccessMsg(`Observação atualizada em ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`);
+      refetch();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao atualizar observação dos lançamentos.');
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
+  const handleBulkMerge = async () => {
+    if (!mergeEligibility.canMerge || !mergeEligibility.tipo || !mergeDate) return;
+    setBulkLoading(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const newGroupId = crypto.randomUUID();
+      const result = buildMergedLancamentoPayloads(
+        selectedRawLancamentos,
+        lancamentos,
+        vehicles,
+        categorias,
+        {
+          userId: user.id,
+          tipo: mergeEligibility.tipo,
+          data: mergeDate,
+          vehicleId: mergeVehicleId || null,
+          observacao: mergeObservacao,
+          newGroupId,
+        },
+      );
+
+      const sourceKeysForShifts = new Set<string>();
+      selectedRawLancamentos.forEach((item) => {
+        sourceKeysForShifts.add(item.id);
+        if (item.group_id) sourceKeysForShifts.add(item.group_id);
+      });
+
+      const shiftSnap = await getDocs(
+        query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000)),
+      );
+      const linkedShiftDocs = shiftSnap.docs.filter((d) => {
+        const gId = d.data().group_id;
+        return gId && sourceKeysForShifts.has(gId);
+      });
+
+      const nowTs = serverTimestamp();
+      const createdEntries = result.payloads.map((raw) => ({
+        ref: doc(collection(db, 'lancamentos')),
+        data: {
+          ...sanitizeLancamentoInput(raw as Omit<Lancamento, 'id' | 'created_at' | 'categorias' | 'vehicles'>),
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        },
+      }));
+
+      const targetShiftGroupId = result.groupId ?? createdEntries[0]?.ref.id;
+
+      type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
+      const ops: BatchOp[] = [];
+
+      createdEntries.forEach(({ ref, data: docData }) => {
+        ops.push((batch) => batch.set(ref, docData));
+      });
+
+      if (targetShiftGroupId) {
+        linkedShiftDocs.forEach((shiftDoc) => {
+          const shiftUpdate: Record<string, unknown> = {
+            group_id: targetShiftGroupId,
+            date: mergeDate,
+            updatedAt: nowTs,
+          };
+          if (mergeVehicleId) {
+            shiftUpdate.vehicle_id = mergeVehicleId;
+          }
+          ops.push((batch) => batch.update(shiftDoc.ref, shiftUpdate));
+        });
+      }
+
+      selectedRawLancamentos.forEach((item) => {
+        ops.push((batch) => batch.delete(doc(db, 'lancamentos', item.id)));
+      });
+
+      for (const chunk of chunkArray(ops, 400)) {
+        const batch = writeBatch(db);
+        chunk.forEach((op) => op(batch));
+        await batch.commit();
+      }
+
+      setBulkMergeOpen(false);
+      exitSelectionMode();
+      setSuccessMsg(
+        result.isMultiple
+          ? `Lançamentos mesclados em 1 registro múltiplo (${result.summaries.length} categorias).`
+          : 'Lançamentos mesclados em 1 único registro com sucesso.',
+      );
+      refetch();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao mesclar lançamentos selecionados.');
+    } finally {
+      setBulkLoading(false);
+    }
+  };
+
   return (
-    <div className="space-y-6 pb-20">
+    <div className={cn("space-y-6", selectionMode ? "pb-36 sm:pb-32" : "pb-20")}>
       {/* Page Navigation Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -1095,25 +1448,51 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           </Button>
           <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100">Lançamentos</h1>
         </div>
-        <Button 
-          variant="ghost" 
-          size="icon" 
-          onClick={() => setShowFilters(!showFilters)}
-          className={cn(
-            "h-10 w-10 transition-all rounded-xl",
-            showFilters 
-              ? "bg-[#F59E0B] text-white hover:bg-[#D97706]" 
-              : "text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+        <div className="flex items-center gap-1.5">
+          {hasTransactions && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={toggleSelectionMode}
+              title={selectionMode ? 'Cancelar seleção' : 'Selecionar vários lançamentos'}
+              className={cn(
+                "h-10 px-2.5 sm:px-3 transition-all rounded-xl gap-1.5 text-xs font-semibold",
+                selectionMode
+                  ? "bg-[#F59E0B] text-white hover:bg-[#D97706]"
+                  : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+              )}
+            >
+              <CheckSquare className="h-4 w-4" />
+              <span>{selectionMode ? 'Cancelar' : 'Selecionar'}</span>
+            </Button>
           )}
-        >
-          <Filter className="h-6 w-6" />
-        </Button>
+          <Button 
+            variant="ghost" 
+            size="icon" 
+            onClick={() => setShowFilters(!showFilters)}
+            className={cn(
+              "h-10 w-10 transition-all rounded-xl",
+              showFilters 
+                ? "bg-[#F59E0B] text-white hover:bg-[#D97706]" 
+                : "text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+            )}
+          >
+            <Filter className="h-6 w-6" />
+          </Button>
+        </div>
       </div>
 
       {errorMsg && (
         <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-800/50 text-red-600 dark:text-red-400 rounded-xl text-sm flex justify-between items-center">
           <span>{errorMsg}</span>
           <Button variant="ghost" size="sm" onClick={() => setErrorMsg('')}>OK</Button>
+        </div>
+      )}
+
+      {successMsg && (
+        <div className="p-4 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-400 rounded-xl text-sm flex justify-between items-center">
+          <span>{successMsg}</span>
+          <Button variant="ghost" size="sm" onClick={() => setSuccessMsg('')}>OK</Button>
         </div>
       )}
 
@@ -1711,6 +2090,23 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             <table className="w-full text-left text-sm text-gray-600 dark:text-gray-300">
               <thead className="bg-gray-50 dark:bg-gray-800/50 text-[10px] uppercase tracking-wider font-bold text-gray-500 dark:text-gray-400">
                 <tr>
+                  {selectionMode && (
+                    <th className="pl-5 pr-2 py-4 w-10">
+                      <button
+                        type="button"
+                        onClick={toggleSelectAllFiltered}
+                        disabled={filteredRowKeys.length === 0}
+                        aria-label={allFilteredSelected ? 'Desmarcar todos' : 'Selecionar todos'}
+                        className="flex items-center justify-center text-gray-400 hover:text-[#F59E0B] disabled:opacity-40 transition-colors cursor-pointer"
+                      >
+                        {allFilteredSelected ? (
+                          <CheckSquare className="h-4 w-4 text-[#F59E0B]" />
+                        ) : (
+                          <Square className="h-4 w-4" />
+                        )}
+                      </button>
+                    </th>
+                  )}
                   <th className="px-6 py-4">Data</th>
                   <th className="px-6 py-4">Tipo</th>
                   <th className="px-6 py-4">Categoria</th>
@@ -1723,7 +2119,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               <tbody>
                 {visibleLancamentos.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                    <td colSpan={selectionMode ? 8 : 7} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                       Nenhum lançamento encontrado para este período.
                     </td>
                   </tr>
@@ -1731,17 +2127,33 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   visibleLancamentos.map((l) => {
                     const isMultiple = l.categoria_id === 'multiple';
                     const groupItems = isMultiple ? lancamentos.filter(item => item.group_id === l.group_id) : [];
-                    const isExpanded = expandedId === l.id;
+                    const isExpanded = !selectionMode && expandedId === l.id;
+                    const isSelected = selectionMode && selectedKeys.has(getRowSelectionKey(l));
 
                     return (
                       <React.Fragment key={l.id}>
                         <tr 
-                          onClick={() => setExpandedId(isExpanded ? null : l.id)}
+                          onClick={() => selectionMode ? toggleRowSelection(l) : setExpandedId(isExpanded ? null : l.id)}
                           className={cn(
                             "border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-gray-800/20 transition-colors group cursor-pointer",
-                            isExpanded && "bg-gray-50 dark:bg-gray-800/40"
+                            isExpanded && "bg-gray-50 dark:bg-gray-800/40",
+                            isSelected && "bg-amber-50/70 dark:bg-amber-900/15 hover:bg-amber-50 dark:hover:bg-amber-900/20"
                           )}
                         >
+                          {selectionMode && (
+                            <td className="pl-5 pr-2 py-4 w-10">
+                              <span
+                                className={cn(
+                                  "flex h-5 w-5 items-center justify-center rounded-md border transition-colors",
+                                  isSelected
+                                    ? "bg-[#F59E0B] border-[#F59E0B] text-white"
+                                    : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900"
+                                )}
+                              >
+                                {isSelected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                              </span>
+                            </td>
+                          )}
                           <td className="px-6 py-4 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400">
                             {format(parseLocalDate(l.data), 'dd/MM/yyyy')}
                           </td>
@@ -1901,25 +2313,40 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               visibleLancamentos.map((l) => {
                 const isMultiple = l.categoria_id === 'multiple';
                 const groupItems = isMultiple ? lancamentos.filter(item => item.group_id === l.group_id) : [];
-                const isExpanded = expandedId === l.id;
+                const isExpanded = !selectionMode && expandedId === l.id;
+                const isSelected = selectionMode && selectedKeys.has(getRowSelectionKey(l));
 
                 return (
                   <div 
                     key={l.id} 
                     className={cn(
                       "p-4 active:bg-gray-50 dark:active:bg-gray-800/50 transition-colors cursor-pointer",
-                      isExpanded && "bg-gray-50 dark:bg-gray-800/40"
+                      isExpanded && "bg-gray-50 dark:bg-gray-800/40",
+                      isSelected && "bg-amber-50/70 dark:bg-amber-900/15"
                     )}
-                    onClick={() => setExpandedId(isExpanded ? null : l.id)}
+                    onClick={() => selectionMode ? toggleRowSelection(l) : setExpandedId(isExpanded ? null : l.id)}
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        <div className={cn(
-                          "w-2 h-2 rounded-full shrink-0",
-                          l.tipo === 'receita' ? "bg-[#10B981]" : 
-                          l.tipo === 'pessoal' ? "bg-blue-500" :
-                          "bg-[#EF4444]"
-                        )} />
+                        {selectionMode ? (
+                          <span
+                            className={cn(
+                              "flex h-5 w-5 items-center justify-center rounded-md border shrink-0 transition-colors",
+                              isSelected
+                                ? "bg-[#F59E0B] border-[#F59E0B] text-white"
+                                : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900"
+                            )}
+                          >
+                            {isSelected && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                          </span>
+                        ) : (
+                          <div className={cn(
+                            "w-2 h-2 rounded-full shrink-0",
+                            l.tipo === 'receita' ? "bg-[#10B981]" : 
+                            l.tipo === 'pessoal' ? "bg-blue-500" :
+                            "bg-[#EF4444]"
+                          )} />
+                        )}
                         <div>
                           <p className="text-sm font-bold text-gray-900 dark:text-gray-100">
                             {isMultiple ? (
@@ -2077,34 +2504,84 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         user={user}
       />
 
-      {/* Fixed Bottom Quick Actions for Lancamentos */}
-      <div className="fixed bottom-0 left-0 right-0 z-40 px-4 pb-6 pt-2 bg-gradient-to-t from-[#F9FAFB] via-[#F9FAFB] to-transparent dark:from-gray-950 dark:via-gray-950 sm:hidden">
-        <div className="mx-auto max-w-lg flex items-center justify-between gap-3 h-16">
-          <div className="flex-1 h-full bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 shadow-sm rounded-2xl flex flex-col items-center justify-center p-2">
-            <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400 uppercase">Gastos</span>
-            <span className="text-sm font-bold text-red-600 dark:text-red-400 truncate w-full text-center">
-              {formatCurrency(monthSummary.despesas)}
-            </span>
-          </div>
+      <LancamentosBulkModals
+        bulkLoading={bulkLoading}
+        selectedRowCount={selectedRowCount}
+        selectedRawCount={selectedRawLancamentos.length}
+        hasLinkedGroups={hasSelectedLinkedGroups}
+        vehicles={vehicles}
+        isDeleteOpen={bulkDeleteOpen}
+        onCloseDelete={() => setBulkDeleteOpen(false)}
+        onConfirmDelete={handleBulkDelete}
+        isVehicleOpen={bulkVehicleOpen}
+        bulkVehicleId={bulkVehicleId}
+        onChangeBulkVehicleId={setBulkVehicleId}
+        onCloseVehicle={() => setBulkVehicleOpen(false)}
+        onConfirmVehicle={handleBulkAssignVehicle}
+        isObservacaoOpen={bulkObsOpen}
+        bulkObservacao={bulkObservacao}
+        bulkObservacaoMode={bulkObservacaoMode}
+        onChangeBulkObservacao={setBulkObservacao}
+        onChangeBulkObservacaoMode={setBulkObservacaoMode}
+        onCloseObservacao={() => setBulkObsOpen(false)}
+        onConfirmObservacao={handleBulkObservacao}
+        isMergeOpen={bulkMergeOpen}
+        mergeTipo={mergeEligibility.tipo}
+        mergeDate={mergeDate}
+        mergeVehicleId={mergeVehicleId}
+        mergeObservacao={mergeObservacao}
+        mergePreview={mergePreview}
+        onChangeMergeDate={setMergeDate}
+        onChangeMergeVehicleId={setMergeVehicleId}
+        onChangeMergeObservacao={setMergeObservacao}
+        onCloseMerge={() => setBulkMergeOpen(false)}
+        onConfirmMerge={handleBulkMerge}
+      />
 
-          <Button 
-            onClick={() => {
-              setTipo('receita');
-              setIsFormOpen(true);
-            }}
-            className="h-14 w-14 rounded-2xl bg-[#F59E0B] text-white shadow-lg shadow-orange-500/30 hover:bg-[#D97706] transition-all active:scale-95 flex-shrink-0"
-          >
-            <Plus className="h-8 w-8" />
-          </Button>
+      {selectionMode ? (
+        <LancamentosBulkBar
+          selectedRowCount={selectedRowCount}
+          totalFilteredRowCount={filteredRowKeys.length}
+          allSelected={allFilteredSelected}
+          selectedTotalValue={selectedTotalValue}
+          mergeEligibility={mergeEligibility}
+          onToggleSelectAll={toggleSelectAllFiltered}
+          onExitSelection={exitSelectionMode}
+          onOpenDelete={() => setBulkDeleteOpen(true)}
+          onOpenVehicle={openBulkVehicleModal}
+          onOpenObservacao={openBulkObservacaoModal}
+          onOpenMerge={openBulkMergeModal}
+        />
+      ) : (
+        /* Fixed Bottom Quick Actions for Lancamentos */
+        <div className="fixed bottom-0 left-0 right-0 z-40 px-4 pb-6 pt-2 bg-gradient-to-t from-[#F9FAFB] via-[#F9FAFB] to-transparent dark:from-gray-950 dark:via-gray-950 sm:hidden">
+          <div className="mx-auto max-w-lg flex items-center justify-between gap-3 h-16">
+            <div className="flex-1 h-full bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 shadow-sm rounded-2xl flex flex-col items-center justify-center p-2">
+              <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400 uppercase">Gastos</span>
+              <span className="text-sm font-bold text-red-600 dark:text-red-400 truncate w-full text-center">
+                {formatCurrency(monthSummary.despesas)}
+              </span>
+            </div>
 
-          <div className="flex-1 h-full bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 shadow-sm rounded-2xl flex flex-col items-center justify-center p-2">
-            <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400 uppercase">Ganhos</span>
-            <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400 truncate w-full text-center">
-              {formatCurrency(monthSummary.receitas)}
-            </span>
+            <Button 
+              onClick={() => {
+                setTipo('receita');
+                setIsFormOpen(true);
+              }}
+              className="h-14 w-14 rounded-2xl bg-[#F59E0B] text-white shadow-lg shadow-orange-500/30 hover:bg-[#D97706] transition-all active:scale-95 flex-shrink-0"
+            >
+              <Plus className="h-8 w-8" />
+            </Button>
+
+            <div className="flex-1 h-full bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 shadow-sm rounded-2xl flex flex-col items-center justify-center p-2">
+              <span className="text-[10px] font-medium text-gray-500 dark:text-gray-400 uppercase">Ganhos</span>
+              <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400 truncate w-full text-center">
+                {formatCurrency(monthSummary.receitas)}
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

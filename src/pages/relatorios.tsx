@@ -10,8 +10,9 @@ import { format, isWithinInterval, startOfMonth, endOfMonth, subMonths, addMonth
 import { ptBR } from 'date-fns/locale';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import { normalizeTextKey, planReportImport } from '@/lib/reportImport';
 import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, FileText, Download, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Lock, Car, X, Calendar } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
@@ -915,156 +916,150 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
     setImportLoading(true);
     setErrorMsg('');
-    
+
     try {
       const XLSX = await import('xlsx');
-      const reader = new FileReader();
-      reader.onload = async (evt) => {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+      const wsname = wb.SheetNames[0];
+      const ws = wb.Sheets[wsname];
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+
+      if (rows.length === 0) {
+        setErrorMsg('O arquivo está vazio.');
+        return;
+      }
+
+      // Check for optional vehicle summary sheet to enrich auto-created vehicles
+      const vehicleSheetName = wb.SheetNames.slice(1).find((name) => {
+        const normalized = normalizeTextKey(name);
+        return normalized.includes('veiculo') || normalized.includes('vehicle');
+      });
+      const vehicleSheetRows = vehicleSheetName
+        ? XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[vehicleSheetName], { defval: '' })
+        : undefined;
+
+      const plan = planReportImport(rows, {
+        userId: user.id,
+        existingCategorias: categorias,
+        existingVehicles: vehicles,
+        vehicleSheetRows,
+        generateId: () => doc(collection(db, 'lancamentos')).id,
+        excelSerialToDate: (serial) => {
+          const dateObj = XLSX.SSF.parse_date_code(serial);
+          if (!dateObj) return null;
+          return format(new Date(dateObj.y, dateObj.m - 1, dateObj.d), 'yyyy-MM-dd');
+        },
+      });
+
+      if (plan.lancamentos.length === 0) {
+        setErrorMsg('Nenhum dado válido encontrado para importação.');
+        return;
+      }
+
+      const nowTs = serverTimestamp();
+
+      // 1. Commit auto-created categories first so Firestore relational rules pass
+      for (let i = 0; i < plan.newCategorias.length; i += 400) {
+        const chunk = plan.newCategorias.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((cat) => {
+          const { id, ...catData } = cat;
+          batch.set(doc(db, 'categorias', id), {
+            ...catData,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          });
+        });
         try {
-          const bstr = evt.target?.result;
-          const wb = XLSX.read(bstr, { type: 'binary' });
-          const wsname = wb.SheetNames[0];
-          const ws = wb.Sheets[wsname];
-          const data = XLSX.utils.sheet_to_json(ws) as any[];
-
-          if (data.length === 0) {
-            setErrorMsg('O arquivo está vazio.');
-            setImportLoading(false);
-            return;
-          }
-
-          const newLancamentos: any[] = [];
-          let skippedRows = 0;
-          
-          for (const row of data) {
-            // Try to map columns (handling both Portuguese and English common names)
-            const dataStr = row['Data'] || row['date'] || row['Date'];
-            const valorRaw = row['Valor'] || row['value'] || row['Amount'] || row['amount'];
-            const tipoRaw = row['Tipo'] || row['type'] || row['Type'];
-            const categoriaNome = row['Categoria'] || row['category'] || row['Category'];
-            const observacao = row['Descrição'] || row['description'] || row['Description'] || row['Observação'] || row['observacao'];
-            const veiculoNome = row['Veículo'] || row['vehicle'] || row['Vehicle'];
-            const placa = row['Placa'] || row['plate'] || row['Plate'];
-
-            if (!dataStr || !valorRaw || !tipoRaw) {
-              skippedRows++;
-              continue;
-            }
-
-            // Parse date
-            let finalDate = dataStr;
-            if (typeof dataStr === 'number') {
-              // Excel date serial number
-              const dateObj = XLSX.SSF.parse_date_code(dataStr);
-              finalDate = format(new Date(dateObj.y, dateObj.m - 1, dateObj.d), 'yyyy-MM-dd');
-            } else if (typeof dataStr === 'string' && dataStr.includes('/')) {
-              const parts = dataStr.split('/');
-              if (parts.length === 3) {
-                // Assume dd/mm/yyyy
-                finalDate = `${parts[2]}-${parts[1]}-${parts[0]}`;
-              }
-            }
-
-            // Parse valor
-            let valor = 0;
-            if (typeof valorRaw === 'string') {
-              valor = parseFloat(valorRaw.replace(/[R$\s.]/g, '').replace(',', '.'));
-            } else {
-              valor = Number(valorRaw);
-            }
-
-            // Find category
-            let catId = null;
-            if (categoriaNome) {
-              const cat = categorias.find(c => c.nome.toLowerCase() === categoriaNome.toLowerCase());
-              if (cat) catId = cat.id;
-            }
-            
-            // If no category found, use a default one based on type
-            if (!catId) {
-              const defaultCat = categorias.find(c => c.tipo === (tipoRaw.toLowerCase().includes('receita') ? 'receita' : 'despesa'));
-              if (defaultCat) catId = defaultCat.id;
-            }
-
-            // Find vehicle
-            let vId = null;
-            if (veiculoNome || placa) {
-              const vehicle = vehicles.find(v => 
-                (veiculoNome && v.name.toLowerCase() === veiculoNome.toLowerCase()) || 
-                (placa && v.plate && v.plate.toLowerCase() === placa.toLowerCase())
-              );
-              if (vehicle) vId = vehicle.id;
-            }
-
-            if (!catId) {
-              skippedRows++;
-              continue;
-            }
-
-            const tipoNormalized: 'receita' | 'despesa' = tipoRaw.toString().toLowerCase().includes('receita') ? 'receita' : 'despesa';
-
-            newLancamentos.push(sanitizeLancamentoInput({
-              user_id: user.id,
-              tipo: tipoNormalized,
-              categoria_id: catId,
-              valor: valor,
-              data: String(finalDate),
-              observacao: String(observacao || 'Importado via relatório'),
-              vehicle_id: vId || undefined,
-            }));
-          }
-
-          if (newLancamentos.length > 0) {
-            const nowTs = serverTimestamp();
-            for (let i = 0; i < newLancamentos.length; i += 450) {
-              const chunk = newLancamentos.slice(i, i + 450);
-              const batch = writeBatch(db);
-              chunk.forEach((item) => {
-                const ref = doc(collection(db, 'lancamentos'));
-                batch.set(ref, {
-                  ...item,
-                  createdAt: nowTs,
-                  updatedAt: nowTs,
-                });
-              });
-              try {
-                await batch.commit();
-              } catch (batchErr) {
-                handleFirestoreError(batchErr, OperationType.WRITE, 'lancamentos');
-              }
-            }
-            
-            refetch();
-            setIsImportModalOpen(false);
-            setImportSuccessMsg(`${newLancamentos.length} lançamentos importados com sucesso!${skippedRows > 0 ? ` (${skippedRows} linhas ignoradas por falta de dados)` : ''}`);
-            setTimeout(() => setImportSuccessMsg(''), 6000);
-          } else {
-            setErrorMsg('Nenhum dado válido encontrado para importação.');
-          }
-        } catch (err: any) {
-          setErrorMsg('Erro ao processar arquivo: ' + err.message);
-        } finally {
-          setImportLoading(false);
+          await batch.commit();
+        } catch (catErr) {
+          handleFirestoreError(catErr, OperationType.WRITE, 'categorias');
         }
-      };
-      reader.readAsBinaryString(file);
+      }
+
+      // 2. Commit auto-created vehicles before lancamentos so vehicle ownership checks pass
+      for (let i = 0; i < plan.newVehicles.length; i += 400) {
+        const chunk = plan.newVehicles.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((veh) => {
+          const { id, ...vehData } = veh;
+          batch.set(
+            doc(db, 'vehicles', id),
+            stripUndefined({
+              ...vehData,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+            }),
+          );
+        });
+        try {
+          await batch.commit();
+        } catch (vehErr) {
+          handleFirestoreError(vehErr, OperationType.WRITE, 'vehicles');
+        }
+      }
+
+      // 3. Commit imported transactions with all parsed fields
+      for (let i = 0; i < plan.lancamentos.length; i += 400) {
+        const chunk = plan.lancamentos.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((item) => {
+          const ref = doc(collection(db, 'lancamentos'));
+          batch.set(ref, {
+            ...sanitizeLancamentoInput(item),
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          });
+        });
+        try {
+          await batch.commit();
+        } catch (batchErr) {
+          handleFirestoreError(batchErr, OperationType.WRITE, 'lancamentos');
+        }
+      }
+
+      refetch();
+      setIsImportModalOpen(false);
+
+      const summaryParts: string[] = [
+        `${plan.lancamentos.length} ${plan.lancamentos.length === 1 ? 'lançamento importado' : 'lançamentos importados'}`,
+      ];
+      if (plan.newVehicles.length > 0) {
+        summaryParts.push(
+          `${plan.newVehicles.length} ${plan.newVehicles.length === 1 ? 'veículo cadastrado' : 'veículos cadastrados'}`,
+        );
+      }
+      if (plan.newCategorias.length > 0) {
+        summaryParts.push(
+          `${plan.newCategorias.length} ${plan.newCategorias.length === 1 ? 'categoria cadastrada' : 'categorias cadastradas'}`,
+        );
+      }
+      const skippedText =
+        plan.skippedRows > 0
+          ? ` (${plan.skippedRows} ${plan.skippedRows === 1 ? 'linha ignorada' : 'linhas ignoradas'} por falta de dados)`
+          : '';
+      setImportSuccessMsg(`${summaryParts.join(', ')} com sucesso!${skippedText}`);
+      setTimeout(() => setImportSuccessMsg(''), 8000);
     } catch (error: any) {
-      setErrorMsg('Erro ao ler arquivo: ' + error.message);
+      setErrorMsg('Erro ao processar arquivo: ' + (error?.message || 'formato inválido.'));
+    } finally {
       setImportLoading(false);
+      inputEl.value = '';
     }
   };
-
 
   const exportToExcel = async (fileFormat: 'xlsx' | 'csv') => {
     setExportLoading(true);
     try {
       const XLSX = await import('xlsx');
-      // Prepare data for Excel
+      // Prepare full transaction data for lossless re-import
       const data = filteredLancamentos.map(l => ({
         'Data': format(parseLocalDate(l.data), 'dd/MM/yyyy'),
         'Descrição': l.observacao || '-',
@@ -1073,9 +1068,13 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         'Valor': Number(l.valor),
         'Veículo': l.vehicles?.name || '-',
         'Placa': l.vehicles?.plate || '-',
-        'KM': l.odometer || '-',
-        'Tanque Cheio': l.is_full_tank ? 'tank full' : '',
-        'Valor por Litro': l.fuel_price_per_liter ? formatCurrency(Number(l.fuel_price_per_liter)) : '-'
+        'Odômetro': l.tipo === 'receita' ? (l.odometro_receita ?? '-') : (l.odometer ?? '-'),
+        'KM Rodados': l.km_rodados != null ? Number(l.km_rodados) : '-',
+        'Combustível': l.fuel_type || '-',
+        'Litros': l.fuel_liters != null ? Number(l.fuel_liters) : '-',
+        'Valor por Litro': l.fuel_price_per_liter != null ? Number(l.fuel_price_per_liter) : '-',
+        'Tanque Cheio': l.is_full_tank ? 'Sim' : '',
+        'Grupo': l.group_id || ''
       }));
 
       // Add summary sheet or rows
@@ -1088,15 +1087,23 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         { 'Item': 'Uso Pessoal (KM)', 'Valor': stats.pessoalKmTotal }
       ];
 
-      const vehicleSummary = stats.porVeiculo.map(v => ({
-        'Veículo': v.nome,
-        'Placa': v.placa,
-        'Receitas': v.receitas,
-        'Despesas': v.despesas,
-        'Saldo': v.saldo,
-        'Tempo Trabalhado': `${Math.floor(v.totalMinutes / 60)}h ${Math.round(v.totalMinutes % 60)}m`,
-        'Ganho por Hora': v.ganhoPorHora
-      }));
+      const vehicleSummary = stats.porVeiculo.map(v => {
+        const matchedVehicle = vehicles.find(
+          (veh) => veh.name === v.nome && (!v.placa || veh.plate === v.placa),
+        );
+        return {
+          'Veículo': v.nome,
+          'Placa': v.placa,
+          'Tipo': matchedVehicle?.type === 'rented' ? 'Alugado' : 'Próprio',
+          'Odômetro Inicial': matchedVehicle?.initial_odometer ?? 0,
+          'Combustível': matchedVehicle?.fuel_type || '-',
+          'Receitas': v.receitas,
+          'Despesas': v.despesas,
+          'Saldo': v.saldo,
+          'Tempo Trabalhado': `${Math.floor(v.totalMinutes / 60)}h ${Math.round(v.totalMinutes % 60)}m`,
+          'Ganho por Hora': v.ganhoPorHora
+        };
+      });
 
       const wb = XLSX.utils.book_new();
       const wsTransactions = XLSX.utils.json_to_sheet(data);
@@ -1429,10 +1436,11 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-xl border border-blue-100 dark:border-blue-800/50">
             <h4 className="text-sm font-bold text-blue-800 dark:text-blue-300 mb-2">Instruções de Importação</h4>
             <ul className="text-xs text-blue-700 dark:text-blue-400 space-y-1 list-disc pl-4">
-              <li>O arquivo deve ser Excel (.xlsx) ou CSV.</li>
-              <li>Colunas necessárias: <strong>Data, Valor, Tipo</strong> (Receita ou Despesa).</li>
-              <li>Colunas opcionais: <strong>Descrição, Categoria, Veículo, Placa</strong>.</li>
-              <li>A data deve estar no formato DD/MM/AAAA ou ser um campo de data do Excel.</li>
+              <li>O arquivo deve ser Excel (.xlsx, .xls) ou CSV.</li>
+              <li>Colunas necessárias: <strong>Data, Valor, Tipo</strong> (Receita, Despesa ou Uso Pessoal).</li>
+              <li>Colunas opcionais: <strong>Descrição, Categoria, Veículo, Placa, Odômetro/KM, KM Rodados, Combustível, Litros, Valor por Litro, Tanque Cheio e Grupo</strong>.</li>
+              <li>Veículos e categorias que ainda não existirem serão <strong>cadastrados automaticamente</strong> com as informações do arquivo.</li>
+              <li>A data pode estar em DD/MM/AAAA, AAAA-MM-DD ou formato nativo de data do Excel.</li>
             </ul>
           </div>
 
