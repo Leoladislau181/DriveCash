@@ -6,6 +6,7 @@ export interface NewCategoriaDraft {
   nome: string;
   tipo: TipoLancamento;
   is_system_default: boolean;
+  is_deductible?: boolean;
 }
 
 export interface NewVehicleDraft {
@@ -15,9 +16,16 @@ export interface NewVehicleDraft {
   plate: string;
   type: 'own' | 'rented';
   vehicle_category: 'car' | 'motorcycle' | 'truck' | 'other';
-  status: 'active';
+  status: 'active' | 'sold' | 'deactivated';
   initial_odometer: number;
   fuel_type?: FuelType;
+  contract_value?: number;
+  contract_start_date?: string;
+  contract_end_date?: string;
+  contract_initial_km?: number;
+  contract_km_limit?: number;
+  profit_goal?: number;
+  maintenance_reserve?: number;
 }
 
 export type ImportedLancamentoDraft = Omit<Lancamento, 'id' | 'created_at' | 'categorias' | 'vehicles'>;
@@ -273,13 +281,31 @@ function defaultIdGenerator(): string {
   return `imp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function parseVehicleStatus(raw: string | null): 'active' | 'sold' | 'deactivated' {
+  if (!raw) return 'active';
+  const normalized = normalizeTextKey(raw);
+  if (normalized.includes('vend') || normalized.includes('sold')) return 'sold';
+  if (normalized.includes('desativ') || normalized.includes('inativ') || normalized.includes('deactiv')) {
+    return 'deactivated';
+  }
+  return 'active';
+}
+
 interface VehicleSupplementalInfo {
   name?: string;
   plate?: string;
   type?: 'own' | 'rented';
   vehicle_category?: 'car' | 'motorcycle' | 'truck' | 'other';
+  status?: 'active' | 'sold' | 'deactivated';
   initial_odometer?: number;
   fuel_type?: FuelType;
+  contract_value?: number;
+  contract_start_date?: string;
+  contract_end_date?: string;
+  contract_initial_km?: number;
+  contract_km_limit?: number;
+  profit_goal?: number;
+  maintenance_reserve?: number;
 }
 
 /**
@@ -304,17 +330,42 @@ export function planReportImport(
     if (!name && !plate) continue;
     const typeRaw = pickString(vMap, ['tipo veiculo', 'tipo de veiculo', 'tipo', 'type', 'regime']);
     const catRaw = pickString(vMap, ['categoria veiculo', 'categoria do veiculo', 'categoria']);
+    const statusRaw = pickString(vMap, ['status veiculo', 'status do veiculo', 'status']);
     const initOdo = parseFlexibleNumber(
-      pickRaw(vMap, ['odometro inicial', 'initial odometer', 'km inicial']),
+      pickRaw(vMap, ['odometro inicial', 'odometro inicial do veiculo', 'initial odometer', 'km inicial']),
     );
-    const fuelType = parseFuelType(pickRaw(vMap, ['combustivel', 'tipo combustivel', 'fuel type', 'fuel']));
+    const fuelType = parseFuelType(
+      pickRaw(vMap, ['combustivel', 'combustivel padrao do veiculo', 'tipo combustivel', 'fuel type', 'fuel']),
+    );
+    const contractValue = parseFlexibleNumber(pickRaw(vMap, ['valor do contrato', 'valor contrato', 'contract value']));
+    const contractStart = parseImportDate(
+      pickRaw(vMap, ['inicio do contrato', 'inicio contrato', 'contract start date']),
+      options.excelSerialToDate,
+    );
+    const contractEnd = parseImportDate(
+      pickRaw(vMap, ['fim do contrato', 'fim contrato', 'contract end date']),
+      options.excelSerialToDate,
+    );
+    const contractInitialKm = parseFlexibleNumber(pickRaw(vMap, ['km inicial do contrato', 'contract initial km']));
+    const contractKmLimit = parseFlexibleNumber(pickRaw(vMap, ['limite de km do contrato', 'contract km limit']));
+    const profitGoal = parseFlexibleNumber(pickRaw(vMap, ['meta de lucro', 'profit goal']));
+    const maintenanceReserve = parseFlexibleNumber(pickRaw(vMap, ['reserva de manutencao', 'maintenance reserve']));
+
     const info: VehicleSupplementalInfo = {
       name: name ?? undefined,
       plate: plate ? plate.toUpperCase().slice(0, 20) : undefined,
       type: typeRaw ? parseVehicleOwnership(typeRaw) : undefined,
       vehicle_category: catRaw ? parseVehicleCategory(catRaw) : undefined,
+      status: statusRaw ? parseVehicleStatus(statusRaw) : undefined,
       initial_odometer: initOdo !== null && initOdo >= 0 ? initOdo : undefined,
       fuel_type: fuelType,
+      contract_value: contractValue !== null && contractValue >= 0 ? contractValue : undefined,
+      contract_start_date: contractStart ?? undefined,
+      contract_end_date: contractEnd ?? undefined,
+      contract_initial_km: contractInitialKm !== null && contractInitialKm >= 0 ? contractInitialKm : undefined,
+      contract_km_limit: contractKmLimit !== null && contractKmLimit >= 0 ? contractKmLimit : undefined,
+      profit_goal: profitGoal !== null && profitGoal >= 0 ? profitGoal : undefined,
+      maintenance_reserve: maintenanceReserve !== null && maintenanceReserve >= 0 ? maintenanceReserve : undefined,
     };
     if (name) supplementalByName.set(normalizeTextKey(name), info);
     if (plate) {
@@ -352,7 +403,7 @@ export function planReportImport(
   const newVehicleOdoReadings = new Map<string, { data: string; odometer: number; kmRodados: number | null }[]>();
   const groupIdRemap = new Map<string, string>();
 
-  const ensureCategoria = (rawName: string | null, tipo: TipoLancamento): string => {
+  const ensureCategoria = (rawName: string | null, tipo: TipoLancamento, isDeductible?: boolean): string => {
     if (rawName) {
       const cleanName = rawName.trim().slice(0, 80);
       const key = `${tipo}::${normalizeTextKey(cleanName)}`;
@@ -368,6 +419,7 @@ export function planReportImport(
         nome: cleanName,
         tipo,
         is_system_default: tipo === 'pessoal' && normalizeTextKey(cleanName) === 'uso pessoal',
+        ...(isDeductible !== undefined ? { is_deductible: isDeductible } : {}),
       });
       return newId;
     }
@@ -389,6 +441,8 @@ export function planReportImport(
     rawPlate: string | null,
     ownershipRaw: string | null,
     categoryRaw: string | null,
+    statusRaw: string | null,
+    initialOdoRaw: number | null,
     fuelType?: FuelType,
   ): string | undefined => {
     if (!rawName && !rawPlate) return undefined;
@@ -404,7 +458,7 @@ export function planReportImport(
     if (!foundId && nameKey) foundId = vehicleByName.get(nameKey);
 
     if (foundId) {
-      // Enrich newly drafted vehicle if later row carries plate or fuel_type
+      // Enrich newly drafted vehicle if later row carries additional info
       const draft = newVehiclesMap.get(foundId);
       if (draft) {
         if (hasDistinctPlate && draft.plate === DEFAULT_PLATE && cleanPlateUpper) {
@@ -423,6 +477,12 @@ export function planReportImport(
         }
         if (categoryRaw) {
           draft.vehicle_category = parseVehicleCategory(categoryRaw);
+        }
+        if (statusRaw) {
+          draft.status = parseVehicleStatus(statusRaw);
+        }
+        if (initialOdoRaw !== null && initialOdoRaw > 0 && draft.initial_odometer === 0) {
+          draft.initial_odometer = initialOdoRaw;
         }
       }
       return foundId;
@@ -444,9 +504,19 @@ export function planReportImport(
       plate: finalPlate,
       type: ownershipRaw ? parseVehicleOwnership(ownershipRaw) : supp?.type ?? 'own',
       vehicle_category: categoryRaw ? parseVehicleCategory(categoryRaw) : supp?.vehicle_category ?? 'car',
-      status: 'active',
-      initial_odometer: supp?.initial_odometer ?? 0,
+      status: statusRaw ? parseVehicleStatus(statusRaw) : supp?.status ?? 'active',
+      initial_odometer:
+        initialOdoRaw !== null && initialOdoRaw >= 0
+          ? initialOdoRaw
+          : supp?.initial_odometer ?? 0,
       ...(fuelType || supp?.fuel_type ? { fuel_type: fuelType ?? supp?.fuel_type } : {}),
+      ...(supp?.contract_value !== undefined ? { contract_value: supp.contract_value } : {}),
+      ...(supp?.contract_start_date ? { contract_start_date: supp.contract_start_date } : {}),
+      ...(supp?.contract_end_date ? { contract_end_date: supp.contract_end_date } : {}),
+      ...(supp?.contract_initial_km !== undefined ? { contract_initial_km: supp.contract_initial_km } : {}),
+      ...(supp?.contract_km_limit !== undefined ? { contract_km_limit: supp.contract_km_limit } : {}),
+      ...(supp?.profit_goal !== undefined ? { profit_goal: supp.profit_goal } : {}),
+      ...(supp?.maintenance_reserve !== undefined ? { maintenance_reserve: supp.maintenance_reserve } : {}),
     };
 
     newVehiclesMap.set(newId, draft);
@@ -479,6 +549,7 @@ export function planReportImport(
 
     const valor = roundTo(parsedValor, 2);
     const categoriaNome = pickString(rowMap, ['categoria', 'category']);
+    const categoriaDedutivel = parseBooleanFlag(pickRaw(rowMap, ['categoria dedutivel', 'dedutivel', 'is deductible']));
     const observacao =
       pickString(rowMap, ['observacao', 'descricao', 'description', 'obs', 'notes', 'nota', 'detalhes']) ??
       'Importado via relatório';
@@ -486,6 +557,11 @@ export function planReportImport(
     const placa = pickString(rowMap, ['placa', 'plate']);
     const vehicleOwnershipRaw = pickString(rowMap, ['tipo veiculo', 'tipo de veiculo', 'regime', 'posse']);
     const vehicleCategoryRaw = pickString(rowMap, ['categoria veiculo', 'categoria do veiculo']);
+    const vehicleStatusRaw = pickString(rowMap, ['status veiculo', 'status do veiculo']);
+    const vehicleInitialOdoRaw = parseFlexibleNumber(
+      pickRaw(rowMap, ['odometro inicial do veiculo', 'odometro inicial', 'initial odometer']),
+    );
+    const vehicleDefaultFuel = parseFuelType(pickRaw(rowMap, ['combustivel padrao do veiculo']));
 
     const genericOdo = parseFlexibleNumber(
       pickRaw(rowMap, ['odometro', 'odometer', 'km', 'km atual', 'quilometragem', 'hodometro']),
@@ -539,8 +615,16 @@ export function planReportImport(
       }
     }
 
-    const categoriaId = ensureCategoria(categoriaNome, tipo);
-    const vehicleId = ensureVehicle(veiculoNome, placa, vehicleOwnershipRaw, vehicleCategoryRaw, fuelType);
+    const categoriaId = ensureCategoria(categoriaNome, tipo, categoriaDedutivel);
+    const vehicleId = ensureVehicle(
+      veiculoNome,
+      placa,
+      vehicleOwnershipRaw,
+      vehicleCategoryRaw,
+      vehicleStatusRaw,
+      vehicleInitialOdoRaw,
+      vehicleDefaultFuel ?? fuelType,
+    );
 
     if (vehicleId && newVehiclesMap.has(vehicleId) && odometerVal !== null && odometerVal > 0) {
       const readings = newVehicleOdoReadings.get(vehicleId) ?? [];

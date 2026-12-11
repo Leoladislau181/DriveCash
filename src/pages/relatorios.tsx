@@ -13,6 +13,18 @@ import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import { normalizeTextKey, planReportImport } from '@/lib/reportImport';
+import {
+  buildExportCategoryRows,
+  buildExportShiftRows,
+  buildExportTransactionRows,
+  buildExportVehicleRows,
+  buildFormattedTransactionMetrics,
+  formatFuelTypeLabel,
+  formatMinutesLabel,
+  formatTipoLabel,
+  formatVehicleCategoryLabel,
+  formatVehicleTypeLabel,
+} from '@/lib/reportExport';
 import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, FileText, Download, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Lock, Car, X, Calendar } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
@@ -798,6 +810,14 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
 
       currentY = (doc as any).lastAutoTable.finalY + 15;
 
+      const exportMetrics = buildFormattedTransactionMetrics(
+        filteredLancamentos,
+        lancamentos,
+        vehicles,
+        categorias,
+        workShifts,
+      );
+
       // Vehicle Summary Table
       if (stats.porVeiculo.length > 0) {
         if (currentY + 40 > pageHeight) {
@@ -808,31 +828,54 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         doc.setFontSize(14);
         doc.setTextColor(55, 65, 81);
         doc.text('Resumo por Veículo', 15, currentY);
-        
-        const vehicleData = stats.porVeiculo.map(v => [
-          v.nome + (v.placa ? ` (${v.placa})` : ''),
-          formatCurrency(v.receitas),
-          formatCurrency(v.despesas),
-          formatCurrency(v.saldo),
-          `${Math.floor(v.totalMinutes / 60)}h ${Math.round(v.totalMinutes % 60)}m`,
-          formatCurrency(v.ganhoPorHora) + '/h'
-        ]);
+
+        const kmByVehicleId = new Map<string, number>();
+        exportMetrics.forEach((m) => {
+          if (m.vehicle && m.kmRodados !== null) {
+            kmByVehicleId.set(m.vehicle.id, (kmByVehicleId.get(m.vehicle.id) ?? 0) + m.kmRodados);
+          }
+        });
+
+        const vehicleData = stats.porVeiculo.map(v => {
+          const matched = vehicles.find(
+            (veh) => veh.name === v.nome && (!v.placa || veh.plate === v.placa),
+          );
+          const typeStr = matched
+            ? `${formatVehicleCategoryLabel(matched.vehicle_category)} • ${formatVehicleTypeLabel(matched.type)}`
+            : '-';
+          const totalKm = matched && kmByVehicleId.has(matched.id)
+            ? `${Math.round(kmByVehicleId.get(matched.id)!).toLocaleString('pt-BR')} km`
+            : '-';
+          return [
+            v.nome + (v.placa ? `\n${v.placa}` : ''),
+            typeStr,
+            formatFuelTypeLabel(matched?.fuel_type),
+            formatCurrency(v.receitas),
+            formatCurrency(v.despesas),
+            formatCurrency(v.saldo),
+            totalKm,
+            formatMinutesLabel(v.totalMinutes),
+            v.ganhoPorHora > 0 ? `${formatCurrency(v.ganhoPorHora)}/h` : '-'
+          ];
+        });
 
         autoTable(doc, {
           startY: currentY + 5,
-          head: [['Veículo', 'Receitas', 'Despesas', 'Saldo', 'Tempo', 'Ganho/Hora']],
+          head: [['Veículo', 'Tipo', 'Comb.', 'Receitas', 'Despesas', 'Saldo', 'KM', 'Tempo', 'R$/h']],
           body: vehicleData,
           theme: 'grid',
+          styles: { fontSize: 7.5, cellPadding: 2 },
           headStyles: { fillColor: [107, 114, 128] },
           columnStyles: {
-            1: { halign: 'right' },
-            2: { halign: 'right' },
-            3: { halign: 'right', fontStyle: 'bold' },
+            3: { halign: 'right' },
             4: { halign: 'right' },
-            5: { halign: 'right', fontStyle: 'bold' }
+            5: { halign: 'right', fontStyle: 'bold' },
+            6: { halign: 'right' },
+            7: { halign: 'right' },
+            8: { halign: 'right', fontStyle: 'bold' }
           },
           didParseCell: (data) => {
-            if (data.section === 'body' && data.column.index === 3) {
+            if (data.section === 'body' && data.column.index === 5) {
               const rawValue = data.cell.raw as string;
               if (!rawValue.includes('-') && rawValue !== 'R$ 0,00') {
                 data.cell.styles.textColor = [5, 149, 104];
@@ -842,44 +885,67 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
             }
           }
         });
-
-        currentY = (doc as any).lastAutoTable.finalY + 15;
       }
 
-      // Transactions Table
-      if (currentY + 40 > pageHeight) {
-        doc.addPage();
-        currentY = 20;
-      }
-
+      // Transactions Table on Landscape page for full readability of all columns
+      doc.addPage('a4', 'landscape');
       doc.setFontSize(14);
-      doc.text('Detalhamento de Transações', 15, currentY);
+      doc.setTextColor(55, 65, 81);
+      doc.text('Detalhamento de Transações (KM proporcionais em lançamentos múltiplos)', 12, 16);
 
-      const tableData = filteredLancamentos.map(l => [
-        format(parseLocalDate(l.data), 'dd/MM/yyyy'),
-        l.observacao || '-',
-        l.categorias?.nome || '-',
-        l.vehicles?.name || '-',
-        l.tipo === 'receita' ? 'RECEITA' : 'DESPESA',
-        formatCurrency(Number(l.valor)),
-        l.odometer || '-',
-        l.is_full_tank ? 'tank full' : '',
-        l.fuel_price_per_liter ? formatCurrency(Number(l.fuel_price_per_liter)) : '-'
-      ]);
+      const tableData = exportMetrics.map((m) => {
+        const l = m.lancamento;
+        const v = m.vehicle;
+        const fuelLabel = l.fuel_type
+          ? `${formatFuelTypeLabel(l.fuel_type)}${l.fuel_liters != null ? ` (${Number(l.fuel_liters).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} L)` : ''}`
+          : l.fuel_liters != null
+            ? `${Number(l.fuel_liters).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} L`
+            : '-';
+        const vehicleLabel = v ? `${v.name}${v.plate ? ` (${v.plate})` : ''}` : '-';
+        const regimeLabel = v
+          ? `${formatVehicleCategoryLabel(v.vehicle_category)} / ${formatVehicleTypeLabel(v.type)}`
+          : '-';
+        const catLabel = `${m.categoria?.nome || (l.tipo === 'pessoal' ? 'Uso Pessoal' : '-')}${m.isMultiple ? ' *' : ''}`;
+        return [
+          format(parseLocalDate(l.data), 'dd/MM/yyyy'),
+          formatTipoLabel(l.tipo).toUpperCase(),
+          catLabel,
+          vehicleLabel,
+          regimeLabel,
+          l.observacao || '-',
+          m.odometer != null ? m.odometer.toLocaleString('pt-BR') : '-',
+          m.kmRodados != null ? `${m.kmRodados.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} km` : '-',
+          fuelLabel,
+          l.fuel_price_per_liter != null ? formatCurrency(Number(l.fuel_price_per_liter)) : '-',
+          l.is_full_tank === true ? 'Sim' : l.is_full_tank === false ? 'Não' : '-',
+          formatMinutesLabel(m.workedMinutes),
+          formatCurrency(Number(l.valor))
+        ];
+      });
 
       autoTable(doc, {
-        startY: currentY + 5,
-        head: [['Data', 'Descrição', 'Categoria', 'Veículo', 'Tipo', 'Valor', 'KM', 'Tanque', 'R$/L']],
+        startY: 21,
+        margin: { left: 10, right: 10, bottom: 16 },
+        head: [['Data', 'Tipo', 'Categoria', 'Veículo', 'Regime', 'Descrição', 'Odôm.', 'KM Rod.', 'Comb. / L', 'R$/L', 'Tanque', 'Tempo', 'Valor']],
         body: tableData,
         theme: 'grid',
-        headStyles: { fillColor: [55, 65, 81] },
+        styles: { fontSize: 6.8, cellPadding: 1.8, overflow: 'linebreak' },
+        headStyles: { fillColor: [55, 65, 81], fontSize: 6.8 },
         columnStyles: {
-          5: { halign: 'right' }
+          5: { cellWidth: 42 },
+          6: { halign: 'right' },
+          7: { halign: 'right' },
+          9: { halign: 'right' },
+          10: { halign: 'center' },
+          11: { halign: 'right' },
+          12: { halign: 'right', fontStyle: 'bold' }
         },
         didParseCell: (data) => {
-          if (data.section === 'body' && data.column.index === 4) {
+          if (data.section === 'body' && data.column.index === 1) {
             if (data.cell.text[0] === 'RECEITA') {
               data.cell.styles.textColor = [5, 149, 104];
+            } else if (data.cell.text[0] === 'USO PESSOAL') {
+              data.cell.styles.textColor = [59, 130, 246];
             } else {
               data.cell.styles.textColor = [239, 68, 68];
             }
@@ -887,25 +953,27 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         }
       });
 
-      // Footer with page numbers
-      const totalPages = (doc as any).internal.getNumberOfPages();
+      // Footer with page numbers (aware of mixed portrait/landscape page dimensions)
+      const totalPages = doc.getNumberOfPages();
       for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
+        const curWidth = doc.internal.pageSize.getWidth();
+        const curHeight = doc.internal.pageSize.getHeight();
         doc.setFontSize(8);
         doc.setTextColor(150, 150, 150);
         doc.text(
-          `Gerado em ${format(new Date(), 'dd/MM/yyyy HH:mm')} - DriveCash`,
-          15,
-          pageHeight - 10
+          `Gerado em ${format(new Date(), 'dd/MM/yyyy HH:mm')} - DriveCash  (* item de lançamento múltiplo)`,
+          12,
+          curHeight - 8
         );
         doc.text(
           `Página ${i} de ${totalPages}`,
-          pageWidth - 30,
-          pageHeight - 10
+          curWidth - 32,
+          curHeight - 8
         );
       }
 
-      doc.save(`relatorio-financeiro-${format(new Date(), 'yyyy-MM-dd')}.pdf`);
+      doc.save(`drivecash-relatorio-${format(new Date(), 'yyyy-MM-dd')}.pdf`);
       setIsExportModalOpen(false);
     } catch (error) {
       console.error("Export error:", error);
@@ -1059,62 +1127,70 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     setExportLoading(true);
     try {
       const XLSX = await import('xlsx');
-      // Prepare full transaction data for lossless re-import
-      const data = filteredLancamentos.map(l => ({
-        'Data': format(parseLocalDate(l.data), 'dd/MM/yyyy'),
-        'Descrição': l.observacao || '-',
-        'Categoria': l.categorias?.nome || (l.tipo === 'pessoal' ? 'Uso Pessoal' : '-'),
-        'Tipo': l.tipo === 'receita' ? 'Receita' : l.tipo === 'despesa' ? 'Despesa' : 'Uso Pessoal',
-        'Valor': Number(l.valor),
-        'Veículo': l.vehicles?.name || '-',
-        'Placa': l.vehicles?.plate || '-',
-        'Odômetro': l.tipo === 'receita' ? (l.odometro_receita ?? '-') : (l.odometer ?? '-'),
-        'KM Rodados': l.km_rodados != null ? Number(l.km_rodados) : '-',
-        'Combustível': l.fuel_type || '-',
-        'Litros': l.fuel_liters != null ? Number(l.fuel_liters) : '-',
-        'Valor por Litro': l.fuel_price_per_liter != null ? Number(l.fuel_price_per_liter) : '-',
-        'Tanque Cheio': l.is_full_tank ? 'Sim' : '',
-        'Grupo': l.group_id || ''
-      }));
 
-      // Add summary sheet or rows
-      const summary = [
-        { 'Item': 'Total Receitas', 'Valor': stats.receitas },
-        { 'Item': 'Total Despesas', 'Valor': stats.despesas },
-        { 'Item': 'Saldo', 'Valor': stats.lucroLiquido },
-        { 'Item': 'Saldo Acumulado', 'Valor': stats.saldoAcumulado },
-        { 'Item': 'Uso Pessoal (Custo Estimado)', 'Valor': stats.pessoalTotal },
-        { 'Item': 'Uso Pessoal (KM)', 'Valor': stats.pessoalKmTotal }
+      const exportMetrics = buildFormattedTransactionMetrics(
+        filteredLancamentos,
+        lancamentos,
+        vehicles,
+        categorias,
+        workShifts,
+      );
+
+      const data = buildExportTransactionRows(exportMetrics);
+      const totalKmPeriodo = exportMetrics.reduce((acc, m) => acc + (m.kmRodados ?? 0), 0);
+
+      const summary: { Item: string; Valor: string | number }[] = [
+        { Item: 'Total Receitas', Valor: stats.receitas },
+        { Item: 'Total Despesas', Valor: stats.despesas },
+        { Item: 'Saldo', Valor: stats.lucroLiquido },
+        { Item: 'Saldo Acumulado', Valor: stats.saldoAcumulado },
+        { Item: 'KM Rodados (Total no Período)', Valor: Math.round(totalKmPeriodo * 100) / 100 },
+        { Item: 'Uso Pessoal (Custo Estimado)', Valor: stats.pessoalTotal },
+        { Item: 'Uso Pessoal (KM)', Valor: stats.pessoalKmTotal },
       ];
+      if (exportNotes.trim()) {
+        summary.push({ Item: 'Observações do Relatório', Valor: exportNotes.trim() });
+      }
 
-      const vehicleSummary = stats.porVeiculo.map(v => {
-        const matchedVehicle = vehicles.find(
-          (veh) => veh.name === v.nome && (!v.placa || veh.plate === v.placa),
-        );
-        return {
-          'Veículo': v.nome,
-          'Placa': v.placa,
-          'Tipo': matchedVehicle?.type === 'rented' ? 'Alugado' : 'Próprio',
-          'Odômetro Inicial': matchedVehicle?.initial_odometer ?? 0,
-          'Combustível': matchedVehicle?.fuel_type || '-',
-          'Receitas': v.receitas,
-          'Despesas': v.despesas,
-          'Saldo': v.saldo,
-          'Tempo Trabalhado': `${Math.floor(v.totalMinutes / 60)}h ${Math.round(v.totalMinutes % 60)}m`,
-          'Ganho por Hora': v.ganhoPorHora
-        };
+      const categorySummary = buildExportCategoryRows(exportMetrics);
+      const vehicleSummary = buildExportVehicleRows(stats.porVeiculo, vehicles, exportMetrics);
+
+      let rangeStart: Date;
+      let rangeEnd: Date;
+      if (filterType === 'month') {
+        const [y, m] = selectedMonth.split('-').map(Number);
+        rangeStart = startOfMonth(new Date(y, m - 1, 1));
+        rangeEnd = endOfMonth(new Date(y, m - 1, 1));
+      } else if (filterType === 'year') {
+        rangeStart = startOfYear(new Date(Number(selectedYear), 0, 1));
+        rangeEnd = endOfYear(new Date(Number(selectedYear), 0, 1));
+      } else {
+        rangeStart = parseLocalDate(startDate);
+        rangeEnd = parseLocalDate(endDate);
+      }
+
+      const periodShifts = workShifts.filter((s) => {
+        const shiftDate = parseLocalDate(s.date);
+        const matchesVehicle = selectedVehicleId === 'all' || s.vehicle_id === selectedVehicleId;
+        return isWithinInterval(shiftDate, { start: rangeStart, end: rangeEnd }) && matchesVehicle;
       });
+      const shiftRows = buildExportShiftRows(periodShifts, vehicles);
 
       const wb = XLSX.utils.book_new();
       const wsTransactions = XLSX.utils.json_to_sheet(data);
       const wsSummary = XLSX.utils.json_to_sheet(summary);
-      
+
       XLSX.utils.book_append_sheet(wb, wsTransactions, 'Transações');
       XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumo');
 
+      if (categorySummary.length > 0) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(categorySummary), 'Resumo por Categoria');
+      }
       if (vehicleSummary.length > 0) {
-        const wsVehicleSummary = XLSX.utils.json_to_sheet(vehicleSummary);
-        XLSX.utils.book_append_sheet(wb, wsVehicleSummary, 'Resumo por Veículo');
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(vehicleSummary), 'Resumo por Veículo');
+      }
+      if (shiftRows.length > 0) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(shiftRows), 'Turnos');
       }
 
       if (fileFormat === 'xlsx') {
