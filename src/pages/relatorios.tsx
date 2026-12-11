@@ -26,6 +26,7 @@ import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, Chev
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { ReportToolbar } from '@/components/report-toolbar';
+import { ReportCategoriesTab } from '@/components/report-categories-tab';
 import {
   ReportFilterType,
   ReportPeriodState,
@@ -1677,79 +1678,10 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       )}
 
       {activeTab === 'categories' && (
-        <div role="tabpanel" aria-label="Categorias" className="grid gap-6 lg:grid-cols-2">
-          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                Receitas por Categoria
-              </CardTitle>
-              <span className="text-sm font-semibold text-[#059568] dark:text-[#10B981] tabular-nums">
-                {formatCurrency(stats.receitas)}
-              </span>
-            </CardHeader>
-            <CardContent className="pt-4">
-              {stats.porCategoria.filter((c) => c.tipo === 'receita').length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
-                  Nenhuma receita no período.
-                </p>
-              ) : (
-                <div className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {stats.porCategoria
-                    .filter((c) => c.tipo === 'receita')
-                    .map((cat, index) => (
-                      <div
-                        key={index}
-                        className="flex items-center justify-between py-3 px-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
-                      >
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                          {cat.nome}
-                        </span>
-                        <span className="text-sm font-semibold text-[#059568] dark:text-[#10B981] tabular-nums">
-                          {formatCurrency(cat.valor)}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                Despesas por Categoria
-              </CardTitle>
-              <span className="text-sm font-semibold text-[#EF4444] dark:text-[#F87171] tabular-nums">
-                {formatCurrency(stats.despesas)}
-              </span>
-            </CardHeader>
-            <CardContent className="pt-4">
-              {stats.porCategoria.filter((c) => c.tipo === 'despesa').length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
-                  Nenhuma despesa no período.
-                </p>
-              ) : (
-                <div className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {stats.porCategoria
-                    .filter((c) => c.tipo === 'despesa')
-                    .map((cat, index) => (
-                      <div
-                        key={index}
-                        className="flex items-center justify-between py-3 px-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
-                      >
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                          {cat.nome}
-                        </span>
-                        <span className="text-sm font-semibold text-[#EF4444] dark:text-[#F87171] tabular-nums">
-                          {formatCurrency(cat.valor)}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+        <ReportCategoriesTab
+          filteredLancamentos={filteredLancamentos}
+          periodLabel={periodRange.label}
+        />
       )}
 
       {activeTab === 'shifts' && preferences.modulo_turnos && (
