@@ -42,8 +42,11 @@ export interface PaymentFilterOptions {
   search: string;
 }
 
-export function getPlanPrice(plan: string | undefined): number {
-  return plan === 'yearly' ? PLAN_PRICES.yearly : PLAN_PRICES.monthly;
+export function getPlanPrice(
+  plan: string | undefined,
+  planPrices: Record<'monthly' | 'yearly', number> = PLAN_PRICES,
+): number {
+  return plan === 'yearly' ? planPrices.yearly : planPrices.monthly;
 }
 
 export function getPlanLabel(plan: string | undefined): string {
@@ -81,6 +84,7 @@ function roundMoney(value: number): number {
 export function enrichPaymentReceipts(
   receipts: PaymentReceipt[],
   users: Pick<User, 'id' | 'nome' | 'email'>[],
+  planPrices: Record<'monthly' | 'yearly', number> = PLAN_PRICES,
 ): EnrichedPaymentReceipt[] {
   const userMap = new Map<string, Pick<User, 'id' | 'nome' | 'email'>>();
   for (const u of users) {
@@ -91,7 +95,7 @@ export function enrichPaymentReceipts(
     const owner = userMap.get(receipt.user_id);
     return {
       ...receipt,
-      amount: getPlanPrice(receipt.plan),
+      amount: getPlanPrice(receipt.plan, planPrices),
       user_name: owner?.nome,
       user_email: owner?.email,
     };
@@ -103,6 +107,7 @@ export function calculatePaymentMetrics(
   totalUsers: number,
   activePremiumUsers: number,
   referenceDate: Date = new Date(),
+  planPrices: Record<'monthly' | 'yearly', number> = PLAN_PRICES,
 ): PaymentMetrics {
   const refYear = referenceDate.getFullYear();
   const refMonth = referenceDate.getMonth();
@@ -118,7 +123,7 @@ export function calculatePaymentMetrics(
   let rejectedCount = 0;
 
   for (const receipt of receipts) {
-    const price = getPlanPrice(receipt.plan);
+    const price = getPlanPrice(receipt.plan, planPrices);
     if (receipt.status === 'pending') {
       pendingCount += 1;
       pendingAmount += price;

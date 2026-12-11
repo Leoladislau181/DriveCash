@@ -295,6 +295,50 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidAppSettings(data) {
+      return data.keys().hasAll([
+          'monthly_price', 'yearly_price', 'pix_key', 'referral_bonus_days',
+          'banner_enabled', 'banner_audience', 'banner_tone', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'monthly_price', 'yearly_price', 'pix_key', 'pix_key_label', 'referral_bonus_days',
+          'banner_enabled', 'banner_title', 'banner_message', 'banner_audience',
+          'banner_tone', 'banner_updated_at', 'updated_by', 'updatedAt'
+        ])
+        && data.monthly_price is number && data.monthly_price >= 0 && data.monthly_price <= 10000
+        && data.yearly_price is number && data.yearly_price >= 0 && data.yearly_price <= 100000
+        && data.pix_key is string && data.pix_key.size() >= 1 && data.pix_key.size() <= 255
+        && isOptionalString(data, 'pix_key_label', 60)
+        && data.referral_bonus_days is int && data.referral_bonus_days >= 1 && data.referral_bonus_days <= 365
+        && data.banner_enabled is bool
+        && isOptionalString(data, 'banner_title', 120)
+        && isOptionalString(data, 'banner_message', 500)
+        && data.banner_audience in ['all', 'free', 'premium']
+        && data.banner_tone in ['info', 'promo', 'warning']
+        && isOptionalString(data, 'banner_updated_at', 40)
+        && isOptionalString(data, 'updated_by', 128)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['action', 'actor_id', 'actor_email', 'details', 'createdAt'])
+        && data.keys().hasOnly(['action', 'actor_id', 'actor_email', 'target_user_id', 'target_label', 'details', 'createdAt'])
+        && data.action in [
+          'payment_approved', 'payment_rejected',
+          'premium_adjusted', 'premium_date_set', 'premium_removed',
+          'user_blocked', 'user_unblocked', 'user_deleted',
+          'admin_promoted', 'admin_demoted',
+          'referral_bonus_released',
+          'settings_updated', 'banner_updated'
+        ]
+        && isValidId(data.actor_id)
+        && data.actor_email is string && data.actor_email.size() <= 255
+        && isOptionalString(data, 'target_user_id', 128)
+        && isOptionalString(data, 'target_label', 255)
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 600
+        && data.createdAt == request.time;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -747,6 +791,25 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isAdmin() && isValidId(ticketId) && isValidId(messageId);
       }
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'global';
+      allow list: if isSignedIn() && isAdmin();
+      allow create, update: if isAdmin()
+        && settingId == 'global'
+        && isValidAppSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get: if isSignedIn() && isAdmin() && isValidId(logId);
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAdminAuditLog(incoming())
+        && incoming().actor_id == request.auth.uid;
+      allow update, delete: if false;
     }
   }
 }

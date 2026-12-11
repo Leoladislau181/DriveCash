@@ -8,6 +8,7 @@ import { isPremium, parseLocalDate, cn } from '@/lib/utils';
 import { Shield, ChevronLeft, Star, Gift, Copy, MessageCircle, Users, CheckCircle, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { useAppSettings } from '@/hooks/useAppSettings';
 
 interface PlanoIndicacoesPageProps {
   user: User;
@@ -21,6 +22,7 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
   const [referralStats, setReferralStats] = useState({ totalActive: 0, totalDaysEarned: 0 });
   const [loading, setLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+  const { settings } = useAppSettings(true);
 
   useEffect(() => {
     async function fetchReferrals() {
@@ -188,7 +190,7 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                 <div className="absolute top-[-20px] right-[-20px] opacity-10">
                   <Gift className="h-40 w-40 rotate-12" />
                 </div>
-                <h4 className="text-xl font-black mb-2 uppercase tracking-tight">Dê 15, Ganhe 30! 🎁</h4>
+                <h4 className="text-xl font-black mb-2 uppercase tracking-tight">Dê 15, Ganhe {settings.referral_bonus_days}! 🎁</h4>
                 <p className="text-sm text-white/90 leading-relaxed font-medium">
                   Convide seus amigos para o melhor aliado financeiro dos motoristas. Quando eles se cadastrarem e fizerem os primeiros lançamentos, ambos ganham!
                 </p>
@@ -236,7 +238,7 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                      <Users className="h-4 w-4 text-amber-500" /> Indicados Ativos
                   </h5>
                   <div className="px-3 py-1 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 text-[10px] font-black rounded-full uppercase tracking-widest">
-                    +{referralStats.totalDaysEarned} DIAS GANHOS
+                    +{referralStats.totalActive * settings.referral_bonus_days} DIAS GANHOS
                   </div>
                 </div>
 

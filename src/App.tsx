@@ -14,6 +14,15 @@ import { PremiumModal } from '@/components/premium-modal';
 import { WelcomeWizard } from '@/components/welcome-wizard';
 import { ShieldAlert, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { AnnouncementBanner } from '@/components/announcement-banner';
+import { useAppSettings } from '@/hooks/useAppSettings';
+import {
+  APP_SETTINGS_DOC_ID,
+  BANNER_DISMISS_STORAGE_KEY,
+  docToAppSettings,
+  getBannerVersionKey,
+  shouldShowBannerToUser,
+} from '@/lib/appSettings';
 
 const Dashboard = React.lazy(() => import('@/pages/dashboard').then((m) => ({ default: m.Dashboard })));
 const Lancamentos = React.lazy(() => import('@/pages/lancamentos').then((m) => ({ default: m.Lancamentos })));
@@ -60,9 +69,18 @@ export default function App() {
           sessionStorage.removeItem('drivecash_referred_by');
         }
 
-        // Check and redeem any newly eligible referral rewards
+        // Check and redeem any newly eligible referral rewards using configured bonus days
         try {
-          const rewardRes = await redeemEligibleReferrals(profile);
+          let bonusDays = 30;
+          try {
+            const settingsSnap = await getDoc(doc(db, 'app_settings', APP_SETTINGS_DOC_ID));
+            if (settingsSnap.exists()) {
+              bonusDays = docToAppSettings(settingsSnap.data()).referral_bonus_days;
+            }
+          } catch {
+            // Fallback to default 30 days
+          }
+          const rewardRes = await redeemEligibleReferrals(profile, bonusDays);
           if (rewardRes.redeemedCount > 0 && rewardRes.updatedPremiumUntil) {
             profile.premium_until = rewardRes.updatedPremiumUntil;
           }
@@ -146,6 +164,24 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
   const [isWizardOpen, setIsWizardOpen] = useState(false);
+  const { settings: appSettings } = useAppSettings(true);
+  const [dismissedBanner, setDismissedBanner] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(BANNER_DISMISS_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  const handleDismissBanner = () => {
+    const version = getBannerVersionKey(appSettings);
+    setDismissedBanner(version);
+    try {
+      localStorage.setItem(BANNER_DISMISS_STORAGE_KEY, version);
+    } catch {
+      // Ignore storage unavailability
+    }
+  };
 
   const refetchAll = useCallback(async () => {
     try {
@@ -249,6 +285,15 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       onProfileClick={handleProfileClick}
       user={user}
     >
+      {shouldShowBannerToUser(appSettings, isPremium(user), dismissedBanner) && (
+        <AnnouncementBanner
+          title={appSettings.banner_title}
+          message={appSettings.banner_message}
+          tone={appSettings.banner_tone}
+          onDismiss={handleDismissBanner}
+          className="mb-4"
+        />
+      )}
       <Suspense
         fallback={
           <div className="flex h-[50vh] items-center justify-center">

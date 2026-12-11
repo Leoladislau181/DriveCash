@@ -6,6 +6,9 @@ import { User } from '@/types';
 import { isPremium, compressImage } from '@/lib/utils';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { useAppSettings } from '@/hooks/useAppSettings';
+import { getPixCopyValue, getYearlySavingsSummary } from '@/lib/appSettings';
+import { formatCurrencyBRL } from '@/lib/adminPayments';
 
 interface PremiumProps {
   user: User;
@@ -19,7 +22,10 @@ export function Premium({ user, refetch }: PremiumProps) {
   const [selectedPlan, setSelectedPlan] = useState<'monthly' | 'yearly' | null>(null);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
+  const [copiedPix, setCopiedPix] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { settings } = useAppSettings(true);
+  const yearlySummary = getYearlySavingsSummary(settings.monthly_price, settings.yearly_price);
   
   const isUserPremium = isPremium(user);
   const isPending = user.premium_status === 'pending';
@@ -118,7 +124,10 @@ export function Premium({ user, refetch }: PremiumProps) {
   };
 
   const copyPixKey = () => {
-    navigator.clipboard.writeText('65242056000106');
+    const valueToCopy = getPixCopyValue(settings.pix_key, settings.pix_key_label);
+    navigator.clipboard.writeText(valueToCopy);
+    setCopiedPix(true);
+    setTimeout(() => setCopiedPix(false), 2500);
   };
 
   return (
@@ -190,21 +199,28 @@ export function Premium({ user, refetch }: PremiumProps) {
 
               <div className="text-center space-y-2">
                 <p className="text-sm text-gray-500 dark:text-gray-400">Valor do plano {selectedPlan === 'monthly' ? 'Mensal' : 'Anual'}</p>
-                <p className="text-3xl font-extrabold text-gray-900 dark:text-white">
-                  {selectedPlan === 'monthly' ? 'R$ 9,99' : 'R$ 59,99'}
+                <p className="text-3xl font-extrabold text-gray-900 dark:text-white tabular-nums">
+                  {formatCurrencyBRL(selectedPlan === 'monthly' ? settings.monthly_price : settings.yearly_price)}
                 </p>
               </div>
 
               <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800 space-y-3">
-                <p className="text-sm font-medium text-gray-700 dark:text-gray-300 text-center">Chave Pix (CNPJ)</p>
+                <p className="text-sm font-medium text-gray-700 dark:text-gray-300 text-center">
+                  Chave Pix{settings.pix_key_label ? ` (${settings.pix_key_label})` : ''}
+                </p>
                 <div className="flex items-center gap-2">
-                  <code className="flex-1 p-3 bg-white dark:bg-gray-950 rounded-lg text-center font-mono text-lg border border-gray-200 dark:border-gray-800">
-                    65.242.056/0001-06
+                  <code className="flex-1 p-3 bg-white dark:bg-gray-950 rounded-lg text-center font-mono text-sm sm:text-base break-all border border-gray-200 dark:border-gray-800">
+                    {settings.pix_key}
                   </code>
                   <Button variant="outline" size="icon" onClick={copyPixKey} title="Copiar chave Pix">
-                    <Copy className="h-5 w-5" />
+                    {copiedPix ? <Check className="h-5 w-5 text-emerald-600" /> : <Copy className="h-5 w-5" />}
                   </Button>
                 </div>
+                {copiedPix && (
+                  <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400 text-center">
+                    Chave Pix copiada!
+                  </p>
+                )}
               </div>
 
               <div className="space-y-4">
@@ -262,7 +278,9 @@ export function Premium({ user, refetch }: PremiumProps) {
               <p className="text-gray-500 dark:text-gray-400 text-sm">Ideal para testar e ter flexibilidade.</p>
             </div>
             <div className="mb-8">
-              <span className="text-5xl font-extrabold text-gray-900 dark:text-white">R$ 9,99</span>
+              <span className="text-5xl font-extrabold text-gray-900 dark:text-white tabular-nums">
+                {formatCurrencyBRL(settings.monthly_price)}
+              </span>
               <span className="text-gray-500 dark:text-gray-400">/mês</span>
             </div>
             
@@ -300,15 +318,21 @@ export function Premium({ user, refetch }: PremiumProps) {
           <CardContent className="p-8">
             <div className="mb-8">
               <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">Anual</h3>
-              <p className="text-gray-500 dark:text-gray-400 text-sm">Economize 50% e garanta um ano de tranquilidade.</p>
+              <p className="text-gray-500 dark:text-gray-400 text-sm">
+                {yearlySummary.discountPercent > 0
+                  ? `Economize ${yearlySummary.discountPercent}% e garanta um ano de tranquilidade.`
+                  : 'Garanta um ano completo de tranquilidade.'}
+              </p>
             </div>
             <div className="mb-8">
               <div className="flex items-baseline gap-2">
-                <span className="text-5xl font-extrabold text-gray-900 dark:text-white">R$ 59,99</span>
+                <span className="text-5xl font-extrabold text-gray-900 dark:text-white tabular-nums">
+                  {formatCurrencyBRL(settings.yearly_price)}
+                </span>
                 <span className="text-gray-500 dark:text-gray-400">/ano</span>
               </div>
-              <p className="text-sm text-emerald-600 dark:text-emerald-400 font-medium mt-2">
-                Equivale a apenas R$ 5,00 por mês!
+              <p className="text-sm text-emerald-600 dark:text-emerald-400 font-medium mt-2 tabular-nums">
+                Equivale a apenas {formatCurrencyBRL(yearlySummary.monthlyEquivalent)} por mês!
               </p>
             </div>
             
@@ -317,10 +341,14 @@ export function Premium({ user, refetch }: PremiumProps) {
                 <Check className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
                 <span className="text-gray-600 dark:text-gray-300 font-medium">Todos os benefícios do plano Mensal</span>
               </li>
-              <li className="flex items-start gap-3">
-                <Check className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-                <span className="text-gray-600 dark:text-gray-300"><strong>Desconto de 50%</strong> (Pague 6, leve 12)</span>
-              </li>
+              {yearlySummary.discountPercent > 0 && (
+                <li className="flex items-start gap-3">
+                  <Check className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                  <span className="text-gray-600 dark:text-gray-300">
+                    <strong>Desconto de {yearlySummary.discountPercent}%</strong> no plano anual
+                  </span>
+                </li>
+              )}
               <li className="flex items-start gap-3">
                 <Check className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
                 <span className="text-gray-600 dark:text-gray-300"><strong>Suporte Prioritário</strong> via WhatsApp</span>

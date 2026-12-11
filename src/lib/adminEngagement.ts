@@ -1,0 +1,231 @@
+import { format, startOfMonth, startOfWeek, subMonths, subWeeks } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import { PaymentReceipt, User } from '@/types';
+import { tsToIso } from '@/lib/firestoreHelpers';
+
+export type GrowthGranularity = 'weekly' | 'monthly';
+export type InactivityWindowDays = 7 | 15 | 30 | 60;
+export type EngagementStatus = 'active' | 'inactive' | 'never';
+export type EngagementSegment = 'all' | EngagementStatus;
+
+export const INACTIVITY_WINDOW_OPTIONS: readonly InactivityWindowDays[] = [7, 15, 30, 60];
+
+export interface GrowthBucket {
+  key: string;
+  label: string;
+  newUsers: number;
+  premiumActivations: number;
+}
+
+export interface PlatformTotals {
+  totalVehicles: number;
+  activeVehicles: number;
+  totalShifts: number;
+  openShifts: number;
+  totalLancamentos: number;
+}
+
+export interface UserEngagementRow {
+  user: User;
+  status: EngagementStatus;
+  lastActivityAt: string | null;
+  daysSinceLastActivity: number | null;
+}
+
+export interface EngagementSummary {
+  totalUsers: number;
+  activeCount: number;
+  inactiveCount: number;
+  neverCount: number;
+  activeRate: number;
+  platformTotals: PlatformTotals;
+  rows: UserEngagementRow[];
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+function parseDateFlexible(value: string | undefined | null): Date | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (ymd) {
+    const d = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0, 0);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function extractLastLancamentoIso(dataField: unknown, createdAtField: unknown): string | null {
+  if (typeof dataField === 'string' && dataField.trim().length > 0) {
+    const parsedData = parseDateFlexible(dataField);
+    if (parsedData) return parsedData.toISOString();
+  }
+  if (createdAtField) {
+    const iso = tsToIso(createdAtField, '');
+    if (iso) {
+      const parsedCreated = parseDateFlexible(iso);
+      if (parsedCreated) return parsedCreated.toISOString();
+    }
+  }
+  return null;
+}
+
+export function buildGrowthSeries(
+  users: Pick<User, 'created_at'>[],
+  receipts: Pick<PaymentReceipt, 'status' | 'reviewed_at' | 'updated_at' | 'created_at'>[],
+  granularity: GrowthGranularity,
+  referenceDate: Date = new Date(),
+  bucketCount: number = granularity === 'weekly' ? 8 : 6,
+): GrowthBucket[] {
+  const buckets: GrowthBucket[] = [];
+  const bucketMap = new Map<string, GrowthBucket>();
+
+  const toBucketKey = (date: Date): string => {
+    if (granularity === 'weekly') {
+      return format(startOfWeek(date, { weekStartsOn: 1 }), 'yyyy-MM-dd');
+    }
+    return format(startOfMonth(date), 'yyyy-MM');
+  };
+
+  for (let i = bucketCount - 1; i >= 0; i--) {
+    const anchor =
+      granularity === 'weekly'
+        ? startOfWeek(subWeeks(referenceDate, i), { weekStartsOn: 1 })
+        : startOfMonth(subMonths(referenceDate, i));
+    const key = toBucketKey(anchor);
+    const rawLabel =
+      granularity === 'weekly'
+        ? format(anchor, 'dd/MM')
+        : format(anchor, 'MMM/yy', { locale: ptBR });
+    const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1).replace('.', '');
+
+    const bucket: GrowthBucket = {
+      key,
+      label,
+      newUsers: 0,
+      premiumActivations: 0,
+    };
+    buckets.push(bucket);
+    bucketMap.set(key, bucket);
+  }
+
+  for (const user of users) {
+    const parsed = parseDateFlexible(user.created_at);
+    if (!parsed) continue;
+    const target = bucketMap.get(toBucketKey(parsed));
+    if (target) {
+      target.newUsers += 1;
+    }
+  }
+
+  for (const receipt of receipts) {
+    if (receipt.status !== 'approved') continue;
+    const rawDate = receipt.reviewed_at || receipt.updated_at || receipt.created_at;
+    const parsed = parseDateFlexible(rawDate);
+    if (!parsed) continue;
+    const target = bucketMap.get(toBucketKey(parsed));
+    if (target) {
+      target.premiumActivations += 1;
+    }
+  }
+
+  return buckets;
+}
+
+export function computeEngagementSummary(
+  users: User[],
+  platformTotals: PlatformTotals,
+  windowDays: InactivityWindowDays = 30,
+  referenceDate: Date = new Date(),
+): EngagementSummary {
+  const refMs = referenceDate.getTime();
+  let activeCount = 0;
+  let inactiveCount = 0;
+  let neverCount = 0;
+
+  const rows: UserEngagementRow[] = users.map((user) => {
+    const lastDate = parseDateFlexible(user.last_lancamento_at);
+    if (!lastDate) {
+      neverCount += 1;
+      return {
+        user,
+        status: 'never',
+        lastActivityAt: null,
+        daysSinceLastActivity: null,
+      };
+    }
+
+    const rawDays = Math.floor((refMs - lastDate.getTime()) / MS_PER_DAY);
+    const daysSince = Math.max(0, rawDays);
+
+    if (daysSince <= windowDays) {
+      activeCount += 1;
+      return {
+        user,
+        status: 'active',
+        lastActivityAt: lastDate.toISOString(),
+        daysSinceLastActivity: daysSince,
+      };
+    }
+
+    inactiveCount += 1;
+    return {
+      user,
+      status: 'inactive',
+      lastActivityAt: lastDate.toISOString(),
+      daysSinceLastActivity: daysSince,
+    };
+  });
+
+  const statusOrder: Record<EngagementStatus, number> = {
+    active: 0,
+    inactive: 1,
+    never: 2,
+  };
+
+  rows.sort((a, b) => {
+    if (a.status !== b.status) {
+      return statusOrder[a.status] - statusOrder[b.status];
+    }
+    if (a.daysSinceLastActivity !== null && b.daysSinceLastActivity !== null) {
+      return a.daysSinceLastActivity - b.daysSinceLastActivity;
+    }
+    const createdA = parseDateFlexible(a.user.created_at)?.getTime() ?? 0;
+    const createdB = parseDateFlexible(b.user.created_at)?.getTime() ?? 0;
+    return createdB - createdA;
+  });
+
+  const totalUsers = users.length;
+  const activeRate =
+    totalUsers > 0
+      ? Math.round(((activeCount / totalUsers) * 100 + Number.EPSILON) * 10) / 10
+      : 0;
+
+  return {
+    totalUsers,
+    activeCount,
+    inactiveCount,
+    neverCount,
+    activeRate,
+    platformTotals,
+    rows,
+  };
+}
+
+export function filterEngagementRows(
+  rows: UserEngagementRow[],
+  segment: EngagementSegment,
+  search: string,
+): UserEngagementRow[] {
+  const normalized = search.trim().toLowerCase();
+  return rows.filter((row) => {
+    if (segment !== 'all' && row.status !== segment) return false;
+    if (normalized.length > 0) {
+      const name = (row.user.nome || '').toLowerCase();
+      const email = (row.user.email || '').toLowerCase();
+      return name.includes(normalized) || email.includes(normalized);
+    }
+    return true;
+  });
+}

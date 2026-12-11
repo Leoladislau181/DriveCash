@@ -1,0 +1,267 @@
+import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import {
+  AdminAuditAction,
+  AdminAuditLog,
+  AppSettings,
+  BannerAudience,
+  BannerTone,
+} from '@/types';
+import { db } from '@/lib/firebase';
+import { tsToIso, truncateString } from '@/lib/firestoreHelpers';
+
+export const APP_SETTINGS_DOC_ID = 'global';
+export const BANNER_DISMISS_STORAGE_KEY = 'drivecash_dismissed_banner_version';
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  monthly_price: 9.99,
+  yearly_price: 59.99,
+  pix_key: '65.242.056/0001-06',
+  pix_key_label: 'CNPJ',
+  referral_bonus_days: 30,
+  banner_enabled: false,
+  banner_title: '',
+  banner_message: '',
+  banner_audience: 'all',
+  banner_tone: 'info',
+  banner_updated_at: '',
+};
+
+export type AuditActionFilter = 'all' | AdminAuditAction;
+
+export const AUDIT_ACTION_META: Record<
+  AdminAuditAction,
+  { label: string; tone: 'emerald' | 'red' | 'amber' | 'blue' | 'slate' }
+> = {
+  payment_approved: { label: 'Pagamento aprovado', tone: 'emerald' },
+  payment_rejected: { label: 'Pagamento rejeitado', tone: 'red' },
+  premium_adjusted: { label: 'Dias Premium ajustados', tone: 'blue' },
+  premium_date_set: { label: 'Vencimento definido', tone: 'blue' },
+  premium_removed: { label: 'Premium removido', tone: 'amber' },
+  user_blocked: { label: 'Conta bloqueada', tone: 'red' },
+  user_unblocked: { label: 'Conta desbloqueada', tone: 'emerald' },
+  user_deleted: { label: 'Usuário excluído', tone: 'red' },
+  admin_promoted: { label: 'Admin promovido', tone: 'blue' },
+  admin_demoted: { label: 'Admin removido', tone: 'amber' },
+  referral_bonus_released: { label: 'Bônus indicação', tone: 'emerald' },
+  settings_updated: { label: 'Configurações salvas', tone: 'slate' },
+  banner_updated: { label: 'Banner atualizado', tone: 'slate' },
+};
+
+function roundPrice(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function docToAppSettings(data: Record<string, unknown> | undefined | null): AppSettings {
+  if (!data) return { ...DEFAULT_APP_SETTINGS };
+
+  const monthly = Number(data.monthly_price);
+  const yearly = Number(data.yearly_price);
+  const bonusDays = Math.trunc(Number(data.referral_bonus_days));
+  const audience: BannerAudience =
+    data.banner_audience === 'free' || data.banner_audience === 'premium'
+      ? data.banner_audience
+      : 'all';
+  const tone: BannerTone =
+    data.banner_tone === 'promo' || data.banner_tone === 'warning' ? data.banner_tone : 'info';
+
+  return {
+    monthly_price:
+      Number.isFinite(monthly) && monthly >= 0 && monthly <= 10000
+        ? roundPrice(monthly)
+        : DEFAULT_APP_SETTINGS.monthly_price,
+    yearly_price:
+      Number.isFinite(yearly) && yearly >= 0 && yearly <= 100000
+        ? roundPrice(yearly)
+        : DEFAULT_APP_SETTINGS.yearly_price,
+    pix_key:
+      typeof data.pix_key === 'string' && data.pix_key.trim().length > 0
+        ? data.pix_key.trim().slice(0, 255)
+        : DEFAULT_APP_SETTINGS.pix_key,
+    pix_key_label:
+      typeof data.pix_key_label === 'string' && data.pix_key_label.trim().length > 0
+        ? data.pix_key_label.trim().slice(0, 60)
+        : undefined,
+    referral_bonus_days:
+      Number.isFinite(bonusDays) && bonusDays >= 1 && bonusDays <= 365
+        ? bonusDays
+        : DEFAULT_APP_SETTINGS.referral_bonus_days,
+    banner_enabled: Boolean(data.banner_enabled),
+    banner_title: typeof data.banner_title === 'string' ? data.banner_title : '',
+    banner_message: typeof data.banner_message === 'string' ? data.banner_message : '',
+    banner_audience: audience,
+    banner_tone: tone,
+    banner_updated_at: typeof data.banner_updated_at === 'string' ? data.banner_updated_at : '',
+    updated_by: typeof data.updated_by === 'string' ? data.updated_by : undefined,
+    updated_at: data.updatedAt ? tsToIso(data.updatedAt) : undefined,
+  };
+}
+
+export function docToAdminAuditLog(id: string, data: Record<string, unknown>): AdminAuditLog {
+  const rawAction = String(data.action || 'settings_updated') as AdminAuditAction;
+  const action: AdminAuditAction = rawAction in AUDIT_ACTION_META ? rawAction : 'settings_updated';
+
+  return {
+    id,
+    action,
+    actor_id: String(data.actor_id || ''),
+    actor_email: String(data.actor_email || ''),
+    target_user_id: typeof data.target_user_id === 'string' ? data.target_user_id : undefined,
+    target_label: typeof data.target_label === 'string' ? data.target_label : undefined,
+    details: String(data.details || ''),
+    created_at: tsToIso(data.createdAt),
+  };
+}
+
+export function getBannerVersionKey(settings: Pick<AppSettings, 'banner_updated_at' | 'banner_title' | 'banner_message' | 'banner_audience' | 'banner_tone'>): string {
+  if (settings.banner_updated_at) return settings.banner_updated_at;
+  return `${settings.banner_audience}:${settings.banner_tone}:${settings.banner_title || ''}:${settings.banner_message || ''}`;
+}
+
+export function shouldShowBannerToUser(
+  settings: AppSettings,
+  userIsPremium: boolean,
+  dismissedVersion: string | null,
+): boolean {
+  if (!settings.banner_enabled) return false;
+  const hasContent =
+    Boolean(settings.banner_title?.trim()) || Boolean(settings.banner_message?.trim());
+  if (!hasContent) return false;
+
+  if (settings.banner_audience === 'free' && userIsPremium) return false;
+  if (settings.banner_audience === 'premium' && !userIsPremium) return false;
+
+  const version = getBannerVersionKey(settings);
+  if (dismissedVersion && dismissedVersion === version) return false;
+
+  return true;
+}
+
+export function getYearlySavingsSummary(
+  monthlyPrice: number,
+  yearlyPrice: number,
+): { monthlyEquivalent: number; discountPercent: number } {
+  const safeMonthly = Number.isFinite(monthlyPrice) && monthlyPrice > 0 ? monthlyPrice : 0;
+  const safeYearly = Number.isFinite(yearlyPrice) && yearlyPrice >= 0 ? yearlyPrice : 0;
+  const monthlyEquivalent = roundPrice(safeYearly / 12);
+  const fullYear = safeMonthly * 12;
+  const discountPercent =
+    fullYear > 0 && safeYearly < fullYear
+      ? Math.round(((fullYear - safeYearly) / fullYear) * 100)
+      : 0;
+  return { monthlyEquivalent, discountPercent };
+}
+
+export function validateAppSettingsInput(
+  input: Pick<
+    AppSettings,
+    | 'monthly_price'
+    | 'yearly_price'
+    | 'pix_key'
+    | 'pix_key_label'
+    | 'referral_bonus_days'
+    | 'banner_enabled'
+    | 'banner_title'
+    | 'banner_message'
+    | 'banner_audience'
+    | 'banner_tone'
+  >,
+): { valid: true; normalized: AppSettings } | { valid: false; error: string } {
+  const monthly = Number(input.monthly_price);
+  if (!Number.isFinite(monthly) || monthly < 0 || monthly > 10000) {
+    return { valid: false, error: 'Informe um valor válido para o plano mensal (entre R$ 0 e R$ 10.000).' };
+  }
+
+  const yearly = Number(input.yearly_price);
+  if (!Number.isFinite(yearly) || yearly < 0 || yearly > 100000) {
+    return { valid: false, error: 'Informe um valor válido para o plano anual (entre R$ 0 e R$ 100.000).' };
+  }
+
+  const pixKey = truncateString(input.pix_key, 255);
+  if (!pixKey) {
+    return { valid: false, error: 'A chave PIX não pode ficar em branco.' };
+  }
+
+  const bonusDays = Number(input.referral_bonus_days);
+  if (!Number.isInteger(bonusDays) || bonusDays < 1 || bonusDays > 365) {
+    return { valid: false, error: 'Os dias de bônus por indicação devem ser um número inteiro entre 1 e 365.' };
+  }
+
+  const bannerTitle = truncateString(input.banner_title ?? '', 120);
+  const bannerMessage = truncateString(input.banner_message ?? '', 500);
+  if (input.banner_enabled && !bannerTitle && !bannerMessage) {
+    return { valid: false, error: 'Escreva um título ou mensagem antes de ativar o banner de aviso.' };
+  }
+
+  return {
+    valid: true,
+    normalized: {
+      monthly_price: roundPrice(monthly),
+      yearly_price: roundPrice(yearly),
+      pix_key: pixKey,
+      pix_key_label: truncateString(input.pix_key_label ?? '', 60),
+      referral_bonus_days: bonusDays,
+      banner_enabled: Boolean(input.banner_enabled),
+      banner_title: bannerTitle,
+      banner_message: bannerMessage,
+      banner_audience: input.banner_audience,
+      banner_tone: input.banner_tone,
+    },
+  };
+}
+
+export function filterAuditLogs(
+  logs: AdminAuditLog[],
+  actionFilter: AuditActionFilter,
+  search: string,
+): AdminAuditLog[] {
+  const normalized = search.trim().toLowerCase();
+  return logs.filter((log) => {
+    if (actionFilter !== 'all' && log.action !== actionFilter) return false;
+    if (normalized.length > 0) {
+      const metaLabel = AUDIT_ACTION_META[log.action]?.label || '';
+      const haystacks = [
+        metaLabel,
+        log.actor_email,
+        log.target_label || '',
+        log.details,
+      ];
+      if (!haystacks.some((h) => h.toLowerCase().includes(normalized))) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function getPixCopyValue(pixKey: string, pixKeyLabel?: string): string {
+  const trimmed = pixKey.trim();
+  const label = (pixKeyLabel || '').toLowerCase();
+  if (label.includes('cnpj') || label.includes('cpf')) {
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length === 11 || digits.length === 14) return digits;
+  }
+  return trimmed;
+}
+
+export async function recordAdminAuditLog(params: {
+  action: AdminAuditAction;
+  actorId: string;
+  actorEmail: string;
+  targetUserId?: string;
+  targetLabel?: string;
+  details: string;
+}): Promise<void> {
+  try {
+    await addDoc(collection(db, 'admin_audit_logs'), {
+      action: params.action,
+      actor_id: truncateString(params.actorId, 128),
+      actor_email: truncateString(params.actorEmail, 255),
+      target_user_id: params.targetUserId ? truncateString(params.targetUserId, 128) : null,
+      target_label: params.targetLabel ? truncateString(params.targetLabel, 255) : null,
+      details: truncateString(params.details, 600) || params.action,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.error('Erro ao registrar auditoria administrativa:', err);
+  }
+}

@@ -17,6 +17,7 @@ import {
   Lancamento,
   Manutencao,
   PaymentReceipt,
+  ReferralRecord,
   SupportMessage,
   SupportTicket,
   User,
@@ -324,6 +325,19 @@ export function docToPaymentReceipt(id: string, data: Record<string, unknown>): 
   };
 }
 
+export function docToReferral(id: string, data: Record<string, unknown>): ReferralRecord {
+  return {
+    id,
+    referrer_id: String(data.referrer_id || ''),
+    referred_id: String(data.referred_id || id),
+    referred_name: String(data.referred_name || ''),
+    lancamentos_count: Math.max(0, Number(data.lancamentos_count || 0)),
+    rewarded: Boolean(data.rewarded),
+    created_at: tsToIso(data.createdAt),
+    updated_at: tsToIso(data.updatedAt),
+  };
+}
+
 export async function ensureUserProfile(
   firebaseUser: FirebaseUser,
   referredByCode?: string | null,
@@ -473,8 +487,12 @@ export async function syncReferralLancamentosCount(userId: string, currentCount:
   }
 }
 
-export async function redeemEligibleReferrals(user: User): Promise<{ redeemedCount: number; updatedPremiumUntil?: string }> {
+export async function redeemEligibleReferrals(
+  user: User,
+  bonusDays: number = 30,
+): Promise<{ redeemedCount: number; updatedPremiumUntil?: string }> {
   const path = 'referrals';
+  const safeBonusDays = Math.min(365, Math.max(1, Math.trunc(Number(bonusDays) || 30)));
   try {
     const q = query(collection(db, path), where('referrer_id', '==', user.id), limit(100));
     const snap = await getDocs(q);
@@ -489,7 +507,7 @@ export async function redeemEligibleReferrals(user: User): Promise<{ redeemedCou
 
     let nextPremiumUntil = user.premium_until;
     for (const refDoc of eligibleDocs) {
-      nextPremiumUntil = calculateExtendedPremiumUntil(nextPremiumUntil, 30);
+      nextPremiumUntil = calculateExtendedPremiumUntil(nextPremiumUntil, safeBonusDays);
       const batch = writeBatch(db);
       batch.update(doc(db, 'referrals', refDoc.id), {
         rewarded: true,

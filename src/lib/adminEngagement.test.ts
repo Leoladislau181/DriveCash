@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { PaymentReceipt, User } from '@/types';
+import {
+  buildGrowthSeries,
+  computeEngagementSummary,
+  extractLastLancamentoIso,
+  filterEngagementRows,
+} from './adminEngagement';
+
+const REF = new Date(2026, 5, 17, 12, 0, 0, 0); // 2026-06-17 (Wednesday)
+
+const makeUser = (overrides: Partial<User> = {}): User => ({
+  id: 'u1',
+  email: 'driver@example.com',
+  nome: 'Pedro',
+  role: 'user',
+  status: 'active',
+  premium_status: 'none',
+  created_at: new Date(2026, 5, 16, 10, 0, 0).toISOString(),
+  lancamentos_count: 3,
+  ...overrides,
+});
+
+const makeReceipt = (overrides: Partial<PaymentReceipt> = {}): PaymentReceipt => ({
+  id: 'r1',
+  user_id: 'u1',
+  plan: 'monthly',
+  status: 'approved',
+  receipt_data: 'data:image/png;base64,abc=',
+  created_at: new Date(2026, 5, 15, 10, 0, 0).toISOString(),
+  updated_at: new Date(2026, 5, 15, 10, 0, 0).toISOString(),
+  reviewed_at: new Date(2026, 5, 16, 12, 0, 0).toISOString(),
+  ...overrides,
+});
+
+describe('adminEngagement', () => {
+  it('builds weekly growth buckets and counts only approved premium activations', () => {
+    const users = [
+      makeUser({ id: 'u1', created_at: new Date(2026, 5, 16, 9, 0, 0).toISOString() }), // current week
+      makeUser({ id: 'u2', created_at: new Date(2026, 5, 15, 18, 0, 0).toISOString() }), // current week
+      makeUser({ id: 'u3', created_at: new Date(2026, 5, 9, 12, 0, 0).toISOString() }), // last week
+    ];
+    const receipts = [
+      makeReceipt({ id: 'r1', status: 'approved', reviewed_at: new Date(2026, 5, 16, 11, 0, 0).toISOString() }),
+      makeReceipt({ id: 'r2', status: 'pending', reviewed_at: undefined, created_at: new Date(2026, 5, 16, 11, 0, 0).toISOString() }),
+      makeReceipt({ id: 'r3', status: 'rejected', reviewed_at: new Date(2026, 5, 16, 11, 0, 0).toISOString() }),
+    ];
+
+    const series = buildGrowthSeries(users, receipts, 'weekly', REF, 4);
+    expect(series).toHaveLength(4);
+    expect(series[3].newUsers).toBe(2);
+    expect(series[3].premiumActivations).toBe(1);
+    expect(series[2].newUsers).toBe(1);
+    expect(series[2].premiumActivations).toBe(0);
+  });
+
+  it('builds monthly growth buckets across 6 months', () => {
+    const users = [
+      makeUser({ created_at: new Date(2026, 5, 2, 10, 0, 0).toISOString() }), // Jun 2026
+      makeUser({ created_at: new Date(2026, 3, 20, 10, 0, 0).toISOString() }), // Apr 2026
+    ];
+    const receipts = [
+      makeReceipt({ reviewed_at: new Date(2026, 4, 10, 10, 0, 0).toISOString() }), // May 2026
+    ];
+
+    const series = buildGrowthSeries(users, receipts, 'monthly', REF, 6);
+    expect(series).toHaveLength(6);
+    expect(series[5].key).toBe('2026-06');
+    expect(series[5].newUsers).toBe(1);
+    expect(series[4].key).toBe('2026-05');
+    expect(series[4].premiumActivations).toBe(1);
+    expect(series[3].key).toBe('2026-04');
+    expect(series[3].newUsers).toBe(1);
+  });
+
+  it('classifies active, inactive, and never-recorded users based on inactivity window', () => {
+    const users = [
+      makeUser({ id: 'active_3d', nome: 'Ana', last_lancamento_at: new Date(2026, 5, 14, 12, 0, 0).toISOString() }),
+      makeUser({ id: 'mid_15d', nome: 'Bruno', last_lancamento_at: new Date(2026, 5, 2, 12, 0, 0).toISOString() }),
+      makeUser({ id: 'old_45d', nome: 'Carla', last_lancamento_at: new Date(2026, 4, 3, 12, 0, 0).toISOString() }),
+      makeUser({ id: 'never', nome: 'Diego', last_lancamento_at: undefined, lancamentos_count: 0 }),
+    ];
+    const totals = {
+      totalVehicles: 8,
+      activeVehicles: 6,
+      totalShifts: 42,
+      openShifts: 2,
+      totalLancamentos: 120,
+    };
+
+    const summary30 = computeEngagementSummary(users, totals, 30, REF);
+    expect(summary30.activeCount).toBe(2);
+    expect(summary30.inactiveCount).toBe(1);
+    expect(summary30.neverCount).toBe(1);
+    expect(summary30.activeRate).toBe(50);
+
+    const summary7 = computeEngagementSummary(users, totals, 7, REF);
+    expect(summary7.activeCount).toBe(1);
+    expect(summary7.inactiveCount).toBe(2);
+    expect(summary7.neverCount).toBe(1);
+    expect(summary7.activeRate).toBe(25);
+
+    const inactiveFiltered = filterEngagementRows(summary7.rows, 'inactive', 'bruno');
+    expect(inactiveFiltered.map((r) => r.user.id)).toEqual(['mid_15d']);
+  });
+
+  it('handles empty user list and parses YYYY-MM-DD transaction dates safely', () => {
+    const empty = computeEngagementSummary(
+      [],
+      { totalVehicles: 0, activeVehicles: 0, totalShifts: 0, openShifts: 0, totalLancamentos: 0 },
+      30,
+      REF,
+    );
+    expect(empty.activeRate).toBe(0);
+    expect(empty.rows).toEqual([]);
+
+    const iso = extractLastLancamentoIso('2026-06-10', null);
+    expect(iso).not.toBeNull();
+    expect(new Date(iso!).getDate()).toBe(10);
+    expect(extractLastLancamentoIso('', null)).toBeNull();
+  });
+});

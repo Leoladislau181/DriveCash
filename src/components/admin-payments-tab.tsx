@@ -40,6 +40,7 @@ interface AdminPaymentsTabProps {
   totalUsers: number;
   activePremiumUsers: number;
   processingReceiptId: string | null;
+  planPrices?: Record<'monthly' | 'yearly', number>;
   onApprove: (userId: string, plan: 'monthly' | 'yearly', receiptId: string) => Promise<void> | void;
   onRequestReject: (receipt: EnrichedPaymentReceipt) => void;
 }
@@ -82,6 +83,7 @@ export function AdminPaymentsTab({
   totalUsers,
   activePremiumUsers,
   processingReceiptId,
+  planPrices = PLAN_PRICES,
   onApprove,
   onRequestReject,
 }: AdminPaymentsTabProps) {
@@ -92,13 +94,13 @@ export function AdminPaymentsTab({
   const [zoomed, setZoomed] = useState(false);
 
   const enrichedReceipts = useMemo(
-    () => enrichPaymentReceipts(receipts, users),
-    [receipts, users],
+    () => enrichPaymentReceipts(receipts, users, planPrices),
+    [receipts, users, planPrices],
   );
 
   const metrics = useMemo(
-    () => calculatePaymentMetrics(receipts, totalUsers, activePremiumUsers),
-    [receipts, totalUsers, activePremiumUsers],
+    () => calculatePaymentMetrics(receipts, totalUsers, activePremiumUsers, new Date(), planPrices),
+    [receipts, totalUsers, activePremiumUsers, planPrices],
   );
 
   const filteredReceipts = useMemo(
@@ -268,8 +270,8 @@ export function AdminPaymentsTab({
               onChange={(val) => setPlanFilter(val as PaymentPlanFilter)}
               options={[
                 { value: 'all', label: 'Todos os planos' },
-                { value: 'monthly', label: `Mensal (${formatCurrencyBRL(PLAN_PRICES.monthly)})` },
-                { value: 'yearly', label: `Anual (${formatCurrencyBRL(PLAN_PRICES.yearly)})` },
+                { value: 'monthly', label: `Mensal (${formatCurrencyBRL(planPrices.monthly)})` },
+                { value: 'yearly', label: `Anual (${formatCurrencyBRL(planPrices.yearly)})` },
               ]}
             />
           </div>
@@ -607,6 +609,7 @@ export interface RejectPaymentTarget {
 interface RejectPaymentModalProps {
   target: RejectPaymentTarget | null;
   submitting: boolean;
+  planPrices?: Record<'monthly' | 'yearly', number>;
   onClose: () => void;
   onConfirm: (reason: string) => void;
 }
@@ -614,6 +617,7 @@ interface RejectPaymentModalProps {
 export function RejectPaymentModal({
   target,
   submitting,
+  planPrices = PLAN_PRICES,
   onClose,
   onConfirm,
 }: RejectPaymentModalProps) {
@@ -642,7 +646,7 @@ export function RejectPaymentModal({
             {target.plan && (
               <p className="pt-0.5">
                 Plano {getPlanLabel(target.plan)} •{' '}
-                {formatCurrencyBRL(target.plan === 'yearly' ? PLAN_PRICES.yearly : PLAN_PRICES.monthly)}
+                {formatCurrencyBRL(target.plan === 'yearly' ? planPrices.yearly : planPrices.monthly)}
               </p>
             )}
           </div>

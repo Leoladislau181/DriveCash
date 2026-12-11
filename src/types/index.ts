@@ -118,6 +118,62 @@ export interface PaymentReceipt {
   updated_at: string;
 }
 
+export interface ReferralRecord {
+  id: string;
+  referrer_id: string;
+  referred_id: string;
+  referred_name: string;
+  lancamentos_count: number;
+  rewarded: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BannerAudience = 'all' | 'free' | 'premium';
+export type BannerTone = 'info' | 'promo' | 'warning';
+
+export interface AppSettings {
+  monthly_price: number;
+  yearly_price: number;
+  pix_key: string;
+  pix_key_label?: string;
+  referral_bonus_days: number;
+  banner_enabled: boolean;
+  banner_title?: string;
+  banner_message?: string;
+  banner_audience: BannerAudience;
+  banner_tone: BannerTone;
+  banner_updated_at?: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export type AdminAuditAction =
+  | 'payment_approved'
+  | 'payment_rejected'
+  | 'premium_adjusted'
+  | 'premium_date_set'
+  | 'premium_removed'
+  | 'user_blocked'
+  | 'user_unblocked'
+  | 'user_deleted'
+  | 'admin_promoted'
+  | 'admin_demoted'
+  | 'referral_bonus_released'
+  | 'settings_updated'
+  | 'banner_updated';
+
+export interface AdminAuditLog {
+  id: string;
+  action: AdminAuditAction;
+  actor_id: string;
+  actor_email: string;
+  target_user_id?: string;
+  target_label?: string;
+  details: string;
+  created_at: string;
+}
+
 export interface UserPreferences {
   modulo_pessoal?: boolean;
   modulo_turnos?: boolean;
@@ -150,6 +206,7 @@ export interface User {
   vehicle_count?: number;
   lancamentos_count?: number;
   total_movimentado?: number;
+  last_lancamento_at?: string;
 }
 
 export interface CalculatorGoal {

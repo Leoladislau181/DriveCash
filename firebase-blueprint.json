@@ -236,6 +236,42 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ticket_id", "user_id", "message", "is_admin_reply", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global dynamic pricing, PIX key, referral bonus days, and announcement banner settings.",
+      "type": "object",
+      "properties": {
+        "monthly_price": { "type": "number" },
+        "yearly_price": { "type": "number" },
+        "pix_key": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "pix_key_label": { "type": "string", "maxLength": 60 },
+        "referral_bonus_days": { "type": "integer" },
+        "banner_enabled": { "type": "boolean" },
+        "banner_title": { "type": "string", "maxLength": 120 },
+        "banner_message": { "type": "string", "maxLength": 500 },
+        "banner_audience": { "type": "string", "enum": ["all", "free", "premium"] },
+        "banner_tone": { "type": "string", "enum": ["info", "promo", "warning"] },
+        "banner_updated_at": { "type": "string", "maxLength": 40 },
+        "updated_by": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["monthly_price", "yearly_price", "pix_key", "referral_bonus_days", "banner_enabled", "banner_audience", "banner_tone", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable record of sensitive administrative actions.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "actor_id": { "type": "string", "maxLength": 128 },
+        "actor_email": { "type": "string", "maxLength": 255 },
+        "target_user_id": { "type": "string", "maxLength": 128 },
+        "target_label": { "type": "string", "maxLength": 255 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "actor_id", "actor_email", "details", "createdAt"]
     }
   },
   "firestore": {
@@ -290,6 +326,14 @@
     "/support_tickets/{ticketId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/SupportMessage" },
       "description": "Support conversation messages under parent ticket."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global dynamic application configuration readable by signed-in users and writable by admins."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable audit trail of admin actions."
     }
   }
 }

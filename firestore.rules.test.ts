@@ -28,11 +28,13 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
       'calculator_goals/{goalId}',
       'support_tickets/{ticketId}',
       'messages/{messageId}',
+      'app_settings/{settingId}',
+      'admin_audit_logs/{logId}',
     ];
     for (const col of collections) {
       expect(rulesText).toContain(`match /${col}`);
     }
-    expect(Object.keys(blueprint.firestore)).toHaveLength(13);
+    expect(Object.keys(blueprint.firestore)).toHaveLength(15);
   });
 
   it('Dirty Dozen #1 & #2: blocks self-escalation to admin and arbitrary premium_until updates', () => {
@@ -57,6 +59,9 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
       'isValidCalculatorGoal',
       'isValidSupportTicket',
       'isValidSupportMessage',
+      'isValidAdmin',
+      'isValidAppSettings',
+      'isValidAdminAuditLog',
     ];
     for (const fn of entityValidators) {
       expect(rulesText).toContain(`function ${fn}(data)`);

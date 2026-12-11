@@ -1,14 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { User, SupportTicket, PaymentReceipt } from '@/types';
-import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, query, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, AppSettings } from '@/types';
+import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
-import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
-import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet } from 'lucide-react';
+import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToReferral, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
+import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet, Zap } from 'lucide-react';
 import { UserDetailsModal } from '@/components/user-details-modal';
 import { AdminPaymentsTab, RejectPaymentModal, RejectPaymentTarget } from '@/components/admin-payments-tab';
+import { AdminEngagementTab } from '@/components/admin-engagement-tab';
+import { AdminReferralsTab } from '@/components/admin-referrals-tab';
+import { AdminSettingsTab } from '@/components/admin-settings-tab';
+import { useAppSettings } from '@/hooks/useAppSettings';
+import { APP_SETTINGS_DOC_ID, docToAdminAuditLog, recordAdminAuditLog } from '@/lib/appSettings';
+import { PlatformTotals, extractLastLancamentoIso } from '@/lib/adminEngagement';
+import { EnrichedReferral, REFERRAL_GOAL_LANCAMENTOS } from '@/lib/adminReferrals';
 import { MAX_REJECTION_REASON_LENGTH, formatCurrencyBRL } from '@/lib/adminPayments';
+import {
+  SUPPORT_QUICK_REPLIES,
+  TicketPriorityFilter,
+  TicketStatusFilter,
+  countTicketsByStatus,
+  filterSupportTickets,
+} from '@/lib/adminTickets';
 import {
   UserDateFilter,
   UserPlanStatusFilter,
@@ -39,7 +53,19 @@ interface AdminProps {
 export function Admin({ user, onBack }: AdminProps) {
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
   const [adminMetrics, setAdminMetrics] = useState<any>(null);
+  const [platformTotals, setPlatformTotals] = useState<PlatformTotals>({
+    totalVehicles: 0,
+    activeVehicles: 0,
+    totalShifts: 0,
+    openShifts: 0,
+    totalLancamentos: 0,
+  });
   const [paymentReceipts, setPaymentReceipts] = useState<PaymentReceipt[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const { settings: appSettings } = useAppSettings(user.role === 'admin');
+  const [processingReferralId, setProcessingReferralId] = useState<string | null>(null);
   const [processingReceiptId, setProcessingReceiptId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<RejectPaymentTarget | null>(null);
   const [isRejectingPayment, setIsRejectingPayment] = useState(false);
@@ -61,6 +87,9 @@ export function Admin({ user, onBack }: AdminProps) {
   const [confirmMessage, setConfirmMessage] = useState('');
   
   // Admin Ticket Reply State
+  const [ticketStatusFilter, setTicketStatusFilter] = useState<TicketStatusFilter>('all');
+  const [ticketPriorityFilter, setTicketPriorityFilter] = useState<TicketPriorityFilter>('all');
+  const [ticketSearch, setTicketSearch] = useState('');
   const [activeTicket, setActiveTicket] = useState<SupportTicket | null>(null);
   const [ticketMessages, setTicketMessages] = useState<any[]>([]);
   const [replyMessage, setReplyMessage] = useState('');
@@ -207,27 +236,50 @@ export function Admin({ user, onBack }: AdminProps) {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [profilesSnap, vehiclesSnap, lancSnap, receiptsSnap] = await Promise.all([
+      const [profilesSnap, vehiclesSnap, lancSnap, shiftsSnap, receiptsSnap, referralsSnap, auditSnap] = await Promise.all([
         getDocs(query(collection(db, 'profiles'), limit(200))),
         getDocs(query(collection(db, 'vehicles'), limit(1000))),
         getDocs(query(collection(db, 'lancamentos'), limit(2000))),
+        getDocs(query(collection(db, 'work_shifts'), limit(2000))),
         getDocs(query(collection(db, 'payment_receipts'), limit(500))),
+        getDocs(query(collection(db, 'referrals'), limit(500))),
+        getDocs(query(collection(db, 'admin_audit_logs'), limit(200))),
       ]);
+      setReferrals(referralsSnap.docs.map((d) => docToReferral(d.id, d.data())));
+      setAuditLogs(
+        auditSnap.docs
+          .map((d) => docToAdminAuditLog(d.id, d.data()))
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()),
+      );
 
       const vehicleCountMap: Record<string, number> = {};
+      let activeVehicles = 0;
       vehiclesSnap.docs.forEach((d) => {
-        const uid = String(d.data().user_id || '');
+        const data = d.data();
+        const uid = String(data.user_id || '');
         if (uid) vehicleCountMap[uid] = (vehicleCountMap[uid] || 0) + 1;
+        if (data.status === 'active') activeVehicles += 1;
+      });
+
+      let openShifts = 0;
+      shiftsSnap.docs.forEach((d) => {
+        const st = d.data().status;
+        if (st === 'open' || st === 'paused') openShifts += 1;
       });
 
       const lancCountMap: Record<string, number> = {};
       const lancSumMap: Record<string, number> = {};
+      const lastLancamentoMap: Record<string, string> = {};
       lancSnap.docs.forEach((d) => {
         const data = d.data();
         const uid = String(data.user_id || '');
         if (uid) {
           lancCountMap[uid] = (lancCountMap[uid] || 0) + 1;
           lancSumMap[uid] = (lancSumMap[uid] || 0) + (Number(data.valor) || 0);
+          const activityIso = extractLastLancamentoIso(data.data, data.createdAt);
+          if (activityIso && (!lastLancamentoMap[uid] || activityIso > lastLancamentoMap[uid])) {
+            lastLancamentoMap[uid] = activityIso;
+          }
         }
       });
 
@@ -264,6 +316,7 @@ export function Admin({ user, onBack }: AdminProps) {
           vehicle_count: vehicleCountMap[profile.id] || 0,
           lancamentos_count: lancCountMap[profile.id] || 0,
           total_movimentado: lancSumMap[profile.id] || 0,
+          last_lancamento_at: lastLancamentoMap[profile.id],
           payment_receipt_url: receiptUrl,
         };
       }).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -273,6 +326,13 @@ export function Admin({ user, onBack }: AdminProps) {
       setAdminMetrics({
         totalUsers: usersList.length,
         premiumUsers: premiumCount,
+        totalLancamentos: lancSnap.size,
+      });
+      setPlatformTotals({
+        totalVehicles: vehiclesSnap.size,
+        activeVehicles,
+        totalShifts: shiftsSnap.size,
+        openShifts,
         totalLancamentos: lancSnap.size,
       });
     } catch (error: any) {
@@ -300,11 +360,18 @@ export function Admin({ user, onBack }: AdminProps) {
         updatedAt: serverTimestamp(),
       });
       const label = deltaDays > 0 ? `+${deltaDays} dia(s) adicionados` : `${deltaDays} dia(s) ajustados`;
-      setSuccessMsg(
-        result.premium_until
-          ? `Assinatura atualizada (${label}, válida até ${new Date(result.premium_until).toLocaleDateString('pt-BR')}).`
-          : 'Assinatura encerrada após o ajuste de dias.',
-      );
+      const detailMsg = result.premium_until
+        ? `Assinatura atualizada (${label}, válida até ${new Date(result.premium_until).toLocaleDateString('pt-BR')}).`
+        : 'Assinatura encerrada após o ajuste de dias.';
+      await recordAdminAuditLog({
+        action: 'premium_adjusted',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: userId,
+        targetLabel: targetUser?.nome || targetUser?.email || userId,
+        details: detailMsg,
+      });
+      setSuccessMsg(detailMsg);
       await fetchAdminData();
     } catch (error: any) {
       try {
@@ -333,7 +400,17 @@ export function Admin({ user, onBack }: AdminProps) {
         premium_status: isFuture ? 'active' : 'none',
         updatedAt: serverTimestamp(),
       });
-      setSuccessMsg(`Vencimento Premium definido para ${new Date(iso).toLocaleDateString('pt-BR')}.`);
+      const formattedDate = new Date(iso).toLocaleDateString('pt-BR');
+      const targetUser = adminUsers.find((u) => u.id === userId);
+      await recordAdminAuditLog({
+        action: 'premium_date_set',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: userId,
+        targetLabel: targetUser?.nome || targetUser?.email || userId,
+        details: `Vencimento Premium definido para ${formattedDate}.`,
+      });
+      setSuccessMsg(`Vencimento Premium definido para ${formattedDate}.`);
       await fetchAdminData();
     } catch (error: any) {
       try {
@@ -355,6 +432,15 @@ export function Admin({ user, onBack }: AdminProps) {
         premium_until: null,
         premium_status: 'none',
         updatedAt: serverTimestamp(),
+      });
+      const targetUser = adminUsers.find((u) => u.id === userId);
+      await recordAdminAuditLog({
+        action: 'premium_removed',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: userId,
+        targetLabel: targetUser?.nome || targetUser?.email || userId,
+        details: 'Assinatura Premium removida manualmente.',
       });
       setSuccessMsg('Assinatura Premium removida.');
       await fetchAdminData();
@@ -411,6 +497,17 @@ export function Admin({ user, onBack }: AdminProps) {
           }
 
           await batch.commit();
+          const roleMsg = promoting
+            ? `${targetUser.nome || targetUser.email} promovido a administrador.`
+            : `Permissão de administrador removida de ${targetUser.nome || targetUser.email}.`;
+          await recordAdminAuditLog({
+            action: promoting ? 'admin_promoted' : 'admin_demoted',
+            actorId: user.id,
+            actorEmail: user.email || user.id,
+            targetUserId: targetUser.id,
+            targetLabel: targetUser.nome || targetUser.email,
+            details: roleMsg,
+          });
           setSuccessMsg(
             promoting
               ? `${targetUser.nome || targetUser.email} agora é administrador.`
@@ -442,6 +539,15 @@ export function Admin({ user, onBack }: AdminProps) {
         updatedAt: serverTimestamp(),
       });
 
+      const targetUser = adminUsers.find((u) => u.id === userId);
+      await recordAdminAuditLog({
+        action: newStatus === 'blocked' ? 'user_blocked' : 'user_unblocked',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: userId,
+        targetLabel: targetUser?.nome || targetUser?.email || userId,
+        details: newStatus === 'blocked' ? 'Conta bloqueada pelo administrador.' : 'Conta desbloqueada pelo administrador.',
+      });
       setSuccessMsg(newStatus === 'blocked' ? 'Conta bloqueada com sucesso.' : 'Conta desbloqueada com sucesso.');
       await fetchAdminData();
     } catch (error: any) {
@@ -474,6 +580,14 @@ export function Admin({ user, onBack }: AdminProps) {
           }
           await batch.commit();
 
+          await recordAdminAuditLog({
+            action: 'user_deleted',
+            actorId: user.id,
+            actorEmail: user.email || user.id,
+            targetUserId: userId,
+            targetLabel: targetUser?.nome || targetUser?.email || userId,
+            details: `Conta excluída (${targetUser?.email || userId}).`,
+          });
           setSuccessMsg('Usuário excluído com sucesso!');
           setIsDetailsModalOpen(false);
           await fetchAdminData();
@@ -524,6 +638,16 @@ export function Admin({ user, onBack }: AdminProps) {
 
       await batch.commit();
 
+      const planLabel = plan === 'yearly' ? 'Anual' : 'Mensal';
+      const planValue = plan === 'yearly' ? appSettings.yearly_price : appSettings.monthly_price;
+      await recordAdminAuditLog({
+        action: 'payment_approved',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: userId,
+        targetLabel: targetUser?.nome || targetUser?.email || userId,
+        details: `Pagamento ${planLabel} (${formatCurrencyBRL(planValue)}) aprovado. Premium até ${new Date(nextUntil).toLocaleDateString('pt-BR')}.`,
+      });
       setSuccessMsg('Pagamento aprovado com sucesso!');
       setIsDetailsModalOpen(false);
       await fetchAdminData();
@@ -595,6 +719,17 @@ export function Admin({ user, onBack }: AdminProps) {
 
       await batch.commit();
 
+      const rejectedPlanLabel = rejectTarget.plan === 'yearly' ? 'Anual' : 'Mensal';
+      await recordAdminAuditLog({
+        action: 'payment_rejected',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: userId,
+        targetLabel: rejectTarget.userName || targetUser?.nome || rejectTarget.userEmail || targetUser?.email || userId,
+        details: trimmedReason
+          ? `Pagamento ${rejectedPlanLabel} rejeitado. Motivo: ${trimmedReason}`
+          : `Pagamento ${rejectedPlanLabel} rejeitado sem motivo informado.`,
+      });
       setSuccessMsg('Pagamento rejeitado com sucesso.');
       setRejectTarget(null);
       setIsDetailsModalOpen(false);
@@ -611,8 +746,141 @@ export function Admin({ user, onBack }: AdminProps) {
     }
   };
 
-  const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'payments' | 'tickets'>('users');
+  const handleReleaseReferralBonus = (referral: EnrichedReferral) => {
+    const referrer = adminUsers.find((u) => u.id === referral.referrer_id);
+    if (!referrer) {
+      setErrorMsg('Perfil do indicador não encontrado para liberar o bônus.');
+      return;
+    }
+
+    const warnings: string[] = [];
+    if (referral.effective_lancamentos_count < REFERRAL_GOAL_LANCAMENTOS) {
+      warnings.push(
+        `O indicado ainda possui ${referral.effective_lancamentos_count}/${REFERRAL_GOAL_LANCAMENTOS} lançamentos (liberação antecipada).`,
+      );
+    }
+    if (referral.flags.length > 0) {
+      warnings.push(`Atenção: ${referral.flags.map((f) => f.label).join(', ')}.`);
+    }
+
+    const bonusDays = appSettings.referral_bonus_days;
+    const message = [
+      `Conceder +${bonusDays} dias Premium para ${referral.referrer_name} (${referral.referrer_email}) pela indicação de ${referral.referred_display_name}?`,
+      ...warnings,
+    ].join('\n\n');
+
+    requestConfirm('Liberar Bônus de Indicação', message, async () => {
+      setProcessingReferralId(referral.id);
+      setErrorMsg('');
+      setSuccessMsg('');
+      try {
+        const nowTs = serverTimestamp();
+        const nextUntil = calculateExtendedPremiumUntil(referrer.premium_until, bonusDays);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'referrals', referral.id), {
+          rewarded: true,
+          updatedAt: nowTs,
+        });
+        batch.update(doc(db, 'profiles', referrer.id), {
+          premium_until: nextUntil,
+          premium_status: 'active',
+          last_rewarded_referral_id: referral.id,
+          updatedAt: nowTs,
+        });
+        await batch.commit();
+
+        const releaseMsg = `Bônus de +${bonusDays} dias liberado para ${referral.referrer_name} pela indicação de ${referral.referred_display_name} (válido até ${new Date(nextUntil).toLocaleDateString('pt-BR')}).`;
+        await recordAdminAuditLog({
+          action: 'referral_bonus_released',
+          actorId: user.id,
+          actorEmail: user.email || user.id,
+          targetUserId: referrer.id,
+          targetLabel: referral.referrer_name || referral.referrer_email,
+          details: releaseMsg,
+        });
+        setSuccessMsg(releaseMsg);
+        await fetchAdminData();
+      } catch (error: any) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, `referrals/${referral.id}`);
+        } catch (handledErr: any) {
+          setErrorMsg(handledErr.message || 'Erro ao liberar bônus de indicação.');
+        }
+      } finally {
+        setProcessingReferralId(null);
+        setConfirmModalOpen(false);
+      }
+    });
+  };
+
+  const handleSaveAppSettings = async (next: AppSettings, kind: 'banner' | 'pricing') => {
+    setSavingSettings(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const bonusDays = Math.trunc(next.referral_bonus_days);
+      const payload = {
+        monthly_price: next.monthly_price,
+        yearly_price: next.yearly_price,
+        pix_key: next.pix_key,
+        pix_key_label: next.pix_key_label ? next.pix_key_label : null,
+        referral_bonus_days: bonusDays,
+        banner_enabled: Boolean(next.banner_enabled),
+        banner_title: next.banner_title ? next.banner_title : null,
+        banner_message: next.banner_message ? next.banner_message : null,
+        banner_audience: next.banner_audience,
+        banner_tone: next.banner_tone,
+        banner_updated_at: next.banner_updated_at ? next.banner_updated_at : null,
+        updated_by: truncateString(user.email || user.id, 128),
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(doc(db, 'app_settings', APP_SETTINGS_DOC_ID), payload);
+
+      const audienceLabel =
+        next.banner_audience === 'free'
+          ? 'Gratuito'
+          : next.banner_audience === 'premium'
+            ? 'Premium'
+            : 'Todos';
+
+      await recordAdminAuditLog({
+        action: kind === 'banner' ? 'banner_updated' : 'settings_updated',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetLabel: kind === 'banner' ? 'Banner do App' : 'Configurações Globais',
+        details:
+          kind === 'banner'
+            ? next.banner_enabled
+              ? `Banner ativado (${audienceLabel}): ${next.banner_title || next.banner_message || 'Sem título'}`
+              : 'Banner de aviso desativado.'
+            : `Mensal: ${formatCurrencyBRL(next.monthly_price)} | Anual: ${formatCurrencyBRL(next.yearly_price)} | Bônus indicação: ${bonusDays}d | PIX: ${next.pix_key}`,
+      });
+
+      setSuccessMsg(
+        kind === 'banner'
+          ? 'Banner de aviso atualizado com sucesso!'
+          : 'Configurações globais salvas e aplicadas com sucesso!',
+      );
+      await fetchAdminData();
+    } catch (error: any) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `app_settings/${APP_SETTINGS_DOC_ID}`);
+      } catch (handledErr: any) {
+        setErrorMsg(handledErr.message || 'Erro ao salvar configurações.');
+      }
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'payments' | 'engagement' | 'referrals' | 'tickets' | 'settings'>('users');
   const pendingReceiptsCount = paymentReceipts.filter((r) => r.status === 'pending').length;
+  const eligibleReferralsCount = referrals.filter((r) => {
+    if (r.rewarded) return false;
+    const owner = adminUsers.find((u) => u.id === r.referred_id);
+    return Math.max(r.lancamentos_count, Number(owner?.lancamentos_count ?? 0)) >= REFERRAL_GOAL_LANCAMENTOS;
+  }).length;
 
   const userQuickCounts = computeUserQuickCounts(adminUsers);
   const filteredUsers = filterAndSortAdminUsers(adminUsers, {
@@ -679,7 +947,7 @@ export function Admin({ user, onBack }: AdminProps) {
       )}
 
       {/* Admin Tabs */}
-      <div className="flex gap-4 border-b border-gray-200 dark:border-gray-800">
+      <div className="flex gap-4 border-b border-gray-200 dark:border-gray-800 overflow-x-auto">
         <button
           onClick={() => setActiveAdminTab('users')}
           className={`pb-2 px-1 font-medium text-sm transition-colors ${
@@ -692,7 +960,7 @@ export function Admin({ user, onBack }: AdminProps) {
         </button>
         <button
           onClick={() => setActiveAdminTab('payments')}
-          className={`pb-2 px-1 font-medium text-sm transition-colors flex items-center gap-2 ${
+          className={`pb-2 px-1 font-medium text-sm transition-colors flex items-center gap-2 whitespace-nowrap ${
             activeAdminTab === 'payments'
               ? 'border-b-2 border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
               : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
@@ -702,6 +970,31 @@ export function Admin({ user, onBack }: AdminProps) {
           {pendingReceiptsCount > 0 && (
             <span className="bg-amber-500 text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums">
               {pendingReceiptsCount}
+            </span>
+          )}
+        </button>
+        <button
+          onClick={() => setActiveAdminTab('engagement')}
+          className={`pb-2 px-1 font-medium text-sm transition-colors whitespace-nowrap ${
+            activeAdminTab === 'engagement'
+              ? 'border-b-2 border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+              : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+          }`}
+        >
+          Crescimento
+        </button>
+        <button
+          onClick={() => setActiveAdminTab('referrals')}
+          className={`pb-2 px-1 font-medium text-sm transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeAdminTab === 'referrals'
+              ? 'border-b-2 border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+              : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+          }`}
+        >
+          Indicações
+          {eligibleReferralsCount > 0 && (
+            <span className="bg-emerald-600 text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums">
+              {eligibleReferralsCount}
             </span>
           )}
         </button>
@@ -718,6 +1011,22 @@ export function Admin({ user, onBack }: AdminProps) {
             <span className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
               {supportTickets.filter(t => t.status === 'open').length}
             </span>
+          )}
+        </button>
+        <button
+          onClick={() => setActiveAdminTab('settings')}
+          className={`pb-2 px-1 font-medium text-sm transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeAdminTab === 'settings'
+              ? 'border-b-2 border-blue-600 text-blue-600 dark:border-blue-400'
+              : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+          }`}
+        >
+          Configurações
+          {appSettings.banner_enabled && (
+            <span
+              title="Banner de aviso ativo"
+              className="h-2 w-2 rounded-full bg-emerald-500"
+            />
           )}
         </button>
       </div>
@@ -1075,6 +1384,7 @@ export function Admin({ user, onBack }: AdminProps) {
           totalUsers={adminMetrics?.totalUsers || 0}
           activePremiumUsers={adminMetrics?.premiumUsers || 0}
           processingReceiptId={processingReceiptId}
+          planPrices={{ monthly: appSettings.monthly_price, yearly: appSettings.yearly_price }}
           onApprove={(userId, plan, receiptId) => handleApprovePayment(userId, plan, receiptId)}
           onRequestReject={(receipt) =>
             setRejectTarget({
@@ -1086,47 +1396,189 @@ export function Admin({ user, onBack }: AdminProps) {
             })
           }
         />
-      ) : (
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900">
-          <CardHeader>
-            <CardTitle className="text-lg font-bold">Chamados de Suporte</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {supportTickets.length === 0 ? (
-              <div className="text-center py-8 text-gray-500">Nenhum chamado aberto.</div>
-            ) : (
-              <div className="space-y-3">
-                {supportTickets.map((ticket) => {
-                  const ticketUser = adminUsers.find(u => u.id === ticket.user_id);
-                  return (
-                  <div 
-                    key={ticket.id}
-                    onClick={() => handleOpenTicket(ticket)}
-                    className="p-4 rounded-xl border border-gray-100 dark:border-gray-800 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/50 dark:hover:bg-blue-900/10 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
-                        <h4 className="font-bold text-gray-900 dark:text-white truncate">{ticket.subject}</h4>
-                        {ticket.status === 'open' && <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-medium rounded-full">Aberto</span>}
-                        {ticket.status === 'in_progress' && <span className="px-2 py-1 bg-amber-100 text-amber-800 text-xs font-medium rounded-full">Em Andamento</span>}
-                        {ticket.status === 'resolved' && <span className="px-2 py-1 bg-emerald-100 text-emerald-800 text-xs font-medium rounded-full">Resolvido</span>}
-                        {ticket.priority === 'high' && <span className="px-2 py-1 bg-red-100 text-red-800 text-xs font-medium rounded-full">Urgente</span>}
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
-                        <UserIcon className="h-3 w-3" />
-                        {ticketUser?.nome || ticketUser?.email || 'Usuário'} • Atualizado em {format(new Date(ticket.updated_at), "dd/MM/yyyy 'às' HH:mm")}
-                      </p>
-                    </div>
-                    <Button variant="ghost" size="sm" className="shrink-0 self-start sm:self-auto">
-                      Responder
-                    </Button>
-                  </div>
-                )})}
+      ) : activeAdminTab === 'engagement' ? (
+        <AdminEngagementTab
+          users={adminUsers}
+          receipts={paymentReceipts}
+          platformTotals={platformTotals}
+          onSelectUser={openUserDetails}
+        />
+      ) : activeAdminTab === 'referrals' ? (
+        <AdminReferralsTab
+          referrals={referrals}
+          users={adminUsers}
+          processingReferralId={processingReferralId}
+          bonusDays={appSettings.referral_bonus_days}
+          onReleaseBonus={handleReleaseReferralBonus}
+          onSelectUser={openUserDetails}
+        />
+      ) : activeAdminTab === 'settings' ? (
+        <AdminSettingsTab
+          settings={appSettings}
+          auditLogs={auditLogs}
+          saving={savingSettings}
+          onSaveSettings={handleSaveAppSettings}
+        />
+      ) : (() => {
+        const ticketCounts = countTicketsByStatus(supportTickets);
+        const filteredTickets = filterSupportTickets(supportTickets, adminUsers, {
+          status: ticketStatusFilter,
+          priority: ticketPriorityFilter,
+          search: ticketSearch,
+        });
+        const hasTicketFilters =
+          ticketStatusFilter !== 'all' || ticketPriorityFilter !== 'all' || ticketSearch.trim().length > 0;
+
+        return (
+          <Card className="border-none shadow-sm bg-white dark:bg-gray-900">
+            <CardHeader className="border-b border-gray-100 dark:border-gray-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <CardTitle className="text-lg font-bold">Chamados de Suporte</CardTitle>
+                <div className="flex flex-wrap gap-1.5">
+                  {([
+                    { value: 'all', label: 'Todos', count: ticketCounts.all },
+                    { value: 'open', label: 'Abertos', count: ticketCounts.open },
+                    { value: 'in_progress', label: 'Em andamento', count: ticketCounts.in_progress },
+                    { value: 'resolved', label: 'Resolvidos', count: ticketCounts.resolved },
+                  ] as const).map((tab) => {
+                    const active = ticketStatusFilter === tab.value;
+                    return (
+                      <button
+                        key={tab.value}
+                        type="button"
+                        onClick={() => setTicketStatusFilter(tab.value)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={`text-[10px] px-1.5 rounded-full tabular-nums ${
+                            active ? 'bg-white/20 text-white' : 'bg-black/5 dark:bg-white/10'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="relative sm:col-span-2">
+                  <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Input
+                    value={ticketSearch}
+                    onChange={(e) => setTicketSearch(e.target.value)}
+                    placeholder="Buscar por assunto, nome ou e-mail do usuário..."
+                    className="pl-9"
+                  />
+                </div>
+                <CustomSelect
+                  value={ticketPriorityFilter}
+                  onChange={(val) => setTicketPriorityFilter(val as TicketPriorityFilter)}
+                  options={[
+                    { value: 'all', label: 'Todas as prioridades' },
+                    { value: 'high', label: 'Prioridade alta (Urgente)' },
+                    { value: 'normal', label: 'Prioridade normal' },
+                    { value: 'low', label: 'Prioridade baixa' },
+                  ]}
+                />
+              </div>
+            </CardHeader>
+            <CardContent className="pt-4">
+              {filteredTickets.length === 0 ? (
+                <div className="text-center py-10 text-gray-500 dark:text-gray-400 space-y-3">
+                  <p className="text-sm font-medium">
+                    {hasTicketFilters
+                      ? 'Nenhum chamado encontrado para os filtros aplicados.'
+                      : 'Nenhum chamado aberto.'}
+                  </p>
+                  {hasTicketFilters && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setTicketStatusFilter('all');
+                        setTicketPriorityFilter('all');
+                        setTicketSearch('');
+                      }}
+                    >
+                      Limpar filtros
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredTickets.map((ticket) => {
+                    const ticketUser = adminUsers.find((u) => u.id === ticket.user_id);
+                    return (
+                      <div
+                        key={ticket.id}
+                        onClick={() => handleOpenTicket(ticket)}
+                        className="p-4 rounded-xl border border-gray-100 dark:border-gray-800 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50/50 dark:hover:bg-blue-900/10 transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 mb-1">
+                            <h4 className="font-bold text-gray-900 dark:text-white truncate">
+                              {ticket.subject}
+                            </h4>
+                            {ticket.status === 'open' && (
+                              <span className="px-2 py-0.5 bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 text-xs font-medium rounded-full">
+                                Aberto
+                              </span>
+                            )}
+                            {ticket.status === 'in_progress' && (
+                              <span className="px-2 py-0.5 bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300 text-xs font-medium rounded-full">
+                                Em Andamento
+                              </span>
+                            )}
+                            {ticket.status === 'resolved' && (
+                              <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300 text-xs font-medium rounded-full">
+                                Resolvido
+                              </span>
+                            )}
+                            {ticket.priority === 'high' && (
+                              <span className="px-2 py-0.5 bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300 text-xs font-medium rounded-full">
+                                Alta
+                              </span>
+                            )}
+                            {ticket.priority === 'normal' && (
+                              <span className="px-2 py-0.5 bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300 text-xs font-medium rounded-full">
+                                Normal
+                              </span>
+                            )}
+                            {ticket.priority === 'low' && (
+                              <span className="px-2 py-0.5 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 text-xs font-medium rounded-full">
+                                Baixa
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1 flex-wrap">
+                            <UserIcon className="h-3 w-3 shrink-0" />
+                            <span>{ticketUser?.nome || ticketUser?.email || 'Usuário'}</span>
+                            {ticketUser?.nome && ticketUser?.email && (
+                              <span className="text-gray-400">({ticketUser.email})</span>
+                            )}
+                            <span>• Atualizado em {format(new Date(ticket.updated_at), "dd/MM/yyyy 'às' HH:mm")}</span>
+                          </p>
+                        </div>
+                        <Button variant="ghost" size="sm" className="shrink-0 self-start sm:self-auto">
+                          {ticket.status === 'resolved' ? 'Visualizar' : 'Responder'}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {/* Admin Ticket Reply Modal */}
       <Modal
@@ -1136,13 +1588,35 @@ export function Admin({ user, onBack }: AdminProps) {
         className="max-w-2xl"
       >
         {activeTicket && (() => {
-          const ticketUser = adminUsers.find(u => u.id === activeTicket.user_id);
+          const ticketUser = adminUsers.find((u) => u.id === activeTicket.user_id);
           return (
-          <div className="flex flex-col h-[60vh]">
-            <div className="flex justify-between items-center mb-4 pb-4 border-b border-gray-100 dark:border-gray-800">
+          <div className="flex flex-col h-[68vh]">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-3 pb-3 border-b border-gray-100 dark:border-gray-800">
               <div>
-                <p className="text-sm font-medium text-gray-900 dark:text-white">Usuário: {ticketUser?.nome || ticketUser?.email || 'Usuário'}</p>
-                <p className="text-xs text-gray-500">Criado em: {format(new Date(activeTicket.created_at), "dd/MM/yyyy HH:mm")}</p>
+                <p className="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <span>Usuário:</span>
+                  {ticketUser ? (
+                    <button
+                      type="button"
+                      onClick={() => openUserDetails(ticketUser)}
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-semibold"
+                    >
+                      {ticketUser.nome || ticketUser.email}
+                    </button>
+                  ) : (
+                    <span>Usuário</span>
+                  )}
+                </p>
+                <p className="text-xs text-gray-500">
+                  Criado em: {format(new Date(activeTicket.created_at), "dd/MM/yyyy HH:mm")} • Prioridade:{' '}
+                  <strong>
+                    {activeTicket.priority === 'high'
+                      ? 'Alta'
+                      : activeTicket.priority === 'low'
+                        ? 'Baixa'
+                        : 'Normal'}
+                  </strong>
+                </p>
               </div>
               {activeTicket.status !== 'resolved' && (
                 <Button onClick={handleResolveTicket} variant="outline" className="text-emerald-600 border-emerald-200 hover:bg-emerald-50">
@@ -1151,14 +1625,14 @@ export function Admin({ user, onBack }: AdminProps) {
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto bg-gray-50 dark:bg-gray-950 rounded-xl p-4 space-y-4 mb-4">
+            <div className="flex-1 overflow-y-auto bg-gray-50 dark:bg-gray-950 rounded-xl p-4 space-y-4 mb-3">
               {ticketMessages.map((msg) => {
                 const isAdmin = msg.is_admin_reply;
                 return (
                   <div key={msg.id} className={`flex flex-col ${isAdmin ? 'items-end' : 'items-start'}`}>
                     <div className={`px-4 py-2.5 rounded-2xl max-w-[85%] ${
-                      isAdmin 
-                        ? 'bg-blue-600 text-white rounded-br-sm' 
+                      isAdmin
+                        ? 'bg-blue-600 text-white rounded-br-sm'
                         : 'bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 rounded-bl-sm'
                     }`}>
                       <p className="text-sm whitespace-pre-wrap break-words">{msg.message}</p>
@@ -1171,6 +1645,30 @@ export function Admin({ user, onBack }: AdminProps) {
               })}
               <div ref={messagesEndRef} />
             </div>
+
+            {activeTicket.status !== 'resolved' && (
+              <div className="mb-2.5 shrink-0 space-y-1.5">
+                <p className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 flex items-center gap-1">
+                  <Zap className="h-3 w-3 text-amber-500" />
+                  Respostas rápidas
+                </p>
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {SUPPORT_QUICK_REPLIES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        setReplyMessage(tpl.text);
+                        inputRef.current?.focus();
+                      }}
+                      className="shrink-0 text-xs px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <form onSubmit={handleAdminReply} className="flex gap-2 shrink-0">
               <Input
@@ -1213,6 +1711,7 @@ export function Admin({ user, onBack }: AdminProps) {
       <RejectPaymentModal
         target={rejectTarget}
         submitting={isRejectingPayment}
+        planPrices={{ monthly: appSettings.monthly_price, yearly: appSettings.yearly_price }}
         onClose={() => !isRejectingPayment && setRejectTarget(null)}
         onConfirm={handleConfirmRejectPayment}
       />
@@ -1222,7 +1721,7 @@ export function Admin({ user, onBack }: AdminProps) {
         onClose={() => setConfirmModalOpen(false)}
         title={confirmTitle}
       >
-        <p className="mb-6 text-sm text-gray-600 dark:text-gray-400">
+        <p className="mb-6 text-sm text-gray-600 dark:text-gray-400 whitespace-pre-line">
           {confirmMessage}
         </p>
         <div className="flex flex-col sm:flex-row justify-end gap-2">
