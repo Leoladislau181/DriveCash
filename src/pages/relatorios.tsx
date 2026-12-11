@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, parseLocalDate, isPremium, cn } from '@/lib/utils';
 import { Categoria, Lancamento, Vehicle, User, WorkShift } from '@/types';
-import { format, isWithinInterval, startOfMonth, endOfMonth, subMonths, addMonths, eachMonthOfInterval, differenceInDays, addDays, isSameDay, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
+import { format, isWithinInterval, startOfMonth, endOfMonth, subMonths, addMonths, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
@@ -22,7 +22,7 @@ import {
   formatVehicleCategoryLabel,
   formatVehicleTypeLabel,
 } from '@/lib/reportExport';
-import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Car, Calendar } from 'lucide-react';
+import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Car, Calendar, ArrowUpRight, ArrowDownRight, Minus } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { ReportToolbar } from '@/components/report-toolbar';
@@ -36,6 +36,16 @@ import {
   isHistoryLockedForFreeUser,
   isSelectedMonthCurrent,
 } from '@/lib/reportFilters';
+import {
+  DeltaDirection,
+  buildMonthlyComparisonSeries,
+  buildPeriodReportChartSeries,
+  buildProductivityChartSeries,
+  calculatePercentDelta,
+  calculatePeriodEfficiency,
+  calculatePointDelta,
+  getPreviousReportDateRange,
+} from '@/lib/reportMetrics';
 import { useFeatures } from '@/contexts/FeatureContext';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
@@ -49,6 +59,44 @@ interface RelatoriosProps {
   refetch: () => void;
   onBack?: () => void;
   onBackToHome?: () => void;
+}
+
+function ReportKpiDelta({
+  direction,
+  formatted,
+  compareLabel,
+  previousTitle,
+  invertPolarity = false,
+}: {
+  direction: DeltaDirection;
+  formatted: string;
+  compareLabel: string;
+  previousTitle: string;
+  invertPolarity?: boolean;
+}) {
+  const isPositive =
+    direction === 'neutral' ? null : invertPolarity ? direction === 'down' : direction === 'up';
+  const toneClass =
+    isPositive === null
+      ? 'text-gray-400 dark:text-gray-500'
+      : isPositive
+        ? 'text-[#059568] dark:text-[#10B981]'
+        : 'text-[#EF4444] dark:text-[#F87171]';
+
+  return (
+    <p
+      title={previousTitle}
+      className="mt-1.5 flex items-center gap-1 text-[11px] leading-tight tabular-nums min-w-0"
+    >
+      <span className={`inline-flex items-center gap-0.5 font-semibold shrink-0 ${toneClass}`}>
+        {direction === 'up' && <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />}
+        {direction === 'down' && <ArrowDownRight className="h-3 w-3 shrink-0" aria-hidden="true" />}
+        {direction === 'neutral' && <Minus className="h-3 w-3 shrink-0" aria-hidden="true" />}
+        <span>{formatted}</span>
+      </span>
+      <span className="text-gray-400 dark:text-gray-500 truncate">vs {compareLabel}</span>
+    </p>
+  );
 }
 
 export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user, refetch, onBack, onBackToHome }: RelatoriosProps) {
@@ -77,6 +125,10 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   );
 
   const periodRange = useMemo(() => getReportDateRange(periodState), [periodState]);
+  const previousRange = useMemo(
+    () => getPreviousReportDateRange(periodState, periodRange),
+    [periodState, periodRange],
+  );
   const userIsPremium = isPremium(user);
 
   const visibleTabs = useMemo(
@@ -329,169 +381,68 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     };
   }, [workShifts, periodRange, selectedVehicleId, lancamentos]);
 
+  const currentEfficiency = useMemo(
+    () =>
+      calculatePeriodEfficiency({
+        lancamentos,
+        workShifts,
+        start: periodRange.start,
+        end: periodRange.end,
+        selectedVehicleId,
+      }),
+    [lancamentos, workShifts, periodRange, selectedVehicleId],
+  );
+
+  const previousEfficiency = useMemo(
+    () =>
+      calculatePeriodEfficiency({
+        lancamentos,
+        workShifts,
+        start: previousRange.start,
+        end: previousRange.end,
+        selectedVehicleId,
+      }),
+    [lancamentos, workShifts, previousRange, selectedVehicleId],
+  );
+
+  const periodDeltas = useMemo(
+    () => ({
+      receitas: calculatePercentDelta(stats.receitas, previousEfficiency.receitas),
+      despesas: calculatePercentDelta(stats.despesas, previousEfficiency.despesas),
+      saldo: calculatePercentDelta(stats.lucroLiquido, previousEfficiency.lucroLiquido),
+      tempo: calculatePercentDelta(shiftStats.totalHours, previousEfficiency.totalHours),
+      mediaHora: calculatePercentDelta(shiftStats.ganhoPorHora, previousEfficiency.ganhoPorHora),
+      margem: calculatePointDelta(currentEfficiency.margemLucro, previousEfficiency.margemLucro),
+      km: calculatePercentDelta(currentEfficiency.kmTotal, previousEfficiency.kmTotal),
+      ganhoKm: calculatePercentDelta(currentEfficiency.ganhoPorKm, previousEfficiency.ganhoPorKm),
+      custoKm: calculatePercentDelta(currentEfficiency.custoPorKm, previousEfficiency.custoPorKm),
+      lucroKm: calculatePercentDelta(currentEfficiency.lucroPorKm, previousEfficiency.lucroPorKm),
+    }),
+    [stats, shiftStats, currentEfficiency, previousEfficiency],
+  );
+
   const chartData = useMemo(() => {
-    const data = [];
     const now = new Date();
-    for (let i = chartMonthsFilter - 1; i >= 0; i--) {
-      const targetMonth = subMonths(now, i);
-      const start = startOfMonth(targetMonth);
-      const end = endOfMonth(targetMonth);
-      
-      let receitas = 0;
-      let despesas = 0;
+    const anchorDate =
+      isWithinInterval(now, { start: periodRange.start, end: periodRange.end }) || periodRange.end > now
+        ? now
+        : periodRange.end;
+    return buildMonthlyComparisonSeries(lancamentos, {
+      monthsCount: chartMonthsFilter,
+      selectedVehicleId,
+      anchorDate,
+    });
+  }, [lancamentos, chartMonthsFilter, selectedVehicleId, periodRange]);
 
-      lancamentos.forEach((l) => {
-        const lDate = parseLocalDate(l.data);
-        const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
-        
-        if (isWithinInterval(lDate, { start, end }) && matchesVehicle) {
-          if (l.tipo === 'receita') receitas += Number(l.valor);
-          else despesas += Number(l.valor);
-        }
-      });
+  const reportChartData = useMemo(
+    () => buildPeriodReportChartSeries(filteredLancamentos, periodRange),
+    [filteredLancamentos, periodRange],
+  );
 
-      data.push({
-        name: format(targetMonth, 'MMM/yy', { locale: ptBR }).toUpperCase(),
-        Receitas: receitas,
-        Despesas: despesas,
-      });
-    }
-    return data;
-  }, [lancamentos, chartMonthsFilter, selectedVehicleId]);
-
-  const reportChartData = useMemo(() => {
-    const { start, end } = periodRange;
-
-    const now = new Date();
-    // Se o período selecionado inclui o dia de hoje, usamos o dia de hoje para decidir a granularidade (ex: 11 dias de Março)
-    const isCurrentPeriod = isWithinInterval(now, { start, end });
-    const effectiveEndForGranularity = isCurrentPeriod ? now : end;
-    const daysCount = differenceInDays(effectiveEndForGranularity, start) + 1;
-    
-    const data: any[] = [];
-
-    if (daysCount <= 6) {
-      // Daily
-      for (let i = 0; i < daysCount; i++) {
-        const targetDate = addDays(start, i);
-        let receitas = 0;
-        let despesas = 0;
-        filteredLancamentos.forEach(l => {
-          if (isSameDay(parseLocalDate(l.data), targetDate)) {
-            if (l.tipo === 'receita') receitas += Number(l.valor);
-            else despesas += Number(l.valor);
-          }
-        });
-        data.push({
-          name: format(targetDate, 'dd/MM'),
-          Receitas: receitas,
-          Despesas: despesas
-        });
-      }
-    } else if (daysCount <= 20) {
-      // Weekly
-      const weeksCount = Math.ceil(daysCount / 7);
-      for (let i = 0; i < weeksCount; i++) {
-        const weekStart = addDays(start, i * 7);
-        const weekEnd = addDays(weekStart, 6) > end ? end : addDays(weekStart, 6);
-        let receitas = 0;
-        let despesas = 0;
-        filteredLancamentos.forEach(l => {
-          const lDate = parseLocalDate(l.data);
-          if (isWithinInterval(lDate, { start: weekStart, end: weekEnd })) {
-            if (l.tipo === 'receita') receitas += Number(l.valor);
-            else despesas += Number(l.valor);
-          }
-        });
-        data.push({
-          name: `Semana ${i + 1}`,
-          Receitas: receitas,
-          Despesas: despesas
-        });
-      }
-    } else {
-      // Fortnightly (Quinzena)
-      const midPoint = addDays(start, 14);
-      
-      let r1 = 0, d1 = 0, r2 = 0, d2 = 0;
-      filteredLancamentos.forEach(l => {
-        const lDate = parseLocalDate(l.data);
-        if (lDate <= midPoint) {
-          if (l.tipo === 'receita') r1 += Number(l.valor);
-          else d1 += Number(l.valor);
-        } else {
-          if (l.tipo === 'receita') r2 += Number(l.valor);
-          else d2 += Number(l.valor);
-        }
-      });
-      
-      data.push({ name: '1ª Quinzena', Receitas: r1, Despesas: d1 });
-      data.push({ name: '2ª Quinzena', Receitas: r2, Despesas: d2 });
-    }
-
-    return data;
-  }, [filteredLancamentos, periodRange]);
-
-  const productivityChartData = useMemo(() => {
-    const { start, end } = periodRange;
-
-    const now = new Date();
-    const isCurrentPeriod = isWithinInterval(now, { start, end });
-    const effectiveEnd = isCurrentPeriod ? now : end;
-    const daysCount = differenceInDays(effectiveEnd, start) + 1;
-    
-    const data: any[] = [];
-
-    if (daysCount <= 31) {
-      // Daily productivity
-      for (let i = 0; i < daysCount; i++) {
-        const targetDate = addDays(start, i);
-        const targetDateStr = format(targetDate, 'yyyy-MM-dd');
-        
-        let minutes = 0;
-        workShifts.forEach(s => {
-          if (s.date === targetDateStr && s.type === 'work' && s.start_time && s.end_time) {
-            const startT = new Date(`2000-01-01T${s.start_time}`);
-            const endT = new Date(`2000-01-01T${s.end_time}`);
-            let diff = (endT.getTime() - startT.getTime()) / (1000 * 60);
-            if (diff < 0) diff += 24 * 60;
-            minutes += diff;
-          }
-        });
-
-        data.push({
-          name: format(targetDate, 'dd/MM'),
-          'Horas': Number((minutes / 60).toFixed(2))
-        });
-      }
-    } else {
-      // Monthly productivity for year view
-      const months = eachMonthOfInterval({ start, end });
-      months.forEach(m => {
-        const mStart = startOfMonth(m);
-        const mEnd = endOfMonth(m);
-        
-        let minutes = 0;
-        workShifts.forEach(s => {
-          const sDate = parseLocalDate(s.date);
-          if (isWithinInterval(sDate, { start: mStart, end: mEnd }) && s.type === 'work' && s.start_time && s.end_time) {
-            const startT = new Date(`2000-01-01T${s.start_time}`);
-            const endT = new Date(`2000-01-01T${s.end_time}`);
-            let diff = (endT.getTime() - startT.getTime()) / (1000 * 60);
-            if (diff < 0) diff += 24 * 60;
-            minutes += diff;
-          }
-        });
-
-        data.push({
-          name: format(m, 'MMM', { locale: ptBR }),
-          'Horas': Number((minutes / 60).toFixed(2))
-        });
-      });
-    }
-
-    return data;
-  }, [workShifts, periodRange]);
+  const productivityChartData = useMemo(
+    () => buildProductivityChartSeries(workShifts, periodRange, selectedVehicleId),
+    [workShifts, periodRange, selectedVehicleId],
+  );
 
   const nextHeatmapMonth = () => {
     const next = addMonths(heatmapDate, 1);
@@ -1352,6 +1303,12 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 <div className="text-lg sm:text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums break-words">
                   {formatCurrency(stats.receitas)}
                 </div>
+                <ReportKpiDelta
+                  direction={periodDeltas.receitas.direction}
+                  formatted={periodDeltas.receitas.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.receitas)}`}
+                />
               </CardContent>
             </Card>
 
@@ -1366,6 +1323,13 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 <div className="text-lg sm:text-xl font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums break-words">
                   {formatCurrency(stats.despesas)}
                 </div>
+                <ReportKpiDelta
+                  direction={periodDeltas.despesas.direction}
+                  formatted={periodDeltas.despesas.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.despesas)}`}
+                  invertPolarity
+                />
               </CardContent>
             </Card>
 
@@ -1392,6 +1356,12 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 >
                   {formatCurrency(stats.lucroLiquido)}
                 </div>
+                <ReportKpiDelta
+                  direction={periodDeltas.saldo.direction}
+                  formatted={periodDeltas.saldo.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.lucroLiquido)}`}
+                />
               </CardContent>
             </Card>
 
@@ -1407,6 +1377,12 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   <div className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
                     {Math.floor(shiftStats.totalHours)}h {Math.round((shiftStats.totalHours % 1) * 60)}m
                   </div>
+                  <ReportKpiDelta
+                    direction={periodDeltas.tempo.direction}
+                    formatted={periodDeltas.tempo.formatted}
+                    compareLabel={previousRange.shortLabel}
+                    previousTitle={`${previousRange.label}: ${Math.floor(previousEfficiency.totalHours)}h ${Math.round((previousEfficiency.totalHours % 1) * 60)}m`}
+                  />
                 </CardContent>
               </Card>
             )}
@@ -1423,6 +1399,12 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   <div className="text-lg sm:text-xl font-bold text-amber-600 dark:text-amber-400 tabular-nums break-words">
                     {formatCurrency(shiftStats.ganhoPorHora)}
                   </div>
+                  <ReportKpiDelta
+                    direction={periodDeltas.mediaHora.direction}
+                    formatted={periodDeltas.mediaHora.formatted}
+                    compareLabel={previousRange.shortLabel}
+                    previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.ganhoPorHora)}`}
+                  />
                 </CardContent>
               </Card>
             )}
@@ -1450,9 +1432,122 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 >
                   {formatCurrency(stats.saldoAcumulado)}
                 </div>
+                <p className="mt-1.5 text-[11px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
+                  Até {format(periodRange.end, 'dd/MM/yyyy')}
+                </p>
               </CardContent>
             </Card>
           </div>
+
+          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
+            <div className="px-5 py-3 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+              <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                Eficiência e Indicadores por KM
+              </h2>
+              <span className="text-xs text-gray-400 dark:text-gray-500 tabular-nums">
+                Comparativo com {previousRange.label}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y divide-gray-100 dark:divide-gray-800 lg:divide-y-0 lg:divide-x">
+              <div className="p-4 sm:px-5">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Margem de Lucro</p>
+                <p
+                  className={`mt-1 text-lg sm:text-xl font-bold tabular-nums ${
+                    stats.receitas === 0
+                      ? 'text-gray-900 dark:text-gray-100'
+                      : currentEfficiency.margemLucro >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {currentEfficiency.margemLucro.toLocaleString('pt-BR', {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                  })}
+                  %
+                </p>
+                <ReportKpiDelta
+                  direction={periodDeltas.margem.direction}
+                  formatted={periodDeltas.margem.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${previousEfficiency.margemLucro.toLocaleString('pt-BR', {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                  })}%`}
+                />
+              </div>
+
+              <div className="p-4 sm:px-5 border-l border-gray-100 dark:border-gray-800 sm:border-l">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">KM Rodados</p>
+                <p className="mt-1 text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                  {Math.round(currentEfficiency.kmTotal).toLocaleString('pt-BR')} km
+                </p>
+                {currentEfficiency.kmTotal === 0 && previousEfficiency.kmTotal === 0 ? (
+                  <p className="mt-1.5 text-[11px] leading-tight text-gray-400 dark:text-gray-500 truncate">
+                    Sem KM registrado
+                  </p>
+                ) : (
+                  <ReportKpiDelta
+                    direction={periodDeltas.km.direction}
+                    formatted={periodDeltas.km.formatted}
+                    compareLabel={previousRange.shortLabel}
+                    previousTitle={`${previousRange.label}: ${Math.round(previousEfficiency.kmTotal).toLocaleString('pt-BR')} km`}
+                  />
+                )}
+              </div>
+
+              <div className="p-4 sm:px-5 sm:border-l border-gray-100 dark:border-gray-800">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Ganho / KM</p>
+                <p className="mt-1 text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                  {formatCurrency(currentEfficiency.ganhoPorKm)}
+                  <span className="text-xs font-medium text-gray-400 dark:text-gray-500">/km</span>
+                </p>
+                <ReportKpiDelta
+                  direction={periodDeltas.ganhoKm.direction}
+                  formatted={periodDeltas.ganhoKm.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.ganhoPorKm)}/km`}
+                />
+              </div>
+
+              <div className="p-4 sm:px-5 border-l border-gray-100 dark:border-gray-800 sm:border-l-0 lg:border-l">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Custo / KM</p>
+                <p className="mt-1 text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                  {formatCurrency(currentEfficiency.custoPorKm)}
+                  <span className="text-xs font-medium text-gray-400 dark:text-gray-500">/km</span>
+                </p>
+                <ReportKpiDelta
+                  direction={periodDeltas.custoKm.direction}
+                  formatted={periodDeltas.custoKm.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.custoPorKm)}/km`}
+                  invertPolarity
+                />
+              </div>
+
+              <div className="p-4 sm:px-5 col-span-2 sm:col-span-1 sm:border-l border-gray-100 dark:border-gray-800">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Lucro / KM</p>
+                <p
+                  className={`mt-1 text-lg sm:text-xl font-bold tabular-nums ${
+                    currentEfficiency.kmTotal === 0
+                      ? 'text-gray-900 dark:text-gray-100'
+                      : currentEfficiency.lucroPorKm >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(currentEfficiency.lucroPorKm)}
+                  <span className="text-xs font-medium text-gray-400 dark:text-gray-500">/km</span>
+                </p>
+                <ReportKpiDelta
+                  direction={periodDeltas.lucroKm.direction}
+                  formatted={periodDeltas.lucroKm.formatted}
+                  compareLabel={previousRange.shortLabel}
+                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.lucroPorKm)}/km`}
+                />
+              </div>
+            </div>
+          </Card>
 
           <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
             <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-row items-center justify-between">
