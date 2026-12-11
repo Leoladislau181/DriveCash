@@ -27,6 +27,8 @@ import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { ReportToolbar } from '@/components/report-toolbar';
 import { ReportCategoriesTab } from '@/components/report-categories-tab';
+import { ReportWeekdayChart } from '@/components/report-weekday-chart';
+import { buildDayDetailSummary } from '@/lib/reportCalendar';
 import {
   ReportFilterType,
   ReportPeriodState,
@@ -119,6 +121,19 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   const [heatmapDate, setHeatmapDate] = useState(new Date());
   const [exportLoading, setExportLoading] = useState(false);
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<{ date: Date; profit: number; revenue: number; expenses: number } | null>(null);
+
+  const selectedDayDetail = useMemo(
+    () =>
+      selectedHeatmapDay
+        ? buildDayDetailSummary({
+            date: selectedHeatmapDay.date,
+            lancamentos,
+            workShifts,
+            selectedVehicleId,
+          })
+        : null,
+    [selectedHeatmapDay, lancamentos, workShifts, selectedVehicleId],
+  );
 
   const periodState = useMemo<ReportPeriodState>(
     () => ({ filterType, selectedMonth, selectedYear, startDate, endDate }),
@@ -1939,7 +1954,11 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       )}
 
       {activeTab === 'calendar' && (
-        <div role="tabpanel" aria-label="Calendário">
+        <div role="tabpanel" aria-label="Calendário" className="space-y-6">
+          <ReportWeekdayChart
+            filteredLancamentos={filteredLancamentos}
+            periodLabel={periodRange.label}
+          />
           <PremiumLockedOverlay
             user={user}
             onUnlock={() => {
@@ -2146,72 +2165,159 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       )}
 
       <Modal
-        isOpen={!!selectedHeatmapDay}
+        isOpen={Boolean(selectedDayDetail)}
         onClose={() => setSelectedHeatmapDay(null)}
         title="Detalhes do Dia"
       >
-        {selectedHeatmapDay && (
+        {selectedDayDetail && (
           <div className="space-y-4">
-            <div className="flex items-center gap-3 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-200/70 dark:border-gray-800">
-              <Calendar className="h-5 w-5 text-indigo-500" />
-              <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400">Data Selecionada</p>
-                <p className="font-semibold text-gray-900 dark:text-gray-100 capitalize">
-                  {format(selectedHeatmapDay.date, "EEEE, dd 'de' MMMM", { locale: ptBR })}
+            <div className="flex items-center gap-3 p-3.5 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-200/70 dark:border-gray-800">
+              <Calendar className="h-4 w-4 text-gray-500 dark:text-gray-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">Data selecionada</p>
+                <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 capitalize truncate">
+                  {format(selectedDayDetail.date, "EEEE, dd 'de' MMMM 'de' yyyy", { locale: ptBR })}
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-4 bg-emerald-50/70 dark:bg-emerald-900/20 rounded-xl border border-emerald-100 dark:border-emerald-800/50">
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold uppercase tracking-wider mb-1">
-                  Receitas
-                </p>
-                <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                  {formatCurrency(selectedHeatmapDay.revenue)}
+            <div className="grid grid-cols-3 divide-x divide-gray-200/80 dark:divide-gray-800 rounded-xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900">
+              <div className="p-3">
+                <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Receitas</p>
+                <p className="mt-0.5 text-sm sm:text-base font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
+                  {formatCurrency(selectedDayDetail.revenue)}
                 </p>
               </div>
-              <div className="p-4 bg-red-50/70 dark:bg-red-900/20 rounded-xl border border-red-100 dark:border-red-800/50">
-                <p className="text-[11px] text-red-700 dark:text-red-400 font-semibold uppercase tracking-wider mb-1">
-                  Despesas
+              <div className="p-3">
+                <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Despesas</p>
+                <p className="mt-0.5 text-sm sm:text-base font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums">
+                  {formatCurrency(selectedDayDetail.expenses)}
                 </p>
-                <p className="text-lg font-bold text-red-700 dark:text-red-300 tabular-nums">
-                  {formatCurrency(selectedHeatmapDay.expenses)}
+              </div>
+              <div className="p-3">
+                <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Lucro</p>
+                <p
+                  className={`mt-0.5 text-sm sm:text-base font-bold tabular-nums ${
+                    selectedDayDetail.profit >= 0
+                      ? 'text-[#059568] dark:text-[#10B981]'
+                      : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(selectedDayDetail.profit)}
                 </p>
               </div>
             </div>
 
-            <div
-              className={`p-4 rounded-xl border ${
-                selectedHeatmapDay.profit >= 0
-                  ? 'bg-blue-50/70 border-blue-100 dark:bg-blue-900/20 dark:border-blue-800'
-                  : 'bg-orange-50/70 border-orange-100 dark:bg-orange-900/20 dark:border-orange-800'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider mb-1 opacity-75">
-                    Lucro Diário
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 rounded-xl border border-gray-200/70 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40 flex items-center gap-2.5">
+                <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">Horas trabalhadas</p>
+                  <p className="text-sm font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                    {selectedDayDetail.totalMinutes > 0
+                      ? formatMinutesLabel(selectedDayDetail.totalMinutes)
+                      : '—'}
                   </p>
-                  <p
-                    className={`text-2xl font-bold tabular-nums ${
-                      selectedHeatmapDay.profit >= 0
-                        ? 'text-blue-700 dark:text-blue-300'
-                        : 'text-orange-700 dark:text-orange-300'
-                    }`}
-                  >
-                    {formatCurrency(selectedHeatmapDay.profit)}
+                  {selectedDayDetail.shiftsCount > 0 && (
+                    <p className="text-[10px] text-gray-400 dark:text-gray-500 tabular-nums">
+                      {selectedDayDetail.shiftsCount}{' '}
+                      {selectedDayDetail.shiftsCount === 1 ? 'turno' : 'turnos'}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border border-gray-200/70 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40 flex items-center gap-2.5">
+                <Car className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">Quilometragem</p>
+                  <p className="text-sm font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                    {selectedDayDetail.kmTotal > 0
+                      ? `${Math.round(selectedDayDetail.kmTotal).toLocaleString('pt-BR')} km`
+                      : '—'}
                   </p>
                 </div>
-                <TrendingUp
-                  className={`h-8 w-8 opacity-40 ${
-                    selectedHeatmapDay.profit >= 0 ? 'text-blue-500' : 'text-orange-500 rotate-180'
-                  }`}
-                />
               </div>
             </div>
 
-            <Button onClick={() => setSelectedHeatmapDay(null)} className="w-full">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                  Lançamentos do dia
+                </h4>
+                <span className="text-[11px] text-gray-400 dark:text-gray-500 tabular-nums">
+                  {selectedDayDetail.entries.length}{' '}
+                  {selectedDayDetail.entries.length === 1 ? 'registro' : 'registros'}
+                </span>
+              </div>
+
+              {selectedDayDetail.entries.length === 0 ? (
+                <p className="text-xs text-gray-500 dark:text-gray-400 text-center py-5 rounded-xl border border-dashed border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/30">
+                  Nenhum lançamento nesta data.
+                </p>
+              ) : (
+                <div className="max-h-[260px] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800 rounded-xl border border-gray-200/80 dark:border-gray-800">
+                  {selectedDayDetail.entries.map((entry) => {
+                    const title =
+                      entry.categorias?.nome?.trim() || formatTipoLabel(entry.tipo);
+                    const metaParts: string[] = [];
+                    if (entry.observacao?.trim()) {
+                      metaParts.push(entry.observacao.trim());
+                    }
+                    if (entry.vehicles?.name) {
+                      metaParts.push(entry.vehicles.name);
+                    }
+                    if (entry.fuel_liters && entry.fuel_liters > 0) {
+                      const fuelSuffix = entry.fuel_type
+                        ? ` ${formatFuelTypeLabel(entry.fuel_type)}`
+                        : '';
+                      metaParts.push(
+                        `${Number(entry.fuel_liters).toLocaleString('pt-BR', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })} L${fuelSuffix}`,
+                      );
+                    }
+                    if (entry.km_rodados && entry.km_rodados > 0) {
+                      metaParts.push(`${Math.round(Number(entry.km_rodados)).toLocaleString('pt-BR')} km`);
+                    }
+                    if (entry.tipo === 'pessoal') {
+                      metaParts.unshift('Uso pessoal');
+                    }
+
+                    const valueColor =
+                      entry.tipo === 'receita'
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : entry.tipo === 'despesa'
+                          ? 'text-[#EF4444] dark:text-[#F87171]'
+                          : 'text-indigo-600 dark:text-indigo-400';
+
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-gray-900 dark:text-gray-100 truncate">
+                            {title}
+                          </p>
+                          {metaParts.length > 0 && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate tabular-nums">
+                              {metaParts.join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        <span className={`font-semibold tabular-nums shrink-0 ${valueColor}`}>
+                          {entry.tipo === 'receita' ? '+' : entry.tipo === 'despesa' ? '-' : ''}
+                          {formatCurrency(Number(entry.valor) || 0)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <Button type="button" onClick={() => setSelectedHeatmapDay(null)} className="w-full">
               Fechar
             </Button>
           </div>
