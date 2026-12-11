@@ -105,6 +105,19 @@ export interface SupportMessage {
   created_at: string;
 }
 
+export interface PaymentReceipt {
+  id: string;
+  user_id: string;
+  plan: 'monthly' | 'yearly';
+  status: 'pending' | 'approved' | 'rejected';
+  receipt_data: string;
+  rejection_reason?: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface UserPreferences {
   modulo_pessoal?: boolean;
   modulo_turnos?: boolean;

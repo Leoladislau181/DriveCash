@@ -16,6 +16,7 @@ import {
   Categoria,
   Lancamento,
   Manutencao,
+  PaymentReceipt,
   SupportMessage,
   SupportTicket,
   User,
@@ -296,6 +297,30 @@ export function docToSupportMessage(id: string, data: Record<string, unknown>): 
     message: String(data.message || ''),
     is_admin_reply: Boolean(data.is_admin_reply),
     created_at: tsToIso(data.createdAt),
+  };
+}
+
+export function docToPaymentReceipt(id: string, data: Record<string, unknown>): PaymentReceipt {
+  return {
+    id,
+    user_id: String(data.user_id || ''),
+    plan: data.plan === 'yearly' ? 'yearly' : 'monthly',
+    status:
+      data.status === 'approved' || data.status === 'rejected'
+        ? data.status
+        : 'pending',
+    receipt_data: String(data.receipt_data || ''),
+    rejection_reason:
+      typeof data.rejection_reason === 'string' && data.rejection_reason.trim().length > 0
+        ? data.rejection_reason
+        : undefined,
+    reviewed_by:
+      typeof data.reviewed_by === 'string' && data.reviewed_by.trim().length > 0
+        ? data.reviewed_by
+        : undefined,
+    reviewed_at: data.reviewed_at ? tsToIso(data.reviewed_at) : undefined,
+    created_at: tsToIso(data.createdAt),
+    updated_at: tsToIso(data.updatedAt),
   };
 }
 

@@ -72,6 +72,9 @@
         "plan": { "type": "string", "enum": ["monthly", "yearly"] },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "receipt_data": { "type": "string", "maxLength": 350000 },
+        "rejection_reason": { "type": "string", "maxLength": 500 },
+        "reviewed_by": { "type": "string", "maxLength": 128 },
+        "reviewed_at": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

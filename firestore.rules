@@ -118,11 +118,14 @@ service cloud.firestore {
 
     function isValidPaymentReceipt(data) {
       return data.keys().hasAll(['user_id', 'plan', 'status', 'receipt_data', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['user_id', 'plan', 'status', 'receipt_data', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'plan', 'status', 'receipt_data', 'rejection_reason', 'reviewed_by', 'reviewed_at', 'createdAt', 'updatedAt'])
         && isValidId(data.user_id)
         && data.plan in ['monthly', 'yearly']
         && data.status in ['pending', 'approved', 'rejected']
         && data.receipt_data is string && data.receipt_data.size() >= 10 && data.receipt_data.size() <= 350000
+        && isOptionalString(data, 'rejection_reason', 500)
+        && isOptionalString(data, 'reviewed_by', 128)
+        && (!('reviewed_at' in data) || data.reviewed_at == null || data.reviewed_at is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -284,14 +287,37 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['user_id', 'email', 'createdAt'])
+        && data.keys().hasOnly(['user_id', 'email', 'createdAt'])
+        && isValidId(data.user_id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 255
+        && data.createdAt == request.time;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
 
     match /admins/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if false;
-      allow write: if false;
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && isValidAdmin(incoming())
+        && incoming().user_id == userId
+        && exists(/databases/$(database)/documents/profiles/$(userId))
+        && getAfter(/databases/$(database)/documents/profiles/$(userId)).data.role == 'admin';
+      allow update: if false;
+      allow delete: if isAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && existing().email != 'leoladislau181@gmail.com'
+        && (
+          !existsAfter(/databases/$(database)/documents/profiles/$(userId))
+          || getAfter(/databases/$(database)/documents/profiles/$(userId)).data.role == 'user'
+        );
     }
 
     match /profiles/{userId} {
@@ -339,7 +365,13 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().email == existing().email
         && (
-          isAdmin()
+          (
+            isAdmin()
+            && (
+              incoming().role == existing().role
+              || (userId != request.auth.uid && existing().email != 'leoladislau181@gmail.com')
+            )
+          )
           || (
             isOwner(userId)
             && incoming().role == existing().role
@@ -375,7 +407,10 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if isAdmin()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && existing().email != 'leoladislau181@gmail.com';
     }
 
     match /referral_codes/{code} {
@@ -443,7 +478,8 @@ service cloud.firestore {
         && isValidPaymentReceipt(incoming())
         && hasValidTimestampsOnCreate(incoming())
         && incoming().user_id == request.auth.uid
-        && incoming().status == 'pending';
+        && incoming().status == 'pending'
+        && !incoming().keys().hasAny(['rejection_reason', 'reviewed_by', 'reviewed_at']);
 
       allow update: if isVerified()
         && isValidId(receiptId)
@@ -451,7 +487,8 @@ service cloud.firestore {
         && hasValidTimestampsOnUpdate()
         && incoming().user_id == existing().user_id
         && isAdmin()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejection_reason', 'reviewed_by', 'reviewed_at', 'updatedAt'])
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['reviewed_at']) || incoming().reviewed_at == null || incoming().reviewed_at == request.time);
 
       allow delete: if isAdmin() && isValidId(receiptId);
     }
