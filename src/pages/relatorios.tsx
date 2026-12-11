@@ -1,12 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/select';
-import { CustomSelect } from '@/components/ui/custom-select';
-import { Input } from '@/components/ui/input';
 import { formatCurrency, parseLocalDate, isPremium, cn } from '@/lib/utils';
 import { Categoria, Lancamento, Vehicle, User, WorkShift } from '@/types';
-import { format, isWithinInterval, startOfMonth, endOfMonth, subMonths, addMonths, eachMonthOfInterval, differenceInDays, addDays, isSameDay, startOfYear, endOfYear, startOfWeek, endOfWeek, eachDayOfInterval, getDay } from 'date-fns';
+import { format, isWithinInterval, startOfMonth, endOfMonth, subMonths, addMonths, eachMonthOfInterval, differenceInDays, addDays, isSameDay, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
@@ -25,9 +22,20 @@ import {
   formatVehicleCategoryLabel,
   formatVehicleTypeLabel,
 } from '@/lib/reportExport';
-import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, FileText, Download, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Lock, Car, X, Calendar } from 'lucide-react';
+import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Car, Calendar } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
+import { ReportToolbar } from '@/components/report-toolbar';
+import {
+  ReportFilterType,
+  ReportPeriodState,
+  ReportTabId,
+  getHeatmapMonthDate,
+  getReportDateRange,
+  getVisibleReportTabs,
+  isHistoryLockedForFreeUser,
+  isSelectedMonthCurrent,
+} from '@/lib/reportFilters';
 import { useFeatures } from '@/contexts/FeatureContext';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
@@ -47,60 +55,70 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
-  const [filterType, setFilterType] = useState<'month' | 'year' | 'custom'>('month');
+  const [filterType, setFilterType] = useState<ReportFilterType>('month');
   const [selectedMonth, setSelectedMonth] = useState(format(new Date(), 'yyyy-MM'));
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear().toString());
   const [startDate, setStartDate] = useState(format(startOfMonth(new Date()), 'yyyy-MM-dd'));
   const [endDate, setEndDate] = useState(format(endOfMonth(new Date()), 'yyyy-MM-dd'));
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('all');
-  const [showFilters, setShowFilters] = useState(false);
+  const [activeTab, setActiveTab] = useState<ReportTabId>('overview');
   const [chartMonthsFilter, setChartMonthsFilter] = useState<number>(6);
   const [showChartFilter, setShowChartFilter] = useState(false);
   const [exportNotes, setExportNotes] = useState('');
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [isShiftsStatsOpen, setIsShiftsStatsOpen] = useState(true);
-  const [isFuelSummaryOpen, setIsFuelSummaryOpen] = useState(true);
-  const [isHeatmapOpen, setIsHeatmapOpen] = useState(true);
   const [heatmapDate, setHeatmapDate] = useState(new Date());
-  const [heatmapVehicleId, setHeatmapVehicleId] = useState<string>('all');
   const [exportLoading, setExportLoading] = useState(false);
-  const [personalMonthFilter, setPersonalMonthFilter] = useState(format(new Date(), 'yyyy-MM'));
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<{ date: Date; profit: number; revenue: number; expenses: number } | null>(null);
 
-  const prevPersonalMonth = () => {
-    const [year, month] = personalMonthFilter.split('-');
-    const currentDate = new Date(Number(year), Number(month) - 1);
-    const prevDate = subMonths(currentDate, 1);
-    setPersonalMonthFilter(format(prevDate, 'yyyy-MM'));
+  const periodState = useMemo<ReportPeriodState>(
+    () => ({ filterType, selectedMonth, selectedYear, startDate, endDate }),
+    [filterType, selectedMonth, selectedYear, startDate, endDate],
+  );
+
+  const periodRange = useMemo(() => getReportDateRange(periodState), [periodState]);
+  const userIsPremium = isPremium(user);
+
+  const visibleTabs = useMemo(
+    () => getVisibleReportTabs({ showShifts: Boolean(preferences.modulo_turnos) }),
+    [preferences.modulo_turnos],
+  );
+
+  const lockNotice = useMemo(
+    () => isHistoryLockedForFreeUser(periodState, userIsPremium),
+    [periodState, userIsPremium],
+  );
+
+  useEffect(() => {
+    if (activeTab === 'shifts' && !preferences.modulo_turnos) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, preferences.modulo_turnos]);
+
+  useEffect(() => {
+    setHeatmapDate(getHeatmapMonthDate(periodState));
+  }, [periodState]);
+
+  const handlePeriodChange = (next: Partial<ReportPeriodState>) => {
+    if (next.filterType !== undefined) setFilterType(next.filterType);
+    if (next.selectedMonth !== undefined) setSelectedMonth(next.selectedMonth);
+    if (next.selectedYear !== undefined) setSelectedYear(next.selectedYear);
+    if (next.startDate !== undefined) setStartDate(next.startDate);
+    if (next.endDate !== undefined) setEndDate(next.endDate);
   };
 
-  const nextPersonalMonth = () => {
-    const [year, month] = personalMonthFilter.split('-');
-    const currentDate = new Date(Number(year), Number(month) - 1);
-    const nextDate = addMonths(currentDate, 1);
-    setPersonalMonthFilter(format(nextDate, 'yyyy-MM'));
+  const handleResetFilters = () => {
+    const now = new Date();
+    setFilterType('month');
+    setSelectedMonth(format(now, 'yyyy-MM'));
+    setSelectedYear(String(now.getFullYear()));
+    setStartDate(format(startOfMonth(now), 'yyyy-MM-dd'));
+    setEndDate(format(endOfMonth(now), 'yyyy-MM-dd'));
+    setSelectedVehicleId('all');
   };
 
-  const personalSectionStats = useMemo(() => {
-    const [year, month] = personalMonthFilter.split('-');
-    const filterDate = new Date(Number(year), Number(month) - 1);
-    const start = startOfMonth(filterDate);
-    const end = endOfMonth(filterDate);
-
-    const personalL = lancamentos.filter(l => {
-      if (l.tipo !== 'pessoal') return false;
-      const d = parseLocalDate(l.data);
-      const matchesDate = isWithinInterval(d, { start, end });
-      const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
-      return matchesDate && matchesVehicle;
-    });
-
-    const totalKm = personalL.reduce((acc, l) => acc + (l.km_rodados || 0), 0);
-    const totalCost = personalL.reduce((acc, l) => acc + Number(l.valor), 0);
-
-    return { totalKm, totalCost };
-  }, [personalMonthFilter, lancamentos, selectedVehicleId]);
+  const hasCustomFilterActive =
+    filterType !== 'month' || !isSelectedMonthCurrent(selectedMonth) || selectedVehicleId !== 'all';
 
   const [importLoading, setImportLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -116,30 +134,14 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   }, []);
 
   const filteredLancamentos = useMemo(() => {
-    let start: Date;
-    let end: Date;
-
-    if (filterType === 'month') {
-      const [year, month] = selectedMonth.split('-');
-      const filterDate = new Date(Number(year), Number(month) - 1);
-      
-      start = startOfMonth(filterDate);
-      end = endOfMonth(filterDate);
-    } else if (filterType === 'year') {
-      start = startOfYear(new Date(Number(selectedYear), 0));
-      end = endOfYear(new Date(Number(selectedYear), 0));
-    } else {
-      start = parseLocalDate(startDate);
-      end = parseLocalDate(endDate);
-    }
-
+    const { start, end } = periodRange;
     return lancamentos.filter((l) => {
       const data = parseLocalDate(l.data);
       const matchesDate = isWithinInterval(data, { start, end });
       const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
       return matchesDate && matchesVehicle;
     });
-  }, [lancamentos, filterType, selectedMonth, startDate, endDate, selectedVehicleId, user]);
+  }, [lancamentos, periodRange, selectedVehicleId]);
 
   const stats = useMemo(() => {
     let receitas = 0;
@@ -149,16 +151,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     const porVeiculo: Record<string, { nome: string; placa: string; receitas: number; despesas: number; saldo: number; totalMinutes: number }> = {};
     const porCombustivel: Record<string, { valor: number; litros: number }> = {};
 
-    // Calculate accumulated balance up to the end date of the filter
-    let endFilterDate: Date;
-    if (filterType === 'month') {
-      const [year, month] = selectedMonth.split('-');
-      endFilterDate = endOfMonth(new Date(Number(year), Number(month) - 1));
-    } else if (filterType === 'year') {
-      endFilterDate = endOfYear(new Date(Number(selectedYear), 0));
-    } else {
-      endFilterDate = parseLocalDate(endDate);
-    }
+    const endFilterDate = periodRange.end;
 
     lancamentos.forEach((l) => {
       const data = parseLocalDate(l.data);
@@ -223,22 +216,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     // Add minutes from work shifts to porVeiculo
     workShifts.forEach(s => {
       const data = parseLocalDate(s.date);
-      let startRange: Date;
-      let endRange: Date;
-
-      if (filterType === 'month') {
-        const [year, month] = selectedMonth.split('-');
-        startRange = startOfMonth(new Date(Number(year), Number(month) - 1));
-        endRange = endOfMonth(new Date(Number(year), Number(month) - 1));
-      } else if (filterType === 'year') {
-        startRange = startOfYear(new Date(Number(selectedYear), 0));
-        endRange = endOfYear(new Date(Number(selectedYear), 0));
-      } else {
-        startRange = parseLocalDate(startDate);
-        endRange = parseLocalDate(endDate);
-      }
-
-      if (isWithinInterval(data, { start: startRange, end: endRange }) && s.vehicle_id && porVeiculo[s.vehicle_id] && s.start_time && s.end_time) {
+      if (isWithinInterval(data, { start: periodRange.start, end: periodRange.end }) && s.vehicle_id && porVeiculo[s.vehicle_id] && s.start_time && s.end_time) {
         const startT = new Date(`2000-01-01T${s.start_time}`);
         const endT = new Date(`2000-01-01T${s.end_time}`);
         let minutes = (endT.getTime() - startT.getTime()) / (1000 * 60);
@@ -262,23 +240,10 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       })).sort((a, b) => b.saldo - a.saldo),
       porCombustivel: Object.entries(porCombustivel).map(([tipo, data]) => ({ tipo, ...data })).sort((a, b) => b.valor - a.valor)
     };
-  }, [filteredLancamentos, lancamentos, filterType, selectedMonth, selectedYear, endDate, selectedVehicleId, workShifts]);
+  }, [filteredLancamentos, lancamentos, periodRange, selectedVehicleId, workShifts]);
 
   const shiftStats = useMemo(() => {
-    let start: Date;
-    let end: Date;
-
-    if (filterType === 'month') {
-      const [year, month] = selectedMonth.split('-');
-      start = startOfMonth(new Date(Number(year), Number(month) - 1));
-      end = endOfMonth(new Date(Number(year), Number(month) - 1));
-    } else if (filterType === 'year') {
-      start = startOfYear(new Date(Number(selectedYear), 0));
-      end = endOfYear(new Date(Number(selectedYear), 0));
-    } else {
-      start = parseLocalDate(startDate);
-      end = parseLocalDate(endDate);
-    }
+    const { start, end } = periodRange;
 
     const filteredShifts = workShifts.filter(s => {
       const data = parseLocalDate(s.date);
@@ -362,7 +327,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       lucroPorHora: totalHours > 0 ? lucroReal / totalHours : 0,
       ganhoPorKm: totalOdometer > 0 ? receitasTurno / totalOdometer : 0,
     };
-  }, [workShifts, filterType, selectedMonth, selectedYear, startDate, endDate, selectedVehicleId, lancamentos]);
+  }, [workShifts, periodRange, selectedVehicleId, lancamentos]);
 
   const chartData = useMemo(() => {
     const data = [];
@@ -395,20 +360,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   }, [lancamentos, chartMonthsFilter, selectedVehicleId]);
 
   const reportChartData = useMemo(() => {
-    let start: Date;
-    let end: Date;
-    
-    if (filterType === 'month') {
-      const [year, month] = selectedMonth.split('-');
-      start = startOfMonth(new Date(Number(year), Number(month) - 1));
-      end = endOfMonth(new Date(Number(year), Number(month) - 1));
-    } else if (filterType === 'year') {
-      start = startOfYear(new Date(Number(selectedYear), 0));
-      end = endOfYear(new Date(Number(selectedYear), 0));
-    } else {
-      start = parseLocalDate(startDate);
-      end = parseLocalDate(endDate);
-    }
+    const { start, end } = periodRange;
 
     const now = new Date();
     // Se o período selecionado inclui o dia de hoje, usamos o dia de hoje para decidir a granularidade (ex: 11 dias de Março)
@@ -478,23 +430,10 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     }
 
     return data;
-  }, [filteredLancamentos, filterType, selectedMonth, startDate, endDate]);
+  }, [filteredLancamentos, periodRange]);
 
   const productivityChartData = useMemo(() => {
-    let start: Date;
-    let end: Date;
-    
-    if (filterType === 'month') {
-      const [year, month] = selectedMonth.split('-');
-      start = startOfMonth(new Date(Number(year), Number(month) - 1));
-      end = endOfMonth(new Date(Number(year), Number(month) - 1));
-    } else if (filterType === 'year') {
-      start = startOfYear(new Date(Number(selectedYear), 0));
-      end = endOfYear(new Date(Number(selectedYear), 0));
-    } else {
-      start = parseLocalDate(startDate);
-      end = parseLocalDate(endDate);
-    }
+    const { start, end } = periodRange;
 
     const now = new Date();
     const isCurrentPeriod = isWithinInterval(now, { start, end });
@@ -552,10 +491,25 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     }
 
     return data;
-  }, [workShifts, filterType, selectedMonth, selectedYear, startDate, endDate]);
+  }, [workShifts, periodRange]);
 
-  const nextHeatmapMonth = () => setHeatmapDate(addMonths(heatmapDate, 1));
-  const prevHeatmapMonth = () => setHeatmapDate(subMonths(heatmapDate, 1));
+  const nextHeatmapMonth = () => {
+    const next = addMonths(heatmapDate, 1);
+    if (filterType === 'month') {
+      setSelectedMonth(format(next, 'yyyy-MM'));
+    } else {
+      setHeatmapDate(next);
+    }
+  };
+
+  const prevHeatmapMonth = () => {
+    const prev = subMonths(heatmapDate, 1);
+    if (filterType === 'month') {
+      setSelectedMonth(format(prev, 'yyyy-MM'));
+    } else {
+      setHeatmapDate(prev);
+    }
+  };
 
   const heatmapData = useMemo(() => {
     const monthStart = startOfMonth(heatmapDate);
@@ -573,11 +527,11 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     allDays.forEach((day, index) => {
       const dateStr = format(day, 'yyyy-MM-dd');
       
-      // Calculate profit for this day
+      // Calculate profit for this day synced with unified vehicle filter
       const dayReceitas = lancamentos
         .filter(l => {
           const matchesDate = l.data === dateStr;
-          const matchesVehicle = heatmapVehicleId === 'all' || l.vehicle_id === heatmapVehicleId;
+          const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
           return matchesDate && matchesVehicle && l.tipo === 'receita';
         })
         .reduce((sum, l) => sum + Number(l.valor), 0);
@@ -585,7 +539,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       const dayDespesas = lancamentos
         .filter(l => {
           const matchesDate = l.data === dateStr;
-          const matchesVehicle = heatmapVehicleId === 'all' || l.vehicle_id === heatmapVehicleId;
+          const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
           return matchesDate && matchesVehicle && l.tipo === 'despesa';
         })
         .reduce((sum, l) => sum + Number(l.valor), 0);
@@ -610,7 +564,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     });
 
     return { weeks, monthLabel: format(heatmapDate, 'MMMM yyyy', { locale: ptBR }) };
-  }, [heatmapDate, lancamentos, heatmapVehicleId]);
+  }, [heatmapDate, lancamentos, selectedVehicleId]);
 
   const exportToPDF = async () => {
     setExportLoading(true);
@@ -651,9 +605,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       
       doc.setTextColor(100, 100, 100);
       doc.setFontSize(10);
-      const periodText = filterType === 'month' 
-        ? `Período: ${format(parseLocalDate(selectedMonth + '-01'), 'MMMM yyyy', { locale: ptBR })}`
-        : `Período: ${format(parseLocalDate(startDate), 'dd/MM/yyyy')} até ${format(parseLocalDate(endDate), 'dd/MM/yyyy')}`;
+      const periodText = `Período: ${periodRange.label}`;
       
       doc.text(periodText, 15, 55);
       
@@ -1155,19 +1107,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       const categorySummary = buildExportCategoryRows(exportMetrics);
       const vehicleSummary = buildExportVehicleRows(stats.porVeiculo, vehicles, exportMetrics);
 
-      let rangeStart: Date;
-      let rangeEnd: Date;
-      if (filterType === 'month') {
-        const [y, m] = selectedMonth.split('-').map(Number);
-        rangeStart = startOfMonth(new Date(y, m - 1, 1));
-        rangeEnd = endOfMonth(new Date(y, m - 1, 1));
-      } else if (filterType === 'year') {
-        rangeStart = startOfYear(new Date(Number(selectedYear), 0, 1));
-        rangeEnd = endOfYear(new Date(Number(selectedYear), 0, 1));
-      } else {
-        rangeStart = parseLocalDate(startDate);
-        rangeEnd = parseLocalDate(endDate);
-      }
+      const { start: rangeStart, end: rangeEnd } = periodRange;
 
       const periodShifts = workShifts.filter((s) => {
         const shiftDate = parseLocalDate(s.date);
@@ -1209,35 +1149,42 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between pb-2">
-        <div className="flex items-center gap-4">
-          {onBack && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onBack}
-              className="h-10 w-10 p-0 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800"
-            >
-              <ChevronLeft className="h-6 w-6 text-gray-600 dark:text-gray-400" />
-            </Button>
-          )}
-          <div>
-            <h2 className="text-xl font-black text-gray-900 dark:text-white uppercase tracking-tight">Relatórios Completos</h2>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Análise detalhada do seu desempenho financeiro</p>
-          </div>
-        </div>
-        {onBackToHome && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onBackToHome}
-            className="h-10 w-10 p-0 rounded-full hover:bg-red-50 dark:hover:bg-red-950/20 text-gray-400 hover:text-red-500 transition-colors"
-            title="Sair para o Início"
-          >
-            <X className="h-6 w-6" />
-          </Button>
-        )}
-      </div>
+      <ReportToolbar
+        period={periodState}
+        periodLabel={periodRange.label}
+        selectedVehicleId={selectedVehicleId}
+        vehicles={vehicles}
+        tabs={visibleTabs}
+        activeTab={activeTab}
+        userIsPremium={userIsPremium}
+        showImport={Boolean(preferences.modulo_importacao)}
+        lockNotice={lockNotice}
+        onPeriodChange={handlePeriodChange}
+        onVehicleChange={setSelectedVehicleId}
+        onTabChange={setActiveTab}
+        onOpenExport={() => {
+          if (!userIsPremium) {
+            setPremiumFeatureName('Exportação de Relatórios');
+            setIsPremiumModalOpen(true);
+            return;
+          }
+          setIsExportModalOpen(true);
+        }}
+        onOpenImport={() => {
+          if (!userIsPremium) {
+            setPremiumFeatureName('Importação de Relatórios');
+            setIsPremiumModalOpen(true);
+            return;
+          }
+          setIsImportModalOpen(true);
+        }}
+        onUnlockFeature={(featureName) => {
+          setPremiumFeatureName(featureName);
+          setIsPremiumModalOpen(true);
+        }}
+        onBack={onBack}
+        onBackToHome={onBackToHome}
+      />
 
       {importSuccessMsg && (
         <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm flex items-center justify-between gap-3">
@@ -1248,188 +1195,6 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           <Button variant="ghost" size="sm" onClick={() => setImportSuccessMsg('')}>OK</Button>
         </div>
       )}
-
-      <Card className="border-none shadow-sm bg-white dark:bg-gray-900 relative z-20">
-        <div 
-          className="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors rounded-t-xl"
-          onClick={() => setShowFilters(!showFilters)}
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-[#F59E0B]/10 rounded-lg">
-              <Filter className="h-5 w-5 text-[#F59E0B]" />
-            </div>
-            <div>
-              <h3 className="font-bold text-gray-900 dark:text-gray-100">Filtros de Relatório</h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                {showFilters ? 'Ocultar filtros' : 'Clique para filtrar por período ou veículo'}
-              </p>
-            </div>
-          </div>
-          <button className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
-            {showFilters ? <ChevronUp className="h-5 w-5" /> : <ChevronDown className="h-5 w-5" />}
-          </button>
-        </div>
-
-        {showFilters && (
-          <CardContent className="pt-6 border-t border-gray-100 dark:border-gray-800 animate-in fade-in slide-in-from-top-2 duration-200">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 items-end">
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Filtro</label>
-                <CustomSelect 
-                  value={filterType} 
-                  onChange={(val) => setFilterType(val as any)}
-                  options={[
-                    { value: 'month', label: 'Por Mês' },
-                    { value: 'year', label: 'Por Ano' },
-                    { value: 'custom', label: 'Período Personalizado' }
-                  ]}
-                />
-              </div>
-
-              {filterType === 'month' ? (
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Ano</label>
-                    <CustomSelect 
-                      value={selectedMonth.split('-')[0]} 
-                      onChange={(val) => setSelectedMonth(`${val}-${selectedMonth.split('-')[1]}`)}
-                      options={Array.from({ length: 11 }, (_, i) => new Date().getFullYear() - 5 + i).map(year => ({
-                        value: year.toString(),
-                        label: year.toString()
-                      }))}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Mês</label>
-                    <CustomSelect 
-                      value={selectedMonth.split('-')[1]} 
-                      onChange={(val) => setSelectedMonth(`${selectedMonth.split('-')[0]}-${val}`)}
-                      options={Array.from({ length: 12 }, (_, i) => {
-                        const monthNum = (i + 1).toString().padStart(2, '0');
-                        const monthName = format(new Date(2000, i, 1), 'MMMM', { locale: ptBR });
-                        return {
-                          value: monthNum,
-                          label: monthName.charAt(0).toUpperCase() + monthName.slice(1)
-                        };
-                      })}
-                    />
-                  </div>
-                </div>
-              ) : filterType === 'year' ? (
-                <div className="space-y-2">
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Ano</label>
-                  <CustomSelect 
-                    value={selectedYear} 
-                    onChange={setSelectedYear}
-                    options={Array.from({ length: 11 }, (_, i) => new Date().getFullYear() - 5 + i).map(year => ({
-                      value: year.toString(),
-                      label: year.toString()
-                    }))}
-                  />
-                  {!isPremium(user) && (
-                    <p className="text-[10px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
-                      <Lock className="h-3 w-3" /> Visão anual disponível apenas no Premium
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data Inicial</label>
-                    <Input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data Final</label>
-                    <Input
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                    />
-                  </div>
-                  {!isPremium(user) && (
-                    <p className="text-[10px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
-                      <Lock className="h-3 w-3" /> Período personalizado disponível apenas no Premium
-                    </p>
-                  )}
-                </>
-              )}
-
-              {filterType === 'month' && !isPremium(user) && (
-                (() => {
-                  const [year, month] = selectedMonth.split('-');
-                  const filterDate = new Date(Number(year), Number(month) - 1);
-                  const now = new Date();
-                  const isCurrentMonth = filterDate.getMonth() === now.getMonth() && filterDate.getFullYear() === now.getFullYear();
-                  if (!isCurrentMonth) {
-                    return (
-                      <div className="p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-800 rounded-lg flex items-start gap-2">
-                        <Lock className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
-                        <p className="text-xs text-amber-800 dark:text-amber-300">
-                          O histórico de meses anteriores está bloqueado no plano gratuito. 
-                          <button onClick={() => { setPremiumFeatureName('Histórico Completo'); setIsPremiumModalOpen(true); }} className="ml-1 font-bold underline">Fazer Upgrade</button>
-                        </p>
-                      </div>
-                    );
-                  }
-                  return null;
-                })()
-              )}
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo</label>
-                <CustomSelect 
-                  value={selectedVehicleId} 
-                  onChange={setSelectedVehicleId}
-                  options={[
-                    { value: 'all', label: 'Todos os Veículos' },
-                    ...vehicles.map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
-                  ]}
-                />
-              </div>
-
-              <div className="sm:col-span-2 lg:col-span-1 flex flex-col sm:flex-row gap-2">
-                <Button 
-                  onClick={() => {
-                    if (!isPremium(user)) {
-                      setPremiumFeatureName('Exportação de Relatórios');
-                      setIsPremiumModalOpen(true);
-                      return;
-                    }
-                    setIsExportModalOpen(true);
-                  }}
-                  className="w-full bg-[#F59E0B] hover:bg-[#D97706] text-white flex items-center justify-center gap-2"
-                >
-                  {!isPremium(user) && <Lock className="h-4 w-4" />}
-                  <Download className="h-4 w-4" />
-                  Exportar
-                </Button>
-                {preferences.modulo_importacao && (
-                  <Button 
-                    onClick={() => {
-                      if (!isPremium(user)) {
-                        setPremiumFeatureName('Importação de Relatórios');
-                        setIsPremiumModalOpen(true);
-                        return;
-                      }
-                      setIsImportModalOpen(true);
-                    }}
-                    variant="outline"
-                    className="w-full border-[#F59E0B] text-[#F59E0B] hover:bg-[#F59E0B]/10 flex items-center justify-center gap-2"
-                  >
-                    {!isPremium(user) && <Lock className="h-4 w-4" />}
-                    <Upload className="h-4 w-4" />
-                    Importar
-                  </Button>
-                )}
-              </div>
-            </div>
-          </CardContent>
-        )}
-      </Card>
 
       <Modal
         isOpen={isExportModalOpen}
@@ -1552,471 +1317,806 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         </div>
       </Modal>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6 sm:gap-4">
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-2 sm:py-0">
-          <CardHeader className="pb-1 sm:pb-2 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 space-y-0">
-            <div className="p-1.5 sm:p-2 bg-green-50 dark:bg-[#059568]/20 rounded-full">
-              <TrendingUp className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#059568] dark:text-[#10B981]" />
+      {activeTab === 'overview' && (
+        <div role="tabpanel" aria-label="Visão Geral" className="space-y-6">
+          {filteredLancamentos.length === 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-dashed border-gray-300 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/60 px-5 py-4 text-sm text-gray-600 dark:text-gray-300">
+              <span>Nenhum lançamento encontrado para o período e veículo selecionados.</span>
+              {hasCustomFilterActive && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleResetFilters}
+                  className="self-start sm:self-auto whitespace-nowrap shrink-0 border-gray-300 dark:border-gray-700"
+                >
+                  Limpar filtros
+                </Button>
+              )}
             </div>
-            <CardTitle className="text-[10px] sm:text-sm font-medium text-gray-500 dark:text-gray-400">Total Receitas</CardTitle>
-          </CardHeader>
-          <CardContent className="px-1 sm:px-6">
-            <div className="text-sm sm:text-2xl font-bold text-[#059568] dark:text-[#10B981] break-words">
-              {formatCurrency(stats.receitas)}
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-2 sm:py-0">
-          <CardHeader className="pb-1 sm:pb-2 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 space-y-0">
-            <div className="p-1.5 sm:p-2 bg-red-50 dark:bg-[#EF4444]/20 rounded-full">
-              <TrendingDown className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#EF4444] dark:text-[#F87171]" />
-            </div>
-            <CardTitle className="text-[10px] sm:text-sm font-medium text-gray-500 dark:text-gray-400">Total Despesas</CardTitle>
-          </CardHeader>
-          <CardContent className="px-1 sm:px-6">
-            <div className="text-sm sm:text-2xl font-bold text-[#EF4444] dark:text-[#F87171] break-words">
-              {formatCurrency(stats.despesas)}
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-2 sm:py-0">
-          <CardHeader className="pb-1 sm:pb-2 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 space-y-0">
-            <div className={`p-1.5 sm:p-2 rounded-full ${stats.lucroLiquido >= 0 ? 'bg-green-50 dark:bg-[#059568]/20' : 'bg-red-50 dark:bg-[#EF4444]/20'}`}>
-              <DollarSign className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'}`} />
-            </div>
-            <CardTitle className="text-[10px] sm:text-sm font-medium text-gray-500 dark:text-gray-400">Saldo</CardTitle>
-          </CardHeader>
-          <CardContent className="px-1 sm:px-6">
-            <div
-              className={`text-sm sm:text-2xl font-bold break-words ${
-                stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'
-              }`}
-            >
-              {formatCurrency(stats.lucroLiquido)}
-            </div>
-          </CardContent>
-        </Card>
-        {preferences.modulo_turnos && (
-          <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center">
-            <CardHeader className="pb-2 flex flex-row items-center justify-center gap-2 space-y-0">
-              <div className="p-2 bg-indigo-50 dark:bg-indigo-900/20 rounded-full">
-                <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-              </div>
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">Tempo Total</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">
-                {Math.floor(shiftStats.totalHours)}h {Math.round((shiftStats.totalHours % 1) * 60)}m
-              </div>
-            </CardContent>
-          </Card>
-        )}
-        {preferences.modulo_turnos && (
-          <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center">
-            <CardHeader className="pb-2 flex flex-row items-center justify-center gap-2 space-y-0">
-              <div className="p-2 bg-amber-50 dark:bg-amber-900/20 rounded-full">
-                <TrendingUp className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              </div>
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">Média/Hora</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-                {formatCurrency(shiftStats.ganhoPorHora)}
-              </div>
-            </CardContent>
-          </Card>
-        )}
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center">
-          <CardHeader className="pb-2 flex flex-row items-center justify-center gap-2 space-y-0">
-            <div className={`p-2 rounded-full ${stats.saldoAcumulado >= 0 ? 'bg-gray-100 dark:bg-gray-800' : 'bg-red-50 dark:bg-[#EF4444]/20'}`}>
-              <Wallet className={`h-4 w-4 ${stats.saldoAcumulado >= 0 ? 'text-gray-900 dark:text-gray-100' : 'text-[#EF4444] dark:text-[#F87171]'}`} />
-            </div>
-            <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-400">Saldo Acumulado</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div
-              className={`text-2xl font-bold ${
-                stats.saldoAcumulado >= 0 ? 'text-gray-900 dark:text-gray-100' : 'text-[#EF4444] dark:text-[#F87171]'
-              }`}
-            >
-              {formatCurrency(stats.saldoAcumulado)}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+          )}
 
-      {preferences.modulo_turnos && (
-        <PremiumLockedOverlay 
-          user={user} 
-          onUnlock={() => { setPremiumFeatureName('Desempenho de Turnos'); setIsPremiumModalOpen(true); }}
-        >
-          <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
-            <CardHeader 
-              className="border-b border-gray-50 dark:border-gray-800 pb-4 bg-indigo-50/50 dark:bg-indigo-900/10 cursor-pointer hover:bg-indigo-100/50 dark:hover:bg-indigo-900/20 transition-colors"
-              onClick={() => setIsShiftsStatsOpen(!isShiftsStatsOpen)}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-indigo-100 dark:bg-indigo-900/30 rounded-lg">
-                    <TrendingUp className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-                  </div>
-                  <CardTitle className="text-lg text-indigo-900 dark:text-indigo-100">Desempenho de Turnos (Raio-X)</CardTitle>
+          <div
+            className={`grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 ${
+              preferences.modulo_turnos ? 'lg:grid-cols-6' : 'lg:grid-cols-4'
+            }`}
+          >
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  Total Receitas
+                </CardTitle>
+                <TrendingUp className="h-4 w-4 text-[#059568] dark:text-[#10B981] shrink-0" />
+              </CardHeader>
+              <CardContent className="p-4 pt-0">
+                <div className="text-lg sm:text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums break-words">
+                  {formatCurrency(stats.receitas)}
                 </div>
-                {isShiftsStatsOpen ? <ChevronUp className="h-5 w-5 text-indigo-400" /> : <ChevronDown className="h-5 w-5 text-indigo-400" />}
+              </CardContent>
+            </Card>
+
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  Total Despesas
+                </CardTitle>
+                <TrendingDown className="h-4 w-4 text-[#EF4444] dark:text-[#F87171] shrink-0" />
+              </CardHeader>
+              <CardContent className="p-4 pt-0">
+                <div className="text-lg sm:text-xl font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums break-words">
+                  {formatCurrency(stats.despesas)}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  Saldo
+                </CardTitle>
+                <DollarSign
+                  className={`h-4 w-4 shrink-0 ${
+                    stats.lucroLiquido >= 0
+                      ? 'text-[#059568] dark:text-[#10B981]'
+                      : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                />
+              </CardHeader>
+              <CardContent className="p-4 pt-0">
+                <div
+                  className={`text-lg sm:text-xl font-bold tabular-nums break-words ${
+                    stats.lucroLiquido >= 0
+                      ? 'text-[#059568] dark:text-[#10B981]'
+                      : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(stats.lucroLiquido)}
+                </div>
+              </CardContent>
+            </Card>
+
+            {preferences.modulo_turnos && (
+              <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+                <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
+                  <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                    Tempo Total
+                  </CardTitle>
+                  <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                </CardHeader>
+                <CardContent className="p-4 pt-0">
+                  <div className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                    {Math.floor(shiftStats.totalHours)}h {Math.round((shiftStats.totalHours % 1) * 60)}m
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {preferences.modulo_turnos && (
+              <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+                <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
+                  <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                    Média/Hora
+                  </CardTitle>
+                  <TrendingUp className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                </CardHeader>
+                <CardContent className="p-4 pt-0">
+                  <div className="text-lg sm:text-xl font-bold text-amber-600 dark:text-amber-400 tabular-nums break-words">
+                    {formatCurrency(shiftStats.ganhoPorHora)}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
+                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  Saldo Acumulado
+                </CardTitle>
+                <Wallet
+                  className={`h-4 w-4 shrink-0 ${
+                    stats.saldoAcumulado >= 0
+                      ? 'text-gray-600 dark:text-gray-300'
+                      : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                />
+              </CardHeader>
+              <CardContent className="p-4 pt-0">
+                <div
+                  className={`text-lg sm:text-xl font-bold tabular-nums break-words ${
+                    stats.saldoAcumulado >= 0
+                      ? 'text-gray-900 dark:text-gray-100'
+                      : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(stats.saldoAcumulado)}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                  Comparativo Mensal
+                </CardTitle>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                  Últimos {chartMonthsFilter} {chartMonthsFilter === 1 ? 'mês' : 'meses'}
+                </p>
+              </div>
+              <div className="relative">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Filtrar meses do gráfico"
+                  onClick={() => setShowChartFilter(!showChartFilter)}
+                  className="h-8 px-2.5 gap-1.5 text-xs border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300"
+                >
+                  <Filter className="h-3.5 w-3.5" />
+                  <span>{chartMonthsFilter}m</span>
+                </Button>
+                {showChartFilter && (
+                  <div className="absolute right-0 mt-2 w-44 bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 z-10 overflow-hidden">
+                    <div className="py-1">
+                      {[1, 3, 6, 12].map((months) => (
+                        <button
+                          key={months}
+                          type="button"
+                          onClick={() => {
+                            setChartMonthsFilter(months);
+                            setShowChartFilter(false);
+                          }}
+                          className={`block w-full text-left px-4 py-2 text-sm transition-colors cursor-pointer ${
+                            chartMonthsFilter === months
+                              ? 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 font-medium'
+                              : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                          }`}
+                        >
+                          Últimos {months} {months === 1 ? 'mês' : 'meses'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </CardHeader>
-            {isShiftsStatsOpen && (
-              <CardContent className="pt-6 animate-in fade-in slide-in-from-top-2 duration-200">
+            <CardContent className="pt-6">
+              <div className="h-[300px] w-full bg-white dark:bg-gray-900 rounded-lg" ref={chartRef}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} margin={{ top: 16, right: 24, left: 12, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 12 }} dy={10} />
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(value) => formatCurrency(value)}
+                      tick={{ fill: '#6b7280', fontSize: 12 }}
+                      dx={-8}
+                    />
+                    <Tooltip
+                      formatter={(value: number) => formatCurrency(value)}
+                      cursor={{ fill: '#f3f4f6', opacity: 0.4 }}
+                      contentStyle={{
+                        borderRadius: '12px',
+                        border: '1px solid #e5e7eb',
+                        boxShadow: '0 8px 20px -4px rgba(0, 0, 0, 0.08)',
+                        backgroundColor: '#ffffff',
+                        color: '#111827',
+                      }}
+                      itemStyle={{ color: '#111827' }}
+                      labelStyle={{ color: '#111827', fontWeight: 'bold', marginBottom: '6px' }}
+                    />
+                    <Legend iconType="circle" wrapperStyle={{ paddingTop: '16px' }} />
+                    <Bar dataKey="Receitas" fill="#059568" radius={[6, 6, 0, 0]} maxBarSize={50} />
+                    <Bar dataKey="Despesas" fill="#EF4444" radius={[6, 6, 0, 0]} maxBarSize={50} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
+
+          {preferences.modulo_pessoal && (
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
+              <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
+                <div className="flex items-center gap-2.5">
+                  <Car className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <div>
+                    <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      Uso Pessoal
+                    </CardTitle>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 tabular-nums">
+                      Quilometragem e custos pessoais · {periodRange.label}
+                    </p>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="pt-5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Total Quilômetros</p>
+                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                      {Math.round(stats.pessoalKmTotal).toLocaleString('pt-BR')} km
+                    </p>
+                  </div>
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Custo Total</p>
+                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                      {formatCurrency(stats.pessoalTotal)}
+                    </p>
+                  </div>
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Média por KM</p>
+                    <p className="text-xl font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                      {stats.pessoalKmTotal > 0
+                        ? formatCurrency(stats.pessoalTotal / stats.pessoalKmTotal)
+                        : 'R$ 0,00'}
+                      /km
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'categories' && (
+        <div role="tabpanel" aria-label="Categorias" className="grid gap-6 lg:grid-cols-2">
+          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-row items-center justify-between space-y-0">
+              <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                Receitas por Categoria
+              </CardTitle>
+              <span className="text-sm font-semibold text-[#059568] dark:text-[#10B981] tabular-nums">
+                {formatCurrency(stats.receitas)}
+              </span>
+            </CardHeader>
+            <CardContent className="pt-4">
+              {stats.porCategoria.filter((c) => c.tipo === 'receita').length === 0 ? (
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
+                  Nenhuma receita no período.
+                </p>
+              ) : (
+                <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                  {stats.porCategoria
+                    .filter((c) => c.tipo === 'receita')
+                    .map((cat, index) => (
+                      <div
+                        key={index}
+                        className="flex items-center justify-between py-3 px-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
+                      >
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          {cat.nome}
+                        </span>
+                        <span className="text-sm font-semibold text-[#059568] dark:text-[#10B981] tabular-nums">
+                          {formatCurrency(cat.valor)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-row items-center justify-between space-y-0">
+              <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                Despesas por Categoria
+              </CardTitle>
+              <span className="text-sm font-semibold text-[#EF4444] dark:text-[#F87171] tabular-nums">
+                {formatCurrency(stats.despesas)}
+              </span>
+            </CardHeader>
+            <CardContent className="pt-4">
+              {stats.porCategoria.filter((c) => c.tipo === 'despesa').length === 0 ? (
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
+                  Nenhuma despesa no período.
+                </p>
+              ) : (
+                <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                  {stats.porCategoria
+                    .filter((c) => c.tipo === 'despesa')
+                    .map((cat, index) => (
+                      <div
+                        key={index}
+                        className="flex items-center justify-between py-3 px-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors"
+                      >
+                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          {cat.nome}
+                        </span>
+                        <span className="text-sm font-semibold text-[#EF4444] dark:text-[#F87171] tabular-nums">
+                          {formatCurrency(cat.valor)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {activeTab === 'shifts' && preferences.modulo_turnos && (
+        <div role="tabpanel" aria-label="Turnos" className="space-y-6">
+          <PremiumLockedOverlay
+            user={user}
+            onUnlock={() => {
+              setPremiumFeatureName('Desempenho de Turnos');
+              setIsPremiumModalOpen(true);
+            }}
+          >
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
+              <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <div>
+                    <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      Desempenho de Turnos (Raio-X)
+                    </CardTitle>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 tabular-nums">
+                      {periodRange.label}
+                    </p>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="pt-5">
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  <div className="p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-gray-800 text-center">
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Horas Trabalhadas</p>
-                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
+                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
                       {Math.floor(shiftStats.totalHours)}h {Math.round((shiftStats.totalHours % 1) * 60)}m
                     </p>
                   </div>
-                  <div className="p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-gray-800 text-center">
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Distância Percorrida</p>
-                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
+                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
                       {Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km
                     </p>
                   </div>
-                  <div className="p-4 bg-indigo-50 dark:bg-indigo-900/20 rounded-xl border border-indigo-100 dark:border-indigo-800/50 text-center">
-                    <p className="text-xs text-indigo-600/80 dark:text-indigo-400/80 mb-1">Ganho por Hora</p>
-                    <p className="text-xl font-bold text-indigo-700 dark:text-indigo-300">
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Ganho por Hora</p>
+                    <p className="text-xl font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
                       {formatCurrency(shiftStats.ganhoPorHora)}/h
                     </p>
                   </div>
-                  <div className="p-4 bg-emerald-50 dark:bg-emerald-900/20 rounded-xl border border-emerald-100 dark:border-emerald-800/50 text-center">
-                    <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80 mb-1">Lucro por Hora</p>
-                    <p className="text-xl font-bold text-emerald-700 dark:text-emerald-300">
+                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Lucro por Hora</p>
+                    <p className="text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
                       {formatCurrency(shiftStats.lucroPorHora)}/h
                     </p>
                   </div>
                 </div>
 
                 {shiftStats.totalGoal > 0 && (
-                  <div className="mt-6 p-4 bg-indigo-50 dark:bg-indigo-900/10 rounded-xl border border-indigo-100 dark:border-indigo-800/30">
-                    <div className="flex justify-between items-center mb-2">
+                  <div className="mt-5 p-4 bg-indigo-50/60 dark:bg-indigo-900/15 rounded-xl border border-indigo-100 dark:border-indigo-800/40">
+                    <div className="flex justify-between items-center gap-2 mb-2">
                       <div className="flex items-center gap-2">
-                        <DollarSign className="h-4 w-4 text-indigo-600" />
-                        <p className="text-sm font-bold text-indigo-900 dark:text-indigo-100">Progresso das Metas do Período</p>
+                        <DollarSign className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <p className="text-sm font-semibold text-indigo-950 dark:text-indigo-100">
+                          Progresso das Metas do Período
+                        </p>
                       </div>
-                      <p className="text-sm font-bold text-indigo-600 dark:text-indigo-400">
+                      <p className="text-sm font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
                         {formatCurrency(shiftStats.receitasTurno)} / {formatCurrency(shiftStats.totalGoal)}
                       </p>
                     </div>
-                    <div className="w-full bg-indigo-200 dark:bg-indigo-800 rounded-full h-2.5">
-                      <div 
-                        className="bg-indigo-600 h-2.5 rounded-full transition-all duration-500" 
+                    <div className="w-full bg-indigo-200/80 dark:bg-indigo-800/60 rounded-full h-2">
+                      <div
+                        className="bg-indigo-600 h-2 rounded-full transition-all duration-500"
                         style={{ width: `${Math.min(100, (shiftStats.receitasTurno / shiftStats.totalGoal) * 100)}%` }}
-                      ></div>
+                      />
                     </div>
-                    <p className="text-[10px] text-indigo-500 mt-2 italic">
-                      {shiftStats.receitasTurno >= shiftStats.totalGoal 
-                        ? 'Parabéns! Você atingiu 100% das suas metas neste período.' 
+                    <p className="text-xs text-indigo-700/80 dark:text-indigo-300/80 mt-2 tabular-nums">
+                      {shiftStats.receitasTurno >= shiftStats.totalGoal
+                        ? 'Parabéns! Você atingiu 100% das suas metas neste período.'
                         : `Você atingiu ${((shiftStats.receitasTurno / shiftStats.totalGoal) * 100).toFixed(2)}% das metas acumuladas.`}
                     </p>
                   </div>
                 )}
 
-                <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800/30 flex items-start gap-3">
-                  <AlertCircle className="h-5 w-5 text-blue-500 shrink-0 mt-0.5" />
-                  <div className="text-sm text-blue-800 dark:text-blue-300">
-                    <p className="font-semibold mb-1">Estimativa de Custo de Combustível: {formatCurrency(shiftStats.estimatedFuelCost)}</p>
-                    <p className="opacity-80">Baseado na distância percorrida nos turnos ({Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km) e na média de preço dos seus abastecimentos.</p>
+                <div className="mt-4 p-4 bg-blue-50/60 dark:bg-blue-900/15 rounded-xl border border-blue-100 dark:border-blue-800/40 flex items-start gap-3">
+                  <AlertCircle className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div className="text-xs sm:text-sm text-blue-900 dark:text-blue-200">
+                    <p className="font-semibold mb-0.5 tabular-nums">
+                      Estimativa de Custo de Combustível: {formatCurrency(shiftStats.estimatedFuelCost)}
+                    </p>
+                    <p className="text-blue-800/80 dark:text-blue-300/80 tabular-nums">
+                      Baseado na distância percorrida nos turnos ({Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km) e na média de preço dos seus abastecimentos.
+                    </p>
                   </div>
+                </div>
+              </CardContent>
+            </Card>
+          </PremiumLockedOverlay>
+
+          <PremiumLockedOverlay
+            user={user}
+            onUnlock={() => {
+              setPremiumFeatureName('Produtividade');
+              setIsPremiumModalOpen(true);
+            }}
+          >
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
+              <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
+                <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                  Produtividade (Horas Trabalhadas)
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="pt-6">
+                <div className="h-[300px] w-full bg-white dark:bg-gray-900 rounded-lg">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={productivityChartData} margin={{ top: 16, right: 24, left: 12, bottom: 5 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
+                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 12 }} dy={10} />
+                      <YAxis
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(value) => `${value}h`}
+                        tick={{ fill: '#6b7280', fontSize: 12 }}
+                        dx={-8}
+                      />
+                      <Tooltip
+                        formatter={(value: number) => [`${value} horas`, 'Tempo']}
+                        cursor={{ fill: '#f3f4f6', opacity: 0.4 }}
+                        contentStyle={{
+                          borderRadius: '12px',
+                          border: '1px solid #e5e7eb',
+                          boxShadow: '0 8px 20px -4px rgba(0, 0, 0, 0.08)',
+                          backgroundColor: '#ffffff',
+                          color: '#111827',
+                        }}
+                        itemStyle={{ color: '#111827' }}
+                        labelStyle={{ color: '#111827', fontWeight: 'bold', marginBottom: '6px' }}
+                      />
+                      <Legend iconType="circle" wrapperStyle={{ paddingTop: '16px' }} />
+                      <Bar dataKey="Horas" fill="#6366f1" radius={[6, 6, 0, 0]} maxBarSize={50} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+          </PremiumLockedOverlay>
+        </div>
+      )}
+
+      {activeTab === 'vehicles' && (
+        <div role="tabpanel" aria-label="Veículos e Combustível" className="space-y-6">
+          <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
+            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
+              <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                Resumo por Veículo
+              </CardTitle>
+            </CardHeader>
+            {stats.porVeiculo.length === 0 ? (
+              <CardContent className="pt-5">
+                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
+                  Nenhuma movimentação vinculada a veículos neste período.
+                </p>
+              </CardContent>
+            ) : (
+              <CardContent className="p-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm text-gray-600 dark:text-gray-300">
+                    <thead className="bg-gray-50/80 dark:bg-gray-800/50 text-[11px] uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400">
+                      <tr>
+                        <th className="px-6 py-3.5">Veículo</th>
+                        <th className="px-6 py-3.5 text-right">Receitas</th>
+                        <th className="px-6 py-3.5 text-right">Despesas</th>
+                        <th className="px-6 py-3.5 text-right">Saldo</th>
+                        <th className="px-6 py-3.5 text-right">Tempo</th>
+                        <th className="px-6 py-3.5 text-right">Ganho/Hora</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                      {stats.porVeiculo.map((v, index) => (
+                        <tr key={index} className="hover:bg-gray-50/80 dark:hover:bg-gray-800/30 transition-colors">
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="font-medium text-gray-900 dark:text-gray-100">{v.nome}</div>
+                            <div className="text-xs text-gray-500 dark:text-gray-400">{v.placa}</div>
+                          </td>
+                          <td className="px-6 py-4 text-right text-[#059568] dark:text-[#10B981] font-medium tabular-nums">
+                            {formatCurrency(v.receitas)}
+                          </td>
+                          <td className="px-6 py-4 text-right text-[#EF4444] dark:text-[#F87171] font-medium tabular-nums">
+                            {formatCurrency(v.despesas)}
+                          </td>
+                          <td
+                            className={`px-6 py-4 text-right font-semibold tabular-nums ${
+                              v.saldo >= 0
+                                ? 'text-[#059568] dark:text-[#10B981]'
+                                : 'text-[#EF4444] dark:text-[#F87171]'
+                            }`}
+                          >
+                            {formatCurrency(v.saldo)}
+                          </td>
+                          <td className="px-6 py-4 text-right text-gray-500 dark:text-gray-400 tabular-nums">
+                            {Math.floor(v.totalMinutes / 60)}h {Math.round(v.totalMinutes % 60)}m
+                          </td>
+                          <td className="px-6 py-4 text-right text-indigo-600 dark:text-indigo-400 font-semibold tabular-nums">
+                            {formatCurrency(v.ganhoPorHora)}/h
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </CardContent>
             )}
           </Card>
-        </PremiumLockedOverlay>
+
+          {preferences.modulo_abastecimento_detalhado && (
+            <PremiumLockedOverlay
+              user={user}
+              onUnlock={() => {
+                setPremiumFeatureName('Resumo por Combustível');
+                setIsPremiumModalOpen(true);
+              }}
+            >
+              <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
+                <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
+                  <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                    Resumo por Combustível
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="pt-5">
+                  {stats.porCombustivel.length === 0 ? (
+                    <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
+                      Nenhum abastecimento detalhado registrado neste período.
+                    </p>
+                  ) : (
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      {stats.porCombustivel.map((comb, index) => (
+                        <div
+                          key={index}
+                          className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/40 border border-gray-200/60 dark:border-gray-800"
+                        >
+                          <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">
+                            {comb.tipo}
+                          </div>
+                          <div className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                            {formatCurrency(comb.valor)}
+                          </div>
+                          <div className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
+                            {comb.litros.toFixed(2)} Litros
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </PremiumLockedOverlay>
+          )}
+        </div>
       )}
 
-      {preferences.modulo_pessoal && (
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden mb-6">
-          <CardHeader className="border-b border-gray-50 dark:border-gray-800 pb-4 bg-indigo-50/50 dark:bg-indigo-900/10">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-indigo-100 dark:bg-indigo-900/30 rounded-lg">
-                  <Car className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-                </div>
-                <div>
-                  <CardTitle className="text-lg text-indigo-900 dark:text-indigo-100">Uso Pessoal</CardTitle>
-                  <p className="text-xs text-indigo-700/70 dark:text-indigo-400/70">Resumo de quilometragem e custos pessoais</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1 bg-white dark:bg-gray-800 p-1 rounded-full border border-indigo-100 dark:border-indigo-900/30 shadow-sm min-w-[180px] justify-between">
-                <Button 
-                  variant="ghost" 
-                  size="icon" 
-                  className="h-8 w-8 rounded-full hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-indigo-600"
-                  onClick={prevPersonalMonth}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <span className="text-xs font-black text-gray-700 dark:text-gray-200 capitalize">
-                  {format(parseLocalDate(personalMonthFilter + '-01'), 'MMMM yyyy', { locale: ptBR })}
-                </span>
-                <Button 
-                  variant="ghost" 
-                  size="icon" 
-                  className="h-8 w-8 rounded-full hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-indigo-600"
-                  onClick={nextPersonalMonth}
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="pt-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div className="p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-gray-800">
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Total Quilômetros ({format(parseLocalDate(personalMonthFilter + '-01'), 'MMMM', { locale: ptBR })})</p>
-                <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-                  {Math.round(personalSectionStats.totalKm).toLocaleString('pt-BR')} km
-                </p>
-              </div>
-              <div className="p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-gray-800">
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Custo Total ({format(parseLocalDate(personalMonthFilter + '-01'), 'MMMM', { locale: ptBR })})</p>
-                <p className="text-xl font-bold text-gray-900 dark:text-gray-100">
-                  {formatCurrency(personalSectionStats.totalCost)}
-                </p>
-              </div>
-              <div className="p-4 bg-indigo-50 dark:bg-indigo-900/10 rounded-xl border border-indigo-100 dark:border-indigo-800/50 lg:col-span-1 sm:col-span-2">
-                <p className="text-xs text-indigo-600 dark:text-indigo-400 mb-1">Média por KM</p>
-                <p className="text-xl font-bold text-indigo-700 dark:text-indigo-300">
-                  {personalSectionStats.totalKm > 0 ? formatCurrency(personalSectionStats.totalCost / personalSectionStats.totalKm) : 'R$ 0,00'}/km
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      <PremiumLockedOverlay 
-        user={user} 
-        onUnlock={() => { setPremiumFeatureName('Mapa de Calor'); setIsPremiumModalOpen(true); }}
-      >
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
-          <CardHeader 
-            className="border-b border-gray-50 dark:border-gray-800 pb-4 bg-orange-50/50 dark:bg-orange-900/10"
+      {activeTab === 'calendar' && (
+        <div role="tabpanel" aria-label="Calendário">
+          <PremiumLockedOverlay
+            user={user}
+            onUnlock={() => {
+              setPremiumFeatureName('Mapa de Calor');
+              setIsPremiumModalOpen(true);
+            }}
           >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex items-center gap-2 cursor-pointer min-w-[200px]" onClick={() => setIsHeatmapOpen(!isHeatmapOpen)}>
-                <div className="p-2 bg-orange-100 dark:bg-orange-900/30 rounded-lg">
-                  <TrendingUp className="h-5 w-5 text-orange-600 dark:text-orange-400" />
-                </div>
-                <div>
-                  <CardTitle className="text-lg text-orange-900 dark:text-orange-100">Mapa de Calor: Lucro Diário</CardTitle>
-                  <p className="text-xs text-orange-700/70 dark:text-orange-400/70">Visão mensal de rentabilidade</p>
-                </div>
-                {isHeatmapOpen ? <ChevronUp className="h-5 w-5 text-orange-400 ml-2" /> : <ChevronDown className="h-5 w-5 text-orange-400 ml-2" />}
-              </div>
+            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
+              <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      Mapa de Calor: Lucro Diário
+                    </CardTitle>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      Clique em um dia com movimentação para ver o resumo
+                    </p>
+                  </div>
 
-              <div className="flex-1 flex justify-center">
-                <div className="flex items-center bg-white dark:bg-gray-800 rounded-full px-4 py-1.5 border border-orange-100 dark:border-orange-900/30 shadow-sm min-w-[240px] justify-between">
-                  <Button 
-                    variant="ghost" 
-                    size="icon" 
-                    className="h-8 w-8 rounded-full hover:bg-orange-50 dark:hover:bg-orange-900/20 text-orange-600"
-                    onClick={prevHeatmapMonth}
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </Button>
-                  <span className="text-sm font-bold text-gray-700 dark:text-gray-200 capitalize">
-                    {heatmapData.monthLabel}
-                  </span>
-                  <Button 
-                    variant="ghost" 
-                    size="icon" 
-                    className="h-8 w-8 rounded-full hover:bg-orange-50 dark:hover:bg-orange-900/20 text-orange-600"
-                    onClick={nextHeatmapMonth}
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
+                  <div className="flex items-center justify-between bg-gray-50 dark:bg-gray-800/60 rounded-xl px-1.5 py-1 border border-gray-200 dark:border-gray-700 min-w-[220px]">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Mês anterior"
+                      className="h-8 w-8 rounded-lg hover:bg-white dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300"
+                      onClick={prevHeatmapMonth}
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                    <span className="text-sm font-semibold text-gray-800 dark:text-gray-100 capitalize tabular-nums">
+                      {heatmapData.monthLabel}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Próximo mês"
+                      className="h-8 w-8 rounded-lg hover:bg-white dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300"
+                      onClick={nextHeatmapMonth}
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              </CardHeader>
+              <CardContent className="pt-6 overflow-x-auto md:overflow-x-visible">
+                <div className="w-full">
+                  <div className="grid grid-cols-[50px_repeat(7,1fr)] md:grid-cols-[80px_repeat(7,1fr)] gap-1 md:gap-2 mb-3">
+                    <div className="text-[10px] font-semibold text-gray-400 flex items-center justify-center uppercase">
+                      SEM
+                    </div>
+                    {['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map((d) => (
+                      <div
+                        key={d}
+                        className="text-[10px] font-semibold text-gray-400 text-center uppercase tracking-wider"
+                      >
+                        {d}
+                      </div>
+                    ))}
+                  </div>
 
-              <div className="flex items-center gap-2 min-w-[200px] justify-end">
-                <div className="relative w-full sm:w-48">
-                  <Car className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-orange-400" />
-                  <Select
-                    value={heatmapVehicleId}
-                    onChange={(e) => setHeatmapVehicleId(e.target.value)}
-                    className="pl-9 h-9 border-orange-100 dark:border-orange-900/30 bg-white dark:bg-gray-800 text-xs rounded-full focus:ring-orange-500/20"
-                  >
-                    <option value="all">Todos os Veículos</option>
-                    <optgroup label="Ativos">
-                      {vehicles.filter(v => v.status === 'active').map(v => (
-                        <option key={v.id} value={v.id}>{v.name} ({v.plate})</option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Inativos">
-                      {vehicles.filter(v => v.status !== 'active').map(v => (
-                        <option key={v.id} value={v.id}>{v.name} ({v.plate})</option>
-                      ))}
-                    </optgroup>
-                  </Select>
-                </div>
-              </div>
-            </div>
-          </CardHeader>
-          {isHeatmapOpen && (
-            <CardContent className="pt-6 overflow-x-auto md:overflow-x-visible animate-in fade-in slide-in-from-top-2 duration-200">
-              <div className="w-full">
-                {/* Header for Days */}
-                <div className="grid grid-cols-[50px_repeat(7,1fr)] md:grid-cols-[80px_repeat(7,1fr)] gap-1 md:gap-2 mb-4">
-                  <div className="text-[9px] md:text-[10px] font-bold text-gray-400 flex items-center justify-center">SEM</div>
-                  {['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map(d => (
-                    <div key={d} className="text-[9px] md:text-[10px] font-bold text-gray-400 text-center uppercase tracking-wider">
-                      {d}
+                  {heatmapData.weeks.map((week, wIndex) => (
+                    <div
+                      key={wIndex}
+                      className="grid grid-cols-[50px_repeat(7,1fr)] md:grid-cols-[80px_repeat(7,1fr)] gap-1 md:gap-2 mb-1 md:mb-2"
+                    >
+                      <div className="text-[10px] md:text-[11px] font-semibold text-gray-500 dark:text-gray-400 flex items-center pr-1 md:pr-3 justify-end bg-gray-50 dark:bg-gray-800/50 rounded-l-lg">
+                        {week.name}
+                      </div>
+
+                      {week.days.map((day, dIndex) => {
+                        const value = day.profit;
+                        const hasTransactions = day.revenue > 0 || day.expenses > 0;
+                        const isCurrentMonth = day.isCurrentMonth;
+
+                        let bgColor = 'bg-gray-100 dark:bg-gray-800/40';
+                        if (!isCurrentMonth) {
+                          bgColor = 'bg-transparent opacity-20';
+                        } else if (!hasTransactions) {
+                          bgColor = 'bg-gray-100 dark:bg-gray-800/40';
+                        } else if (value < 0) {
+                          bgColor = 'bg-red-500 text-white';
+                        } else if (value > 0) {
+                          bgColor = 'bg-emerald-500 text-white';
+                        } else {
+                          bgColor = 'bg-blue-500 text-white';
+                        }
+
+                        return (
+                          <div
+                            key={dIndex}
+                            onClick={() => {
+                              if (hasTransactions && isCurrentMonth) {
+                                setSelectedHeatmapDay({
+                                  date: day.date,
+                                  profit: day.profit,
+                                  revenue: day.revenue,
+                                  expenses: day.expenses,
+                                });
+                              }
+                            }}
+                            className={cn(
+                              'h-10 rounded-lg transition-all relative flex flex-col items-center justify-center border border-transparent md:hidden',
+                              isCurrentMonth ? 'cursor-pointer hover:scale-105 hover:z-10' : 'pointer-events-none',
+                              bgColor,
+                              !isCurrentMonth && 'opacity-0'
+                            )}
+                          >
+                            <span className="text-[10px] font-bold tabular-nums">{format(day.date, 'dd')}</span>
+                          </div>
+                        );
+                      })}
+
+                      {week.days.map((day, dIndex) => {
+                        const value = day.profit;
+                        const isCurrentMonth = day.isCurrentMonth;
+
+                        let bgColor = 'bg-gray-100 dark:bg-gray-800/40';
+                        if (!isCurrentMonth) {
+                          bgColor = 'bg-transparent opacity-20';
+                        } else if (value > 0 && value < 100) {
+                          bgColor = 'bg-emerald-100 dark:bg-emerald-900/20';
+                        } else if (value >= 100 && value < 250) {
+                          bgColor = 'bg-emerald-300 dark:bg-emerald-700/40';
+                        } else if (value >= 250 && value < 500) {
+                          bgColor = 'bg-emerald-500 dark:bg-emerald-500/60';
+                        } else if (value >= 500) {
+                          bgColor = 'bg-emerald-700 dark:bg-emerald-400/80';
+                        } else if (value < 0) {
+                          bgColor = 'bg-red-100 dark:bg-red-900/20';
+                        }
+
+                        return (
+                          <div
+                            key={`desktop-${dIndex}`}
+                            onClick={() => {
+                              if (isCurrentMonth && (day.revenue > 0 || day.expenses > 0)) {
+                                setSelectedHeatmapDay({
+                                  date: day.date,
+                                  profit: day.profit,
+                                  revenue: day.revenue,
+                                  expenses: day.expenses,
+                                });
+                              }
+                            }}
+                            className={cn(
+                              'hidden md:flex h-12 rounded-lg transition-all hover:scale-105 hover:z-10 cursor-pointer flex-col items-center justify-center relative border border-transparent',
+                              isCurrentMonth ? 'hover:border-emerald-400/50' : '',
+                              bgColor
+                            )}
+                            title={`${format(day.date, 'dd/MM/yyyy')}: ${formatCurrency(value)}`}
+                          >
+                            <span
+                              className={`text-[9px] absolute top-1 right-1 font-medium tabular-nums ${
+                                isCurrentMonth ? 'text-gray-400' : 'text-gray-300'
+                              }`}
+                            >
+                              {format(day.date, 'dd')}
+                            </span>
+                            {isCurrentMonth && value !== 0 && (
+                              <span className="text-sm font-black text-white tabular-nums [text-shadow:_1px_1px_0_#000,_-1px_-1px_0_#000,_1px_-1px_0_#000,_-1px_1px_0_#000]">
+                                {value > 0 ? '+' : ''}
+                                {Math.round(value)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   ))}
-                </div>
-                
-                {heatmapData.weeks.map((week, wIndex) => (
-                  <div key={wIndex} className="grid grid-cols-[50px_repeat(7,1fr)] md:grid-cols-[80px_repeat(7,1fr)] gap-1 md:gap-2 mb-1 md:mb-2">
-                    <div className="text-[10px] md:text-[11px] font-bold text-gray-500 dark:text-gray-400 flex items-center pr-1 md:pr-3 justify-end bg-gray-50 dark:bg-gray-800/50 rounded-l-lg">
-                      {week.name}
+
+                  <div className="mt-6 grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-2 md:gap-6 p-3.5 bg-gray-50/80 dark:bg-gray-800/30 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                    <div className="flex items-center gap-2">
+                      <div className="h-3.5 w-3.5 bg-red-500 md:bg-red-100 dark:md:bg-red-900/20 rounded border border-red-200 dark:border-red-800/30" />
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Prejuízo</span>
                     </div>
-                    {week.days.map((day, dIndex) => {
-                      const value = day.profit;
-                      const hasTransactions = day.revenue > 0 || day.expenses > 0;
-                      const isCurrentMonth = day.isCurrentMonth;
-                      
-                      // Color scale based on Daily Profit
-                      let bgColor = 'bg-gray-100 dark:bg-gray-800/40';
-                      if (!isCurrentMonth) {
-                        bgColor = 'bg-transparent opacity-20';
-                      } else if (!hasTransactions) {
-                        bgColor = 'bg-gray-100 dark:bg-gray-800/40';
-                      } else if (value < 0) {
-                        bgColor = 'bg-red-500 text-white';
-                      } else if (value > 0) {
-                        bgColor = 'bg-emerald-500 text-white';
-                      } else {
-                        // value is 0 but has transactions (Break even)
-                        bgColor = 'bg-blue-500 text-white';
-                      }
-
-                      // Adjust colors for Desktop Heatmap (keep previous behavior if on desktop)
-                      // The user wants mobile to be a simple calendar and desktop "as it is".
-                      // So we'll use conditional classes or media queries.
-                      
-                      return (
-                        <div 
-                          key={dIndex}
-                          onClick={() => {
-                            if (hasTransactions && isCurrentMonth) {
-                              setSelectedHeatmapDay({
-                                date: day.date,
-                                profit: day.profit,
-                                revenue: day.revenue,
-                                expenses: day.expenses
-                              });
-                            }
-                          }}
-                          className={cn(
-                            "h-10 md:h-12 rounded-lg transition-all relative flex flex-col items-center justify-center border border-transparent",
-                            isCurrentMonth ? "cursor-pointer hover:scale-105 hover:shadow-md hover:z-10" : "pointer-events-none",
-                            // Mobile Styles
-                            "md:hidden",
-                            bgColor,
-                            !isCurrentMonth && "opacity-0"
-                          )}
-                        >
-                          <span className="text-[10px] font-bold">
-                            {format(day.date, 'dd')}
-                          </span>
-                        </div>
-                      );
-                    })}
-                    
-                    {/* Desktop Version - Repeating for MD screens to maintain original look */}
-                    {week.days.map((day, dIndex) => {
-                      const value = day.profit;
-                      const isCurrentMonth = day.isCurrentMonth;
-                      
-                      let bgColor = 'bg-gray-100 dark:bg-gray-800/40';
-                      if (!isCurrentMonth) {
-                        bgColor = 'bg-transparent opacity-20';
-                      } else if (value > 0 && value < 100) {
-                        bgColor = 'bg-emerald-100 dark:bg-emerald-900/20';
-                      } else if (value >= 100 && value < 250) {
-                        bgColor = 'bg-emerald-300 dark:bg-emerald-700/40';
-                      } else if (value >= 250 && value < 500) {
-                        bgColor = 'bg-emerald-500 dark:bg-emerald-500/60';
-                      } else if (value >= 500) {
-                        bgColor = 'bg-emerald-700 dark:bg-emerald-400/80';
-                      } else if (value < 0) {
-                        bgColor = 'bg-red-100 dark:bg-red-900/20';
-                      }
-
-                      return (
-                        <div 
-                          key={`desktop-${dIndex}`}
-                          onClick={() => {
-                            if (isCurrentMonth && (day.revenue > 0 || day.expenses > 0)) {
-                              setSelectedHeatmapDay({
-                                date: day.date,
-                                profit: day.profit,
-                                revenue: day.revenue,
-                                expenses: day.expenses
-                              });
-                            }
-                          }}
-                          className={cn(
-                            "hidden md:flex h-12 rounded-lg transition-all hover:scale-105 hover:shadow-md hover:z-10 cursor-pointer flex-col items-center justify-center relative border border-transparent",
-                            isCurrentMonth ? 'hover:border-emerald-400/50' : '',
-                            bgColor
-                          )}
-                          title={`${format(day.date, 'dd/MM/yyyy')}: ${formatCurrency(value)}`}
-                        >
-                          <span className={`text-[9px] absolute top-1 right-1 font-medium ${isCurrentMonth ? 'text-gray-400' : 'text-gray-300'}`}>
-                            {format(day.date, 'dd')}
-                          </span>
-                          {isCurrentMonth && value !== 0 && (
-                            <span className="text-sm font-black text-white [text-shadow:_1px_1px_0_#000,_-1px_-1px_0_#000,_1px_-1px_0_#000,_-1px_1px_0_#000]">
-                              {value > 0 ? '+' : ''}{Math.round(value)}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-
-                <div className="mt-8 grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-2 md:gap-6 p-4 bg-gray-50 dark:bg-gray-800/30 rounded-2xl border border-gray-100 dark:border-gray-800">
-                  <div className="flex items-center gap-2">
-                    <div className="h-4 w-4 bg-red-500 md:bg-red-100 dark:md:bg-red-900/20 rounded-md border border-red-200 dark:border-red-800/30"></div>
-                    <span className="text-[11px] font-medium text-gray-500">Prejuízo</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="h-4 w-4 bg-gray-100 dark:bg-gray-800/40 rounded-md"></div>
-                    <span className="text-[11px] font-medium text-gray-500">R$ 0 / Sem Uso</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <div className="h-4 w-4 bg-emerald-500 md:bg-emerald-100 dark:md:bg-emerald-900/20 rounded-md border border-emerald-200 dark:border-emerald-800/30"></div>
-                    <span className="text-[11px] font-medium text-gray-500">Lucro</span>
-                  </div>
-                  <div className="hidden md:flex items-center gap-2">
-                    <div className="h-4 w-4 bg-emerald-300 dark:bg-emerald-700/40 rounded-md"></div>
-                    <span className="text-[11px] font-medium text-gray-500">R$ 100-250</span>
-                  </div>
-                  <div className="hidden md:flex items-center gap-2">
-                    <div className="h-4 w-4 bg-emerald-500 dark:bg-emerald-500/60 rounded-md"></div>
-                    <span className="text-[11px] font-medium text-gray-500">R$ 250-500</span>
-                  </div>
-                  <div className="hidden md:flex items-center gap-2">
-                    <div className="h-4 w-4 bg-emerald-700 dark:bg-emerald-400/80 rounded-md"></div>
-                    <span className="text-[11px] font-medium text-gray-500">&gt; R$ 500</span>
+                    <div className="flex items-center gap-2">
+                      <div className="h-3.5 w-3.5 bg-gray-100 dark:bg-gray-800/40 rounded border border-gray-200 dark:border-gray-700" />
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">R$ 0 / Sem Uso</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="h-3.5 w-3.5 bg-emerald-500 md:bg-emerald-100 dark:md:bg-emerald-900/20 rounded border border-emerald-200 dark:border-emerald-800/30" />
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Lucro</span>
+                    </div>
+                    <div className="hidden md:flex items-center gap-2">
+                      <div className="h-3.5 w-3.5 bg-emerald-300 dark:bg-emerald-700/40 rounded" />
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 tabular-nums">R$ 100-250</span>
+                    </div>
+                    <div className="hidden md:flex items-center gap-2">
+                      <div className="h-3.5 w-3.5 bg-emerald-500 dark:bg-emerald-500/60 rounded" />
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 tabular-nums">R$ 250-500</span>
+                    </div>
+                    <div className="hidden md:flex items-center gap-2">
+                      <div className="h-3.5 w-3.5 bg-emerald-700 dark:bg-emerald-400/80 rounded" />
+                      <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 tabular-nums">&gt; R$ 500</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </CardContent>
-          )}
-        </Card>
-      </PremiumLockedOverlay>
+              </CardContent>
+            </Card>
+          </PremiumLockedOverlay>
+        </div>
+      )}
 
       <Modal
         isOpen={!!selectedHeatmapDay}
@@ -2025,48 +2125,62 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       >
         {selectedHeatmapDay && (
           <div className="space-y-4">
-            <div className="flex items-center gap-3 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-100 dark:border-gray-800">
+            <div className="flex items-center gap-3 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-200/70 dark:border-gray-800">
               <Calendar className="h-5 w-5 text-indigo-500" />
               <div>
-                <p className="text-xs text-gray-500">Data Selecionada</p>
-                <p className="font-bold text-gray-900 dark:text-gray-100 capitalize">
+                <p className="text-xs text-gray-500 dark:text-gray-400">Data Selecionada</p>
+                <p className="font-semibold text-gray-900 dark:text-gray-100 capitalize">
                   {format(selectedHeatmapDay.date, "EEEE, dd 'de' MMMM", { locale: ptBR })}
                 </p>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
-              <div className="p-4 bg-emerald-50 dark:bg-emerald-900/20 rounded-2xl border border-emerald-100 dark:border-emerald-800/50">
-                <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-black uppercase tracking-wider mb-1">Receitas</p>
-                <p className="text-lg font-black text-emerald-700 dark:text-emerald-300">
+              <div className="p-4 bg-emerald-50/70 dark:bg-emerald-900/20 rounded-xl border border-emerald-100 dark:border-emerald-800/50">
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold uppercase tracking-wider mb-1">
+                  Receitas
+                </p>
+                <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
                   {formatCurrency(selectedHeatmapDay.revenue)}
                 </p>
               </div>
-              <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-2xl border border-red-100 dark:border-red-800/50">
-                <p className="text-[10px] text-red-600 dark:text-red-400 font-black uppercase tracking-wider mb-1">Despesas</p>
-                <p className="text-lg font-black text-red-700 dark:text-red-300">
+              <div className="p-4 bg-red-50/70 dark:bg-red-900/20 rounded-xl border border-red-100 dark:border-red-800/50">
+                <p className="text-[11px] text-red-700 dark:text-red-400 font-semibold uppercase tracking-wider mb-1">
+                  Despesas
+                </p>
+                <p className="text-lg font-bold text-red-700 dark:text-red-300 tabular-nums">
                   {formatCurrency(selectedHeatmapDay.expenses)}
                 </p>
               </div>
             </div>
 
-            <div className={`p-4 rounded-2xl border ${
-              selectedHeatmapDay.profit >= 0 
-                ? 'bg-blue-50 border-blue-100 dark:bg-blue-900/20 dark:border-blue-800' 
-                : 'bg-orange-50 border-orange-100 dark:bg-orange-900/20 dark:border-orange-800'
-            }`}>
+            <div
+              className={`p-4 rounded-xl border ${
+                selectedHeatmapDay.profit >= 0
+                  ? 'bg-blue-50/70 border-blue-100 dark:bg-blue-900/20 dark:border-blue-800'
+                  : 'bg-orange-50/70 border-orange-100 dark:bg-orange-900/20 dark:border-orange-800'
+              }`}
+            >
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-[10px] font-black uppercase tracking-wider mb-1 opacity-70">Lucro Diário</p>
-                  <p className={`text-2xl font-black ${
-                    selectedHeatmapDay.profit >= 0 ? 'text-blue-700 dark:text-blue-300' : 'text-orange-700 dark:text-orange-300'
-                  }`}>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider mb-1 opacity-75">
+                    Lucro Diário
+                  </p>
+                  <p
+                    className={`text-2xl font-bold tabular-nums ${
+                      selectedHeatmapDay.profit >= 0
+                        ? 'text-blue-700 dark:text-blue-300'
+                        : 'text-orange-700 dark:text-orange-300'
+                    }`}
+                  >
                     {formatCurrency(selectedHeatmapDay.profit)}
                   </p>
                 </div>
-                <TrendingUp className={`h-8 w-8 opacity-40 ${
-                  selectedHeatmapDay.profit >= 0 ? 'text-blue-500' : 'text-orange-500 rotate-180'
-                }`} />
+                <TrendingUp
+                  className={`h-8 w-8 opacity-40 ${
+                    selectedHeatmapDay.profit >= 0 ? 'text-blue-500' : 'text-orange-500 rotate-180'
+                  }`}
+                />
               </div>
             </div>
 
@@ -2076,251 +2190,6 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           </div>
         )}
       </Modal>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900">
-          <CardHeader className="border-b border-gray-50 dark:border-gray-800 pb-4">
-            <CardTitle className="text-lg text-gray-900 dark:text-gray-100">Despesas por Categoria</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-6">
-            <div className="space-y-4">
-              {stats.porCategoria.filter((c) => c.tipo === 'despesa').length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-dashed dark:border-gray-700">Nenhuma despesa no período.</p>
-              ) : (
-                stats.porCategoria
-                  .filter((c) => c.tipo === 'despesa')
-                  .map((cat, index) => (
-                    <div key={index} className="flex items-center justify-between p-3 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border border-transparent hover:border-gray-100 dark:hover:border-gray-700">
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{cat.nome}</span>
-                      <span className="text-sm font-bold text-[#EF4444] dark:text-[#F87171]">
-                        {formatCurrency(cat.valor)}
-                      </span>
-                    </div>
-                  ))
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900">
-          <CardHeader className="border-b border-gray-50 dark:border-gray-800 pb-4">
-            <CardTitle className="text-lg text-gray-900 dark:text-gray-100">Receitas por Categoria</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-6">
-            <div className="space-y-4">
-              {stats.porCategoria.filter((c) => c.tipo === 'receita').length === 0 ? (
-                <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-dashed dark:border-gray-700">Nenhuma receita no período.</p>
-              ) : (
-                stats.porCategoria
-                  .filter((c) => c.tipo === 'receita')
-                  .map((cat, index) => (
-                    <div key={index} className="flex items-center justify-between p-3 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border border-transparent hover:border-gray-100 dark:hover:border-gray-700">
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{cat.nome}</span>
-                      <span className="text-sm font-bold text-[#059568] dark:text-[#10B981]">
-                        {formatCurrency(cat.valor)}
-                      </span>
-                    </div>
-                  ))
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <PremiumLockedOverlay
-        user={user}
-        onUnlock={() => { setPremiumFeatureName('Resumo por Combustível'); setIsPremiumModalOpen(true); }}
-      >
-        {preferences.modulo_abastecimento_detalhado && stats.porCombustivel.length > 0 && (
-          <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
-            <CardHeader 
-              className="border-b border-gray-50 dark:border-gray-800 pb-4 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors"
-              onClick={() => setIsFuelSummaryOpen(!isFuelSummaryOpen)}
-            >
-              <div className="flex items-center justify-between">
-                <CardTitle className="text-lg text-gray-900 dark:text-gray-100">Resumo por Combustível</CardTitle>
-                {isFuelSummaryOpen ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
-              </div>
-            </CardHeader>
-            {isFuelSummaryOpen && (
-              <CardContent className="pt-6 animate-in fade-in slide-in-from-top-2 duration-200">
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {stats.porCombustivel.map((comb, index) => (
-                    <div key={index} className="p-4 rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-700">
-                      <div className="text-sm font-medium text-gray-500 dark:text-gray-400 uppercase mb-1">{comb.tipo}</div>
-                      <div className="text-lg font-bold text-gray-900 dark:text-gray-100">{formatCurrency(comb.valor)}</div>
-                      <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">{comb.litros.toFixed(2)} Litros</div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            )}
-          </Card>
-        )}
-      </PremiumLockedOverlay>
-
-      {stats.porVeiculo.length > 0 && (
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
-          <CardHeader className="border-b border-gray-50 dark:border-gray-800 pb-4">
-            <CardTitle className="text-lg text-gray-900 dark:text-gray-100">Resumo por Veículo</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm text-gray-600 dark:text-gray-300">
-                <thead className="bg-gray-50 dark:bg-gray-800/50 text-[10px] uppercase tracking-wider font-bold text-gray-500 dark:text-gray-400">
-                  <tr>
-                    <th className="px-6 py-4">Veículo</th>
-                    <th className="px-6 py-4 text-right">Receitas</th>
-                    <th className="px-6 py-4 text-right">Despesas</th>
-                    <th className="px-6 py-4 text-right">Saldo</th>
-                    <th className="px-6 py-4 text-right">Tempo</th>
-                    <th className="px-6 py-4 text-right">Ganho/Hora</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {stats.porVeiculo.map((v, index) => (
-                    <tr key={index} className="hover:bg-gray-50 dark:hover:bg-gray-800/20 transition-colors">
-                      <td className="px-6 py-4 whitespace-nowrap">
-                        <div className="font-medium text-gray-900 dark:text-gray-100">{v.nome}</div>
-                        <div className="text-[10px] text-gray-500">{v.placa}</div>
-                      </td>
-                      <td className="px-6 py-4 text-right text-[#059568] dark:text-[#10B981] font-medium">
-                        {formatCurrency(v.receitas)}
-                      </td>
-                      <td className="px-6 py-4 text-right text-[#EF4444] dark:text-[#F87171] font-medium">
-                        {formatCurrency(v.despesas)}
-                      </td>
-                      <td className={`px-6 py-4 text-right font-bold ${v.saldo >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'}`}>
-                        {formatCurrency(v.saldo)}
-                      </td>
-                      <td className="px-6 py-4 text-right text-gray-500 dark:text-gray-400">
-                        {Math.floor(v.totalMinutes / 60)}h {Math.round(v.totalMinutes % 60)}m
-                      </td>
-                      <td className="px-6 py-4 text-right text-indigo-600 dark:text-indigo-400 font-bold">
-                        {formatCurrency(v.ganhoPorHora)}/h
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      <Card className="border-none shadow-sm bg-white dark:bg-gray-900 underline-none">
-        <CardHeader className="border-b border-gray-50 dark:border-gray-800 pb-4 flex flex-row items-center justify-between">
-          <CardTitle className="text-lg text-gray-900 dark:text-gray-100">Comparativo Mensal</CardTitle>
-          <div className="relative">
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              onClick={() => setShowChartFilter(!showChartFilter)} 
-              className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
-            >
-              <Filter className="h-4 w-4" />
-            </Button>
-            {showChartFilter && (
-              <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-100 dark:border-gray-700 z-10 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
-                <div className="py-1">
-                  {[1, 3, 6, 12].map((months) => (
-                    <button
-                      key={months}
-                      onClick={() => {
-                        setChartMonthsFilter(months);
-                        setShowChartFilter(false);
-                      }}
-                      className={`block w-full text-left px-4 py-2.5 text-sm transition-colors ${
-                        chartMonthsFilter === months 
-                          ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 font-medium' 
-                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      Últimos {months} {months === 1 ? 'mês' : 'meses'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent className="pt-6">
-          <div className="h-[300px] w-full bg-white dark:bg-gray-900 rounded-lg p-2" ref={chartRef}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 12 }} dy={10} />
-                <YAxis
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(value) => formatCurrency(value)}
-                  tick={{ fill: '#6b7280', fontSize: 12 }}
-                  dx={-10}
-                />
-                <Tooltip
-                  formatter={(value: number) => formatCurrency(value)}
-                  cursor={{ fill: '#f3f4f6', opacity: 0.4 }}
-                  contentStyle={{ 
-                    borderRadius: '12px', 
-                    border: 'none', 
-                    boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)', 
-                    backgroundColor: '#ffffff',
-                    color: '#000000'
-                  }}
-                  itemStyle={{ color: '#000000' }}
-                  labelStyle={{ color: '#000000', fontWeight: 'bold', marginBottom: '8px' }}
-                />
-                <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
-                <Bar dataKey="Receitas" fill="#059568" radius={[6, 6, 0, 0]} maxBarSize={50} />
-                <Bar dataKey="Despesas" fill="#EF4444" radius={[6, 6, 0, 0]} maxBarSize={50} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </CardContent>
-      </Card>
-
-      <PremiumLockedOverlay
-        user={user}
-        onUnlock={() => { setPremiumFeatureName('Produtividade'); setIsPremiumModalOpen(true); }}
-      >
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900">
-          <CardHeader className="border-b border-gray-50 dark:border-gray-800 pb-4">
-            <CardTitle className="text-lg text-gray-900 dark:text-gray-100">Produtividade (Horas Trabalhadas)</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-6">
-            <div className="h-[300px] w-full bg-white dark:bg-gray-900 rounded-lg p-2">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={productivityChartData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
-                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 12 }} dy={10} />
-                  <YAxis
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(value) => `${value}h`}
-                    tick={{ fill: '#6b7280', fontSize: 12 }}
-                    dx={-10}
-                  />
-                  <Tooltip
-                    formatter={(value: number) => [`${value} horas`, 'Tempo']}
-                    cursor={{ fill: '#f3f4f6', opacity: 0.4 }}
-                    contentStyle={{ 
-                      borderRadius: '12px', 
-                      border: 'none', 
-                      boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)', 
-                      backgroundColor: '#ffffff',
-                      color: '#000000'
-                    }}
-                    itemStyle={{ color: '#000000' }}
-                    labelStyle={{ color: '#000000', fontWeight: 'bold', marginBottom: '8px' }}
-                  />
-                  <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
-                  <Bar dataKey="Horas" fill="#6366f1" radius={[6, 6, 0, 0]} maxBarSize={50} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </CardContent>
-        </Card>
-      </PremiumLockedOverlay>
 
       {/* Hidden Chart for PDF Export */}
       <div 
