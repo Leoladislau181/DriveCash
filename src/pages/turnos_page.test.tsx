@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { TurnosPage } from './turnos_page';
-import { Categoria, Lancamento, User, Vehicle, WorkShift } from '@/types';
+import { CalculatorGoal, Categoria, Lancamento, User, Vehicle, WorkShift } from '@/types';
 
 afterEach(() => {
   cleanup();
@@ -188,9 +188,10 @@ describe('TurnosPage', () => {
     expect(screen.getByText(/Tempo líquido: 5h/i)).toBeTruthy();
     expect(screen.getByText(/Vira a madrugada/i)).toBeTruthy();
 
-    // Switch to Odômetro mode and verify calculated distance preview
+    // Switch to Odômetro mode and verify KM Inicial is pre-filled (10000) and calculated distance preview works
+    expect(screen.queryByLabelText(/Meta R\$/i)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Odômetro' }));
-    fireEvent.change(screen.getByLabelText(/KM Inicial/i), { target: { value: '10000' } });
+    expect((screen.getByLabelText(/KM Inicial/i) as HTMLInputElement).value).toBe('10000');
     fireEvent.change(screen.getByLabelText(/KM Final/i), { target: { value: '10140' } });
     expect(screen.getByText(/Distância calculada: 140 km/i)).toBeTruthy();
 
@@ -201,5 +202,43 @@ describe('TurnosPage', () => {
     expect((screen.getByLabelText('Horário Início') as HTMLInputElement).value).toBe('18:00');
     expect((screen.getByLabelText('Horário Fim') as HTMLInputElement).value).toBe('22:30');
     expect((screen.getByLabelText(/Pausa \/ Intervalo/i) as HTMLInputElement).value).toBe('30');
+  });
+
+  it('pre-fills Meta R$ in TurnosPage when an active calculator goal exists for the vehicle', () => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const activeGoal: CalculatorGoal = {
+      id: 'g1',
+      user_id: 'u1',
+      vehicle_id: 'v1',
+      mode: 'weekly',
+      days_per_week: 5,
+      km_per_day: 120,
+      profit_goal: 1000,
+      fuel_price: 5.5,
+      consumption: 10,
+      other_fixed: 0,
+      min_price_per_km: 2,
+      total_revenue_needed: 1350,
+      daily_gross_target: 270,
+      start_date: todayStr,
+      end_date: todayStr,
+      created_at: `${todayStr}T08:00:00Z`,
+    };
+
+    render(
+      <TurnosPage
+        workShifts={workShifts}
+        vehicles={vehicles}
+        lancamentos={lancamentos}
+        calculatorGoals={[activeGoal]}
+        user={user}
+        refetch={() => {}}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Adicionar/i }));
+    expect((screen.getByLabelText(/Meta R\$/i) as HTMLInputElement).value).toBe('270');
   });
 });

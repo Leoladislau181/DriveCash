@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { format } from 'date-fns';
 import { addDoc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { ShiftTimerCard } from './shift-timer-card';
-import { Lancamento, User, Vehicle, WorkShift } from '@/types';
+import { CalculatorGoal, Lancamento, User, Vehicle, WorkShift } from '@/types';
 
 vi.mock('@/lib/firebase', () => ({
   db: {},
@@ -50,6 +50,20 @@ const vehicles: Vehicle[] = [
   },
 ];
 
+const vehiclesTwo: Vehicle[] = [
+  ...vehicles,
+  {
+    id: 'v2',
+    user_id: 'u1',
+    name: 'CG 160',
+    plate: 'XYZ-9999',
+    type: 'own',
+    status: 'active',
+    initial_odometer: 5200,
+    created_at: '2026-01-01T00:00:00Z',
+  },
+];
+
 describe('ShiftTimerCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -59,22 +73,41 @@ describe('ShiftTimerCard', () => {
     cleanup();
   });
 
-  it('allows starting a new shift with vehicle and optional odometer/goal from idle state', async () => {
+  it('pre-fills KM Inicial from vehicle odometer and hides Meta R$ when no calculator goal is registered', async () => {
     const refetch = vi.fn();
+    const pastShift: WorkShift = {
+      id: 'past_s1',
+      user_id: 'u1',
+      vehicle_id: 'v1',
+      type: 'work',
+      date: '2026-12-10',
+      start_time: '08:00',
+      end_time: '12:00',
+      start_odometer: 10300,
+      end_odometer: 10420,
+      status: 'closed',
+      created_at: '2026-12-10T08:00:00Z',
+    };
+
     render(
       <ShiftTimerCard
         user={user}
         vehicles={vehicles}
-        workShifts={[]}
+        workShifts={[pastShift]}
         lancamentos={[]}
+        calculatorGoals={[]}
         refetch={refetch}
       />,
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Iniciar Turno/i }));
 
-    fireEvent.change(screen.getByLabelText(/KM Inicial/i), { target: { value: '10500' } });
-    fireEvent.change(screen.getByLabelText(/Meta R\$/i), { target: { value: '300' } });
+    // KM Inicial must already be pre-filled with 10420 without typing
+    const odoInput = screen.getByLabelText(/KM Inicial/i) as HTMLInputElement;
+    expect(odoInput.value).toBe('10420');
+
+    // Meta R$ must NOT appear if no goal exists in Calculadora de Ganhos
+    expect(screen.queryByLabelText(/Meta R\$/i)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Iniciar Cronômetro/i }));
 
@@ -85,9 +118,74 @@ describe('ShiftTimerCard', () => {
     const payload = vi.mocked(addDoc).mock.calls[0][1] as Record<string, unknown>;
     expect(payload.vehicle_id).toBe('v1');
     expect(payload.status).toBe('open');
-    expect(payload.start_odometer).toBe(10500);
-    expect(payload.goal).toBe(300);
+    expect(payload.start_odometer).toBe(10420);
+    expect(payload.goal).toBeUndefined();
     expect(refetch).toHaveBeenCalled();
+  });
+
+  it('shows and pre-fills Meta R$ from active calculator goal and updates both fields on vehicle switch', async () => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const refetch = vi.fn();
+
+    const activeGoal: CalculatorGoal = {
+      id: 'g1',
+      user_id: 'u1',
+      vehicle_id: 'v1',
+      mode: 'weekly',
+      days_per_week: 6,
+      km_per_day: 150,
+      profit_goal: 1200,
+      fuel_price: 5.5,
+      consumption: 10,
+      other_fixed: 0,
+      min_price_per_km: 1.8,
+      total_revenue_needed: 1800,
+      daily_gross_target: 300,
+      start_date: todayStr,
+      end_date: todayStr,
+      created_at: `${todayStr}T07:00:00Z`,
+    };
+
+    render(
+      <ShiftTimerCard
+        user={user}
+        vehicles={vehiclesTwo}
+        workShifts={[]}
+        lancamentos={[]}
+        calculatorGoals={[activeGoal]}
+        refetch={refetch}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Iniciar Turno/i }));
+
+    const odoInput = screen.getByLabelText(/KM Inicial/i) as HTMLInputElement;
+    const goalInput = screen.getByLabelText(/Meta R\$/i) as HTMLInputElement;
+    expect(odoInput.value).toBe('10000');
+    expect(goalInput.value).toBe('300');
+
+    // Switch vehicle to v2 (no goal, odometer 5200) -> updates KM Inicial & hides Meta R$
+    fireEvent.click(screen.getByRole('button', { name: /Onix \(ABC-1234\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /CG 160 \(XYZ-9999\)/i }));
+    expect((screen.getByLabelText(/KM Inicial/i) as HTMLInputElement).value).toBe('5200');
+    expect(screen.queryByLabelText(/Meta R\$/i)).toBeNull();
+
+    // Switch back to v1 -> Meta R$ reappears pre-filled
+    fireEvent.click(screen.getByRole('button', { name: /CG 160 \(XYZ-9999\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Onix \(ABC-1234\)/i }));
+    expect((screen.getByLabelText(/KM Inicial/i) as HTMLInputElement).value).toBe('10000');
+    expect((screen.getByLabelText(/Meta R\$/i) as HTMLInputElement).value).toBe('300');
+
+    fireEvent.click(screen.getByRole('button', { name: /Iniciar Cronômetro/i }));
+
+    await waitFor(() => {
+      expect(addDoc).toHaveBeenCalledTimes(1);
+    });
+
+    const payload = vi.mocked(addDoc).mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.vehicle_id).toBe('v1');
+    expect(payload.start_odometer).toBe(10000);
+    expect(payload.goal).toBe(300);
   });
 
   it('displays live revenue for active shift vehicle and supports pause/resume/finish', async () => {

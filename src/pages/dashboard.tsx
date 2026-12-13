@@ -29,6 +29,7 @@ interface DashboardProps {
   vehicles: Vehicle[];
   manutencoes: Manutencao[];
   workShifts?: WorkShift[];
+  calculatorGoals?: CalculatorGoal[];
   refetch: () => void;
   user: User;
   onNavigate?: (tab: string) => void;
@@ -42,6 +43,7 @@ export function Dashboard({
   vehicles, 
   manutencoes, 
   workShifts = [],
+  calculatorGoals,
   refetch, 
   user, 
   onNavigate,
@@ -171,7 +173,7 @@ export function Dashboard({
     }
   }, [quickSuggestedOdometer]);
 
-  const [activeGoals, setActiveGoals] = useState<CalculatorGoal[]>([]);
+  const [fetchedGoals, setFetchedGoals] = useState<CalculatorGoal[]>([]);
   const [expandedGoalId, setExpandedGoalId] = useState<string | null>(null);
 
   const toggleGoalCollapse = (id: string) => {
@@ -179,11 +181,11 @@ export function Dashboard({
   };
 
   useEffect(() => {
+    if (calculatorGoals !== undefined) return;
     const fetchActiveGoals = async () => {
       if (!user.id) return;
 
       try {
-        const todayStr = format(new Date(), 'yyyy-MM-dd');
         let snap;
         try {
           snap = await getDocs(query(collection(db, 'calculator_goals'), where('user_id', '==', user.id), limit(50)));
@@ -196,17 +198,22 @@ export function Dashboard({
             const goal = docToCalculatorGoal(d.id, d.data());
             goal.vehicles = vehMap.get(goal.vehicle_id);
             return goal;
-          })
-          .filter((g) => g.start_date <= todayStr && g.end_date >= todayStr);
+          });
 
-        setActiveGoals(goals);
+        setFetchedGoals(goals);
       } catch {
         // Error already logged by handleFirestoreError
       }
     };
 
     void fetchActiveGoals();
-  }, [user.id, vehicles]);
+  }, [calculatorGoals, user.id, vehicles]);
+
+  const resolvedCalculatorGoals = calculatorGoals ?? fetchedGoals;
+  const activeGoals = useMemo(() => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    return resolvedCalculatorGoals.filter((g) => g.start_date <= todayStr && g.end_date >= todayStr);
+  }, [resolvedCalculatorGoals]);
 
   const isVisibleTime = useMemo(() => {
     const hours = new Date().getHours();
@@ -601,6 +608,7 @@ export function Dashboard({
           vehicles={vehicles}
           workShifts={workShifts}
           lancamentos={lancamentos}
+          calculatorGoals={resolvedCalculatorGoals}
           refetch={refetch}
           onNavigateToTurnos={() => onNavigate && onNavigate('turnos')}
           onNavigateToNewVehicle={onNavigateToNewVehicle}

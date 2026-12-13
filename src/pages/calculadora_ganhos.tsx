@@ -19,6 +19,7 @@ interface CalculadoraGanhosProps {
   lancamentos: Lancamento[];
   onBack: () => void;
   onBackToHome: () => void;
+  onGoalsChange?: () => void | Promise<void>;
 }
 
 export function CalculadoraGanhos({ 
@@ -26,7 +27,8 @@ export function CalculadoraGanhos({
   vehicles, 
   lancamentos, 
   onBack, 
-  onBackToHome 
+  onBackToHome,
+  onGoalsChange,
 }: CalculadoraGanhosProps) {
   const [calcMode, setCalcMode] = useState<'weekly' | 'monthly'>('weekly');
   const [calcVehicleId, setCalcVehicleId] = useState('');
@@ -132,6 +134,7 @@ export function CalculadoraGanhos({
       setSuccessMsg('Meta ativada com sucesso!');
       setIsDateModalOpen(false);
       await fetchGoals();
+      if (onGoalsChange) void onGoalsChange();
 
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch {
@@ -149,6 +152,7 @@ export function CalculadoraGanhos({
         handleFirestoreError(err, OperationType.DELETE, `calculator_goals/${id}`);
       }
       setGoals((prev) => prev.filter((g) => g.id !== id));
+      if (onGoalsChange) void onGoalsChange();
     } catch {
       setErrorMsg('Erro ao excluir meta.');
     }

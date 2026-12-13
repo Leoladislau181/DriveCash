@@ -1,5 +1,5 @@
 import { format, isWithinInterval } from 'date-fns';
-import { Lancamento, Vehicle, WorkShift } from '@/types';
+import { CalculatorGoal, Lancamento, Vehicle, WorkShift } from '@/types';
 import { parseLocalDate } from '@/lib/utils';
 
 export interface ShiftAllocation {
@@ -586,6 +586,35 @@ export function buildShiftTimeBandBreakdown(
     bestBand,
     hasData: bands.some((b) => b.shiftsCount > 0),
   };
+}
+
+export function getActiveCalculatorGoalForVehicle(params: {
+  calculatorGoals?: CalculatorGoal[];
+  vehicleId?: string;
+  date?: string;
+}): CalculatorGoal | null {
+  const { calculatorGoals = [], vehicleId, date = format(new Date(), 'yyyy-MM-dd') } = params;
+  if (!vehicleId || calculatorGoals.length === 0) return null;
+
+  const targetDate = normalizeDateKey(date);
+
+  const matching = calculatorGoals
+    .filter((g) => {
+      if (g.vehicle_id !== vehicleId) return false;
+      if (!g.start_date || !g.end_date) return false;
+      if (g.start_date > targetDate || g.end_date < targetDate) return false;
+      return Number(g.daily_gross_target) > 0;
+    })
+    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+
+  return matching[0] || null;
+}
+
+export function formatGoalInputValue(goal: Pick<CalculatorGoal, 'daily_gross_target'> | null | undefined): string {
+  if (!goal) return '';
+  const target = Number(goal.daily_gross_target);
+  if (!Number.isFinite(target) || target <= 0) return '';
+  return String(Math.round(target * 100) / 100);
 }
 
 

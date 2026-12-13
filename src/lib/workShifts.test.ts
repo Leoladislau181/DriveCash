@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Lancamento, WorkShift } from '@/types';
+import { CalculatorGoal, Lancamento, WorkShift } from '@/types';
 import {
   allocateRevenuesToShifts,
   buildShiftTimeBandBreakdown,
@@ -11,7 +11,9 @@ import {
   classifyShiftTimeBand,
   findActiveWorkShift,
   formatElapsedSecondsClock,
+  formatGoalInputValue,
   formatMinutesDuration,
+  getActiveCalculatorGoalForVehicle,
   getDateVehicleRevenueTotal,
   getVehicleCurrentOdometer,
   isOvernightShift,
@@ -250,5 +252,59 @@ describe('workShifts allocation & duration logic', () => {
     expect(morningBand.shiftsCount).toBe(1);
     expect(morningBand.totalRevenue).toBeCloseTo(100, 5);
     expect(morningBand.hourlyRate).toBeCloseTo(25, 5);
+  });
+
+  it('finds active calculator goal for the selected vehicle and date and formats daily target cleanly', () => {
+    const baseGoal: CalculatorGoal = {
+      id: 'g1',
+      user_id: 'u1',
+      vehicle_id: 'v1',
+      mode: 'weekly',
+      days_per_week: 6,
+      km_per_day: 150,
+      profit_goal: 1200,
+      fuel_price: 5.5,
+      consumption: 11,
+      other_fixed: 0,
+      min_price_per_km: 1.8,
+      total_revenue_needed: 1650,
+      daily_gross_target: 275.456,
+      start_date: '2026-12-10',
+      end_date: '2026-12-16',
+      created_at: '2026-12-10T08:00:00Z',
+    };
+    const newerGoal: CalculatorGoal = {
+      ...baseGoal,
+      id: 'g2',
+      daily_gross_target: 310,
+      created_at: '2026-12-12T09:00:00Z',
+    };
+    const expiredGoal: CalculatorGoal = {
+      ...baseGoal,
+      id: 'g_old',
+      vehicle_id: 'v2',
+      start_date: '2026-11-01',
+      end_date: '2026-11-07',
+      created_at: '2026-11-01T08:00:00Z',
+    };
+
+    const matchV1 = getActiveCalculatorGoalForVehicle({
+      calculatorGoals: [baseGoal, newerGoal, expiredGoal],
+      vehicleId: 'v1',
+      date: '2026-12-13',
+    });
+    expect(matchV1?.id).toBe('g2');
+    expect(formatGoalInputValue(matchV1)).toBe('310');
+
+    expect(
+      getActiveCalculatorGoalForVehicle({
+        calculatorGoals: [baseGoal, newerGoal, expiredGoal],
+        vehicleId: 'v2',
+        date: '2026-12-13',
+      }),
+    ).toBeNull();
+
+    expect(formatGoalInputValue({ daily_gross_target: 275.456 })).toBe('275.46');
+    expect(formatGoalInputValue(null)).toBe('');
   });
 });

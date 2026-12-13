@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
+  docToCalculatorGoal,
   docToCategoria,
   docToLancamento,
   docToManutencao,
@@ -18,7 +19,7 @@ import {
   docToWorkShift,
   syncReferralLancamentosCount,
 } from '@/lib/firestoreHelpers';
-import { Categoria, Lancamento, Vehicle, Manutencao, WorkShift } from '@/types';
+import { CalculatorGoal, Categoria, Lancamento, Vehicle, Manutencao, WorkShift } from '@/types';
 
 let initPromise: Promise<Categoria[]> | null = null;
 let initUserId: string | null = null;
@@ -42,6 +43,7 @@ export function useFinanceData(overrideUserId?: string) {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [manutencoes, setManutencoes] = useState<Manutencao[]>([]);
   const [workShifts, setWorkShifts] = useState<WorkShift[]>([]);
+  const [calculatorGoals, setCalculatorGoals] = useState<CalculatorGoal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -67,12 +69,13 @@ export function useFinanceData(overrideUserId?: string) {
         }
       };
 
-      const [catSnap, vehSnap, manSnap, lanSnap, shiftSnap] = await Promise.all([
+      const [catSnap, vehSnap, manSnap, lanSnap, shiftSnap, goalsSnap] = await Promise.all([
         fetchCollection('categorias', 200),
         fetchCollection('vehicles', 100),
         fetchCollection('manutencoes', 300),
         fetchCollection('lancamentos', 1000),
         fetchCollection('work_shifts', 500),
+        fetchCollection('calculator_goals', 100),
       ]);
 
       let catList = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
@@ -155,6 +158,15 @@ export function useFinanceData(overrideUserId?: string) {
         });
       setWorkShifts(shiftList);
 
+      const goalsList = goalsSnap.docs
+        .map((d) => {
+          const goal = docToCalculatorGoal(d.id, d.data());
+          if (goal.vehicle_id) goal.vehicles = vehMap.get(goal.vehicle_id);
+          return goal;
+        })
+        .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      setCalculatorGoals(goalsList);
+
       if (lanList.length > 0) {
         void syncReferralLancamentosCount(userId, lanList.length);
       }
@@ -175,5 +187,15 @@ export function useFinanceData(overrideUserId?: string) {
     throw fatalError;
   }
 
-  return { categorias, lancamentos, vehicles, manutencoes, workShifts, loading, error, refetch: fetchData };
+  return {
+    categorias,
+    lancamentos,
+    vehicles,
+    manutencoes,
+    workShifts,
+    calculatorGoals,
+    loading,
+    error,
+    refetch: fetchData,
+  };
 }

@@ -156,7 +156,7 @@ export default function App() {
 
 function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) {
   const [activeTab, setActiveTab] = useState('inicio');
-  const { categorias, lancamentos, vehicles, manutencoes, workShifts, loading, refetch } = useFinanceData(user.id);
+  const { categorias, lancamentos, vehicles, manutencoes, workShifts, calculatorGoals, loading, refetch } = useFinanceData(user.id);
   const [isNewLancamentoOpen, setIsNewLancamentoOpen] = useState(false);
   const [forceOpenProfile, setForceOpenProfile] = useState(false);
   const [forceOpenVehicle, setForceOpenVehicle] = useState(false);
@@ -311,6 +311,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             vehicles={vehicles}
             manutencoes={manutencoes}
             workShifts={workShifts}
+            calculatorGoals={calculatorGoals}
             refetch={refetchAll}
             user={user}
             onNavigate={setActiveTab}
@@ -408,6 +409,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             lancamentos={lancamentos}
             onBack={() => setActiveTab('configuracoes')}
             onBackToHome={() => setActiveTab('inicio')}
+            onGoalsChange={refetchAll}
           />
         )}
         {activeTab === 'turnos' && (
@@ -416,6 +418,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             workShifts={workShifts}
             vehicles={vehicles}
             lancamentos={lancamentos}
+            calculatorGoals={calculatorGoals}
             refetch={refetchAll}
             onBack={() => setActiveTab('configuracoes')}
             onBackToHome={() => setActiveTab('inicio')}

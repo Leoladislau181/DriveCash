@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
-import { User, WorkShift, Vehicle, Lancamento } from '@/types';
+import { User, WorkShift, Vehicle, Lancamento, CalculatorGoal } from '@/types';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
@@ -26,7 +26,9 @@ import {
   calculateLiveShiftElapsedSeconds,
   calculateShiftDistanceKm,
   calculateShiftNetMinutes,
+  formatGoalInputValue,
   formatMinutesDuration,
+  getActiveCalculatorGoalForVehicle,
   getVehicleCurrentOdometer,
   isOvernightShift,
   ShiftAllocation,
@@ -36,6 +38,7 @@ interface TurnosPageProps {
   workShifts: WorkShift[];
   vehicles: Vehicle[];
   lancamentos: Lancamento[];
+  calculatorGoals?: CalculatorGoal[];
   user: User;
   refetch: () => void;
   onBack: () => void;
@@ -48,6 +51,7 @@ export function TurnosPage({
   workShifts,
   vehicles,
   lancamentos,
+  calculatorGoals = [],
   user,
   refetch,
   onBack,
@@ -68,8 +72,11 @@ export function TurnosPage({
   const [shiftOdometer, setShiftOdometer] = useState('');
   const [distanceMode, setDistanceMode] = useState<'km' | 'odometer'>('km');
   const [shiftStartOdometer, setShiftStartOdometer] = useState('');
+  const [isStartOdometerEdited, setIsStartOdometerEdited] = useState(false);
   const [shiftEndOdometer, setShiftEndOdometer] = useState('');
   const [shiftGoal, setShiftGoal] = useState('');
+  const [isShiftGoalEdited, setIsShiftGoalEdited] = useState(false);
+  const [editingHadGoal, setEditingHadGoal] = useState(false);
   const [shiftVehicleId, setShiftVehicleId] = useState('');
   const [shiftType, setShiftType] = useState<'work' | 'personal'>('work');
   const [shiftLoading, setShiftLoading] = useState(false);
@@ -97,19 +104,59 @@ export function TurnosPage({
     return completed[0] || null;
   }, [workShifts]);
 
-  const selectedVehicleOdometerHint = useMemo(() => {
-    if (!shiftVehicleId) return '';
-    const v = vehicleById.get(shiftVehicleId);
+  const getVehiclePrefillOdometer = (vehicleId: string): string => {
+    if (!vehicleId) return '';
+    const v = vehicleById.get(vehicleId);
     if (!v) return '';
     const best = getVehicleCurrentOdometer(v, lancamentos, workShifts);
     return best > 0 ? String(best) : '';
-  }, [shiftVehicleId, vehicleById, lancamentos, workShifts]);
+  };
+
+  const selectedVehicleOdometerHint = useMemo(
+    () => getVehiclePrefillOdometer(shiftVehicleId),
+    [shiftVehicleId, vehicleById, lancamentos, workShifts],
+  );
+
+  const activeModalGoal = useMemo(() => {
+    if (shiftType !== 'work') return null;
+    return getActiveCalculatorGoalForVehicle({
+      calculatorGoals,
+      vehicleId: shiftVehicleId,
+      date: shiftDate || format(new Date(), 'yyyy-MM-dd'),
+    });
+  }, [calculatorGoals, shiftVehicleId, shiftDate, shiftType]);
+
+  const shouldShowGoalField =
+    shiftType === 'work' && (Boolean(activeModalGoal) || editingHadGoal);
 
   useEffect(() => {
     if (shiftModalOpen && !editingShiftId && !shiftVehicleId && vehicles.length > 0) {
-      setShiftVehicleId(mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '');
+      const defaultVehId = mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+      setShiftVehicleId(defaultVehId);
+      if (!isStartOdometerEdited) {
+        setShiftStartOdometer(getVehiclePrefillOdometer(defaultVehId));
+      }
+      if (!isShiftGoalEdited) {
+        const goal = getActiveCalculatorGoalForVehicle({
+          calculatorGoals,
+          vehicleId: defaultVehId,
+          date: shiftDate || format(new Date(), 'yyyy-MM-dd'),
+        });
+        setShiftGoal(formatGoalInputValue(goal));
+      }
     }
-  }, [shiftModalOpen, vehicles, activeVehicles, mostUsedVehicleId, editingShiftId, shiftVehicleId]);
+  }, [
+    shiftModalOpen,
+    vehicles,
+    activeVehicles,
+    mostUsedVehicleId,
+    editingShiftId,
+    shiftVehicleId,
+    isStartOdometerEdited,
+    isShiftGoalEdited,
+    calculatorGoals,
+    shiftDate,
+  ]);
 
   const filteredShifts = useMemo(() => {
     return workShifts
@@ -267,16 +314,26 @@ export function TurnosPage({
   const handleOpenNewShift = () => {
     setErrorMsg('');
     setEditingShiftId(null);
-    setShiftDate(format(new Date(), 'yyyy-MM-dd'));
+    const today = format(new Date(), 'yyyy-MM-dd');
+    const defaultVehId = mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+    const goal = getActiveCalculatorGoalForVehicle({
+      calculatorGoals,
+      vehicleId: defaultVehId,
+      date: today,
+    });
+    setShiftDate(today);
     setShiftStartTime(format(new Date(), 'HH:mm'));
     setShiftEndTime('');
     setShiftPauseMinutes('0');
     setDistanceMode('km');
     setShiftOdometer('');
-    setShiftStartOdometer('');
+    setIsStartOdometerEdited(false);
+    setShiftStartOdometer(getVehiclePrefillOdometer(defaultVehId));
     setShiftEndOdometer('');
-    setShiftGoal('');
-    setShiftVehicleId(mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '');
+    setIsShiftGoalEdited(false);
+    setEditingHadGoal(false);
+    setShiftGoal(formatGoalInputValue(goal));
+    setShiftVehicleId(defaultVehId);
     setShiftType('work');
     setShiftModalOpen(true);
   };
@@ -284,7 +341,18 @@ export function TurnosPage({
   const handleRepeatShift = (source: WorkShift) => {
     setErrorMsg('');
     setEditingShiftId(null);
-    setShiftDate(format(new Date(), 'yyyy-MM-dd'));
+    const today = format(new Date(), 'yyyy-MM-dd');
+    const targetVehId = source.vehicle_id || mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+    const targetType = source.type || 'work';
+    const activeGoal =
+      targetType === 'work'
+        ? getActiveCalculatorGoalForVehicle({
+            calculatorGoals,
+            vehicleId: targetVehId,
+            date: today,
+          })
+        : null;
+    setShiftDate(today);
     setShiftStartTime(source.start_time.slice(0, 5));
     setShiftEndTime(source.end_time ? source.end_time.slice(0, 5) : '');
     setShiftPauseMinutes(
@@ -292,11 +360,21 @@ export function TurnosPage({
     );
     setDistanceMode('km');
     setShiftOdometer('');
-    setShiftStartOdometer('');
+    setIsStartOdometerEdited(false);
+    setShiftStartOdometer(getVehiclePrefillOdometer(targetVehId));
     setShiftEndOdometer('');
-    setShiftGoal(source.goal != null && source.goal > 0 ? String(source.goal) : '');
-    setShiftVehicleId(source.vehicle_id || mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '');
-    setShiftType(source.type || 'work');
+    setIsShiftGoalEdited(false);
+    const hasLegacyGoal = targetType === 'work' && source.goal != null && source.goal > 0;
+    setEditingHadGoal(Boolean(hasLegacyGoal));
+    setShiftGoal(
+      activeGoal
+        ? formatGoalInputValue(activeGoal)
+        : hasLegacyGoal
+          ? String(source.goal)
+          : '',
+    );
+    setShiftVehicleId(targetVehId);
+    setShiftType(targetType);
     setShiftModalOpen(true);
   };
 
@@ -321,6 +399,7 @@ export function TurnosPage({
     if (shift.start_odometer != null && (shift.end_odometer != null || prefillEndNow)) {
       setDistanceMode('odometer');
       setShiftStartOdometer(String(shift.start_odometer));
+      setIsStartOdometerEdited(true);
       setShiftEndOdometer(shift.end_odometer != null ? String(shift.end_odometer) : '');
       const computedKm = calculateShiftDistanceKm(shift);
       setShiftOdometer(computedKm > 0 ? String(computedKm) : '');
@@ -328,14 +407,75 @@ export function TurnosPage({
       setDistanceMode('km');
       const computedKm = calculateShiftDistanceKm(shift);
       setShiftOdometer(computedKm > 0 ? String(computedKm) : '');
-      setShiftStartOdometer('');
+      setIsStartOdometerEdited(false);
+      setShiftStartOdometer(getVehiclePrefillOdometer(shift.vehicle_id || ''));
       setShiftEndOdometer('');
     }
 
-    setShiftGoal(shift.goal != null && shift.goal > 0 ? String(shift.goal) : '');
+    const activeEditGoal =
+      shift.type === 'work'
+        ? getActiveCalculatorGoalForVehicle({
+            calculatorGoals,
+            vehicleId: shift.vehicle_id,
+            date: shift.date,
+          })
+        : null;
+    const hasSavedGoal = shift.goal != null && shift.goal > 0;
+    setEditingHadGoal(hasSavedGoal);
+    setIsShiftGoalEdited(hasSavedGoal);
+    setShiftGoal(
+      hasSavedGoal
+        ? String(shift.goal)
+        : formatGoalInputValue(activeEditGoal),
+    );
     setShiftVehicleId(shift.vehicle_id || '');
     setShiftType(shift.type || 'work');
     setShiftModalOpen(true);
+  };
+
+  const handleModalVehicleChange = (nextVehicleId: string) => {
+    setShiftVehicleId(nextVehicleId);
+    if (!editingShiftId && !isStartOdometerEdited) {
+      setShiftStartOdometer(getVehiclePrefillOdometer(nextVehicleId));
+    }
+    if (!editingShiftId && shiftType === 'work') {
+      const nextGoal = getActiveCalculatorGoalForVehicle({
+        calculatorGoals,
+        vehicleId: nextVehicleId,
+        date: shiftDate || format(new Date(), 'yyyy-MM-dd'),
+      });
+      if (!nextGoal || !isShiftGoalEdited) {
+        setShiftGoal(formatGoalInputValue(nextGoal));
+      }
+    }
+  };
+
+  const handleModalDateChange = (nextDate: string) => {
+    setShiftDate(nextDate);
+    if (!editingShiftId && shiftType === 'work') {
+      const nextGoal = getActiveCalculatorGoalForVehicle({
+        calculatorGoals,
+        vehicleId: shiftVehicleId,
+        date: nextDate,
+      });
+      if (!nextGoal || !isShiftGoalEdited) {
+        setShiftGoal(formatGoalInputValue(nextGoal));
+      }
+    }
+  };
+
+  const handleModalTypeChange = (nextType: 'work' | 'personal') => {
+    setShiftType(nextType);
+    if (nextType === 'personal') {
+      setShiftGoal('');
+    } else if (!editingShiftId && !isShiftGoalEdited) {
+      const nextGoal = getActiveCalculatorGoalForVehicle({
+        calculatorGoals,
+        vehicleId: shiftVehicleId,
+        date: shiftDate || format(new Date(), 'yyyy-MM-dd'),
+      });
+      setShiftGoal(formatGoalInputValue(nextGoal));
+    }
   };
 
   const handleSaveShift = async (e: React.FormEvent) => {
@@ -352,7 +492,7 @@ export function TurnosPage({
     }
 
     const parsedPause = shiftPauseMinutes.trim() ? Math.max(0, Math.round(Number(shiftPauseMinutes) || 0)) : 0;
-    const parsedGoal = shiftGoal.trim() ? Math.max(0, Number(shiftGoal)) : null;
+    const parsedGoal = shouldShowGoalField && shiftGoal.trim() ? Math.max(0, Number(shiftGoal)) : null;
 
     if (parsedGoal !== null && Number.isNaN(parsedGoal)) {
       setErrorMsg('Informe uma meta válida.');
@@ -951,7 +1091,7 @@ export function TurnosPage({
                 id="shift-date-input"
                 type="date"
                 value={shiftDate}
-                onChange={(e) => setShiftDate(e.target.value)}
+                onChange={(e) => handleModalDateChange(e.target.value)}
                 required
                 className="rounded-xl"
               />
@@ -960,7 +1100,7 @@ export function TurnosPage({
               <label className="text-xs font-bold text-gray-500 uppercase ml-1">Atividade</label>
               <CustomSelect
                 value={shiftType}
-                onChange={(val) => setShiftType(val as 'work' | 'personal')}
+                onChange={(val) => handleModalTypeChange(val as 'work' | 'personal')}
                 options={[
                   { value: 'work', label: 'Trabalho' },
                   { value: 'personal', label: 'Particular' }
@@ -973,7 +1113,7 @@ export function TurnosPage({
             <label className="text-xs font-bold text-gray-500 uppercase ml-1">Veículo Utilizado *</label>
             <CustomSelect
               value={shiftVehicleId}
-              onChange={setShiftVehicleId}
+              onChange={handleModalVehicleChange}
               options={vehicles
                 .filter(v => v.status === 'active' || v.id === shiftVehicleId)
                 .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
@@ -1072,7 +1212,12 @@ export function TurnosPage({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDistanceMode('odometer')}
+                  onClick={() => {
+                    setDistanceMode('odometer');
+                    if (!shiftStartOdometer.trim() && selectedVehicleOdometerHint) {
+                      setShiftStartOdometer(selectedVehicleOdometerHint);
+                    }
+                  }}
                   className={cn(
                     "px-2.5 py-1 rounded-md font-semibold transition-colors",
                     distanceMode === 'odometer'
@@ -1098,7 +1243,10 @@ export function TurnosPage({
                       step="0.1"
                       min="0"
                       value={shiftStartOdometer}
-                      onChange={(e) => setShiftStartOdometer(e.target.value)}
+                      onChange={(e) => {
+                        setIsStartOdometerEdited(true);
+                        setShiftStartOdometer(e.target.value);
+                      }}
                       placeholder={selectedVehicleOdometerHint ? `Ex: ${selectedVehicleOdometerHint}` : 'Ex: 45200'}
                       className="rounded-xl"
                     />
@@ -1142,19 +1290,26 @@ export function TurnosPage({
             )}
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="shift-goal-input" className="text-xs font-bold text-gray-500 uppercase ml-1">Meta R$ (opcional)</label>
-            <Input
-              id="shift-goal-input"
-              type="number"
-              step="1"
-              min="0"
-              value={shiftGoal}
-              onChange={(e) => setShiftGoal(e.target.value)}
-              placeholder="Ex: 250"
-              className="rounded-xl"
-            />
-          </div>
+          {shouldShowGoalField && (
+            <div className="space-y-1.5">
+              <label htmlFor="shift-goal-input" className="text-xs font-bold text-gray-500 uppercase ml-1">
+                Meta R$ (Calculadora)
+              </label>
+              <Input
+                id="shift-goal-input"
+                type="number"
+                step="0.01"
+                min="0"
+                value={shiftGoal}
+                onChange={(e) => {
+                  setIsShiftGoalEdited(true);
+                  setShiftGoal(e.target.value);
+                }}
+                placeholder="Ex: 250"
+                className="rounded-xl"
+              />
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row justify-end pt-2 gap-2">
             <Button type="button" variant="ghost" onClick={() => setShiftModalOpen(false)} className="w-full sm:w-auto text-gray-500 font-bold">

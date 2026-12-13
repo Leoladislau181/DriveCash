@@ -20,7 +20,7 @@ import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { cn, formatCurrency, getMostUsedVehicleId, parseLocalDate } from '@/lib/utils';
-import { Lancamento, User, Vehicle, WorkShift } from '@/types';
+import { CalculatorGoal, Lancamento, User, Vehicle, WorkShift } from '@/types';
 import { useFeatures } from '@/contexts/FeatureContext';
 import {
   allocateRevenuesToShifts,
@@ -29,7 +29,9 @@ import {
   calculateShiftNetMinutes,
   findActiveWorkShift,
   formatElapsedSecondsClock,
+  formatGoalInputValue,
   formatMinutesDuration,
+  getActiveCalculatorGoalForVehicle,
   getDateVehicleRevenueTotal,
   getVehicleCurrentOdometer,
 } from '@/lib/workShifts';
@@ -39,6 +41,7 @@ interface ShiftTimerCardProps {
   vehicles: Vehicle[];
   workShifts: WorkShift[];
   lancamentos: Lancamento[];
+  calculatorGoals?: CalculatorGoal[];
   refetch: () => void | Promise<void>;
   onNavigateToTurnos?: () => void;
   onNavigateToNewVehicle?: () => void;
@@ -49,6 +52,7 @@ export function ShiftTimerCard({
   vehicles,
   workShifts,
   lancamentos,
+  calculatorGoals = [],
   refetch,
   onNavigateToTurnos,
   onNavigateToNewVehicle,
@@ -63,7 +67,9 @@ export function ShiftTimerCard({
   const [startVehicleId, setStartVehicleId] = useState('');
   const [startType, setStartType] = useState<'work' | 'personal'>('work');
   const [startOdometer, setStartOdometer] = useState('');
+  const [isStartOdometerEdited, setIsStartOdometerEdited] = useState(false);
   const [startGoal, setStartGoal] = useState('');
+  const [isStartGoalEdited, setIsStartGoalEdited] = useState(false);
 
   // Finish modal state
   const [finishModalOpen, setFinishModalOpen] = useState(false);
@@ -93,12 +99,60 @@ export function ShiftTimerCard({
     return () => window.clearInterval(timerId);
   }, [activeShift?.id, activeShift?.status, activeShift?.paused_at, activeShift?.pause_duration_minutes]);
 
-  // Pre-select vehicle when opening Start modal
+  const getVehiclePrefillOdometer = (vehicleId: string): string => {
+    if (!vehicleId) return '';
+    const v = vehicleById.get(vehicleId);
+    if (!v) return '';
+    const best = getVehicleCurrentOdometer(v, lancamentos, workShifts);
+    return best > 0 ? String(best) : '';
+  };
+
+  const activeStartGoal = useMemo(() => {
+    if (startType !== 'work') return null;
+    return getActiveCalculatorGoalForVehicle({
+      calculatorGoals,
+      vehicleId: startVehicleId,
+      date: todayStr,
+    });
+  }, [calculatorGoals, startVehicleId, startType, todayStr]);
+
+  const activeFinishGoal = useMemo(() => {
+    if (!activeShift || activeShift.type !== 'work') return null;
+    return getActiveCalculatorGoalForVehicle({
+      calculatorGoals,
+      vehicleId: activeShift.vehicle_id,
+      date: activeShift.date,
+    });
+  }, [activeShift, calculatorGoals]);
+
+  // Pre-select vehicle & defaults if vehicles arrive while Start modal is open
   useEffect(() => {
     if (startModalOpen && vehicles.length > 0 && !startVehicleId) {
-      setStartVehicleId(mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '');
+      const defaultVehId = mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+      setStartVehicleId(defaultVehId);
+      if (!isStartOdometerEdited) {
+        setStartOdometer(getVehiclePrefillOdometer(defaultVehId));
+      }
+      if (!isStartGoalEdited) {
+        const goal = getActiveCalculatorGoalForVehicle({
+          calculatorGoals,
+          vehicleId: defaultVehId,
+          date: todayStr,
+        });
+        setStartGoal(formatGoalInputValue(goal));
+      }
     }
-  }, [startModalOpen, vehicles, activeVehicles, mostUsedVehicleId, startVehicleId]);
+  }, [
+    startModalOpen,
+    vehicles,
+    activeVehicles,
+    mostUsedVehicleId,
+    startVehicleId,
+    isStartOdometerEdited,
+    isStartGoalEdited,
+    calculatorGoals,
+    todayStr,
+  ]);
 
   const liveTimer = useMemo(() => {
     if (!activeShift) return { elapsedSeconds: 0, totalPauseMinutes: 0 };
@@ -160,11 +214,51 @@ export function ShiftTimerCard({
 
   const handleOpenStartModal = () => {
     setErrorMsg('');
-    setStartVehicleId(mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '');
+    const defaultVehId = mostUsedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+    const goal = getActiveCalculatorGoalForVehicle({
+      calculatorGoals,
+      vehicleId: defaultVehId,
+      date: todayStr,
+    });
+    setStartVehicleId(defaultVehId);
     setStartType('work');
-    setStartOdometer('');
-    setStartGoal('');
+    setIsStartOdometerEdited(false);
+    setIsStartGoalEdited(false);
+    setStartOdometer(getVehiclePrefillOdometer(defaultVehId));
+    setStartGoal(formatGoalInputValue(goal));
     setStartModalOpen(true);
+  };
+
+  const handleStartVehicleChange = (nextVehicleId: string) => {
+    setStartVehicleId(nextVehicleId);
+    if (!isStartOdometerEdited) {
+      setStartOdometer(getVehiclePrefillOdometer(nextVehicleId));
+    }
+    const nextGoal =
+      startType === 'work'
+        ? getActiveCalculatorGoalForVehicle({
+            calculatorGoals,
+            vehicleId: nextVehicleId,
+            date: todayStr,
+          })
+        : null;
+    if (!nextGoal || !isStartGoalEdited) {
+      setStartGoal(formatGoalInputValue(nextGoal));
+    }
+  };
+
+  const handleStartTypeChange = (nextType: 'work' | 'personal') => {
+    setStartType(nextType);
+    if (nextType === 'personal') {
+      setStartGoal('');
+    } else if (!isStartGoalEdited) {
+      const nextGoal = getActiveCalculatorGoalForVehicle({
+        calculatorGoals,
+        vehicleId: startVehicleId,
+        date: todayStr,
+      });
+      setStartGoal(formatGoalInputValue(nextGoal));
+    }
   };
 
   const handleStartShift = async (e: React.FormEvent) => {
@@ -185,7 +279,7 @@ export function ShiftTimerCard({
       return;
     }
 
-    const parsedGoal = startGoal.trim() ? Number(startGoal) : null;
+    const parsedGoal = activeStartGoal && startGoal.trim() ? Number(startGoal) : null;
     if (parsedGoal !== null && (Number.isNaN(parsedGoal) || parsedGoal < 0)) {
       setErrorMsg('Informe uma meta válida.');
       return;
@@ -286,7 +380,11 @@ export function ShiftTimerCard({
     setFinishPauseMinutes(String(Math.round(timerSnapshot.totalPauseMinutes)));
     setFinishEndOdometer('');
     setFinishKm('');
-    setFinishGoal(activeShift.goal != null && activeShift.goal > 0 ? String(activeShift.goal) : '');
+    setFinishGoal(
+      activeShift.goal != null && activeShift.goal > 0
+        ? String(activeShift.goal)
+        : formatGoalInputValue(activeFinishGoal),
+    );
     setDiscardConfirm(false);
     setFinishModalOpen(true);
   };
@@ -625,7 +723,7 @@ export function ShiftTimerCard({
                 </label>
                 <CustomSelect
                   value={startVehicleId}
-                  onChange={setStartVehicleId}
+                  onChange={handleStartVehicleChange}
                   options={(activeVehicles.length > 0 ? activeVehicles : vehicles).map((v) => ({
                     value: v.id,
                     label: `${v.name} (${v.plate})`,
@@ -640,7 +738,7 @@ export function ShiftTimerCard({
                   </label>
                   <CustomSelect
                     value={startType}
-                    onChange={(val) => setStartType(val as 'work' | 'personal')}
+                    onChange={(val) => handleStartTypeChange(val as 'work' | 'personal')}
                     options={[
                       { value: 'work', label: 'Trabalho' },
                       { value: 'personal', label: 'Particular' },
@@ -649,7 +747,7 @@ export function ShiftTimerCard({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className={cn('grid gap-4', activeStartGoal ? 'grid-cols-2' : 'grid-cols-1')}>
                 <div className="space-y-1.5">
                   <label htmlFor="timer-start-odometer" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
                     KM Inicial (opcional)
@@ -660,27 +758,35 @@ export function ShiftTimerCard({
                     min="0"
                     step="0.1"
                     value={startOdometer}
-                    onChange={(e) => setStartOdometer(e.target.value)}
+                    onChange={(e) => {
+                      setIsStartOdometerEdited(true);
+                      setStartOdometer(e.target.value);
+                    }}
                     placeholder={latestVehicleOdometerHint ? `Ex: ${latestVehicleOdometerHint}` : 'Ex: 45200'}
                     className="rounded-xl"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label htmlFor="timer-start-goal" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
-                    Meta R$ (opcional)
-                  </label>
-                  <Input
-                    id="timer-start-goal"
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={startGoal}
-                    onChange={(e) => setStartGoal(e.target.value)}
-                    placeholder="Ex: 250"
-                    className="rounded-xl"
-                  />
-                </div>
+                {activeStartGoal && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="timer-start-goal" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
+                      Meta R$ (Calculadora)
+                    </label>
+                    <Input
+                      id="timer-start-goal"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={startGoal}
+                      onChange={(e) => {
+                        setIsStartGoalEdited(true);
+                        setStartGoal(e.target.value);
+                      }}
+                      placeholder="Ex: 250"
+                      className="rounded-xl"
+                    />
+                  </div>
+                )}
               </div>
 
               <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -772,7 +878,12 @@ export function ShiftTimerCard({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className={cn(
+            'grid gap-4',
+            activeShift?.type === 'work' && ((activeShift.goal != null && activeShift.goal > 0) || activeFinishGoal)
+              ? 'grid-cols-2'
+              : 'grid-cols-1',
+          )}>
             {activeShift?.start_odometer != null ? (
               <div className="space-y-1.5">
                 <label htmlFor="timer-finish-end-odometer" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
@@ -812,21 +923,23 @@ export function ShiftTimerCard({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <label htmlFor="timer-finish-goal" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
-                Meta R$ (opcional)
-              </label>
-              <Input
-                id="timer-finish-goal"
-                type="number"
-                min="0"
-                step="1"
-                value={finishGoal}
-                onChange={(e) => setFinishGoal(e.target.value)}
-                placeholder="Ex: 250"
-                className="rounded-xl"
-              />
-            </div>
+            {activeShift?.type === 'work' && ((activeShift.goal != null && activeShift.goal > 0) || activeFinishGoal) && (
+              <div className="space-y-1.5">
+                <label htmlFor="timer-finish-goal" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
+                  Meta R$ (Calculadora)
+                </label>
+                <Input
+                  id="timer-finish-goal"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={finishGoal}
+                  onChange={(e) => setFinishGoal(e.target.value)}
+                  placeholder="Ex: 250"
+                  className="rounded-xl"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2 pt-2">
