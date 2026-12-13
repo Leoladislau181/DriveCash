@@ -22,13 +22,17 @@ import {
   formatVehicleCategoryLabel,
   formatVehicleTypeLabel,
 } from '@/lib/reportExport';
-import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Car, Calendar, ArrowUpRight, ArrowDownRight, Minus } from 'lucide-react';
+import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Car, Calendar, ArrowUpRight, ArrowDownRight, Minus, Award } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { ReportToolbar } from '@/components/report-toolbar';
 import { ReportCategoriesTab } from '@/components/report-categories-tab';
 import { ReportWeekdayChart } from '@/components/report-weekday-chart';
+import { ReportAccountantCard } from '@/components/report-accountant-card';
+import { ReportShiftTimeBands } from '@/components/report-shift-timebands';
 import { buildDayDetailSummary } from '@/lib/reportCalendar';
+import { buildFuelSummaryCards, buildVehicleReportRows } from '@/lib/reportVehiclesFuel';
+import { buildWhatsAppReportSummary, calculatePeriodTaxSummary } from '@/lib/reportTaxAndShare';
 import {
   ReportFilterType,
   ReportPeriodState,
@@ -49,6 +53,7 @@ import {
   calculatePointDelta,
   getPreviousReportDateRange,
 } from '@/lib/reportMetrics';
+import { allocateRevenuesToShifts } from '@/lib/workShifts';
 import { useFeatures } from '@/contexts/FeatureContext';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
@@ -120,6 +125,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [heatmapDate, setHeatmapDate] = useState(new Date());
   const [exportLoading, setExportLoading] = useState(false);
+  const [whatsAppCopied, setWhatsAppCopied] = useState(false);
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<{ date: Date; profit: number; revenue: number; expenses: number } | null>(null);
 
   const selectedDayDetail = useMemo(
@@ -310,92 +316,109 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     };
   }, [filteredLancamentos, lancamentos, periodRange, selectedVehicleId, workShifts]);
 
+  const fuelSummary = useMemo(
+    () =>
+      buildFuelSummaryCards({
+        filteredLancamentos,
+        allLancamentos: lancamentos,
+        start: periodRange.start,
+        end: periodRange.end,
+        selectedVehicleId,
+      }),
+    [filteredLancamentos, lancamentos, periodRange, selectedVehicleId],
+  );
+
+  const vehicleRows = useMemo(
+    () =>
+      buildVehicleReportRows({
+        filteredLancamentos,
+        allLancamentos: lancamentos,
+        vehicles,
+        workShifts,
+        start: periodRange.start,
+        end: periodRange.end,
+        selectedVehicleId,
+      }),
+    [filteredLancamentos, lancamentos, vehicles, workShifts, periodRange, selectedVehicleId],
+  );
+
   const shiftStats = useMemo(() => {
     const { start, end } = periodRange;
 
-    const filteredShifts = workShifts.filter(s => {
-      const data = parseLocalDate(s.date);
-      const matchesVehicle = selectedVehicleId === 'all' || s.vehicle_id === selectedVehicleId;
-      return isWithinInterval(data, { start, end }) && matchesVehicle;
+    const allocation = allocateRevenuesToShifts({
+      workShifts,
+      lancamentos,
+      selectedVehicleId,
+      start,
+      end,
     });
 
-    const workShiftsInRange = filteredShifts.filter(s => s.type === 'work');
-    const workDates = new Set(workShiftsInRange.map(s => s.date));
-    const shiftGroupIds = new Set(workShiftsInRange.map(s => s.group_id).filter(Boolean));
+    const totalHours = allocation.totals.totalHours;
+    const totalOdometer = allocation.totals.totalDistanceKm;
+    const totalGoal = allocation.totals.totalGoal;
+    const receitasTurno = allocation.totals.totalAllocatedRevenue;
 
-    let totalMinutes = 0;
-    let totalOdometer = 0;
-    let totalGoal = 0;
+    const shiftDateVehicleKeys = new Set(
+      allocation.allocations.map((a) => `${a.shift.date}::${a.shift.vehicle_id || ''}`),
+    );
+    const shiftDates = new Set(allocation.allocations.map((a) => a.shift.date));
 
-    workShiftsInRange.forEach(shift => {
-      if (shift.start_time && shift.end_time) {
-        const startT = new Date(`2000-01-01T${shift.start_time}`);
-        const endT = new Date(`2000-01-01T${shift.end_time}`);
-        let minutes = (endT.getTime() - startT.getTime()) / (1000 * 60);
-        if (minutes < 0) {
-          minutes += 24 * 60; // Crossed midnight
-        }
-        totalMinutes += minutes;
-      }
-      
-      if (shift.start_odometer && shift.end_odometer) {
-        totalOdometer += (Number(shift.end_odometer) - Number(shift.start_odometer));
-      } else if (shift.odometer) {
-        totalOdometer += Number(shift.odometer);
-      }
-
-      if (shift.goal) {
-        totalGoal += Number(shift.goal);
-      }
-    });
-
-    const totalHours = totalMinutes / 60;
-    
-    // Estimate fuel cost based on average fuel price from lancamentos
-    let totalLiters = 0;
-    let totalFuelCost = 0;
-    let receitasTurno = 0;
+    // Estimate fuel cost using real full-tank km/L consumption and average price paid
+    let historyLiters = 0;
+    let historyFuelCost = 0;
     let despesasTurno = 0;
 
     lancamentos.forEach(l => {
       const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
       if (!matchesVehicle) return;
 
-      // Check if this lancamento is linked to a shift in our range
-      const isLinkedByGroup = l.group_id && shiftGroupIds.has(l.group_id);
-      const isLinkedToShift = l.shift_id && workShiftsInRange.some(s => s.id === l.shift_id);
       const lDateFormatted = format(parseLocalDate(l.data), 'yyyy-MM-dd');
-      const isSameDayAsShift = workDates.has(lDateFormatted);
+      const matchesShiftContext = l.vehicle_id
+        ? shiftDateVehicleKeys.has(`${lDateFormatted}::${l.vehicle_id}`)
+        : shiftDates.has(lDateFormatted);
 
-      if (isLinkedByGroup || isLinkedToShift || isSameDayAsShift) {
-        if (l.tipo === 'receita') receitasTurno += Number(l.valor);
-        if (l.tipo === 'despesa') despesasTurno += Number(l.valor);
+      if (l.tipo === 'despesa' && matchesShiftContext) {
+        despesasTurno += Number(l.valor) || 0;
       }
 
-      if (l.tipo === 'despesa' && l.fuel_liters && l.valor) {
-        totalLiters += Number(l.fuel_liters);
-        totalFuelCost += Number(l.valor);
+      if (l.tipo === 'despesa' && l.fuel_liters && l.valor && parseLocalDate(l.data) <= end) {
+        historyLiters += Number(l.fuel_liters);
+        historyFuelCost += Number(l.valor);
       }
     });
 
-    const averageFuelPrice = totalLiters > 0 ? totalFuelCost / totalLiters : 5.50;
-    const averageKmL = 10; // Default fallback if we can't calculate precisely
-    
-    const estimatedFuelCost = (totalOdometer / averageKmL) * averageFuelPrice;
-    
+    const averageFuelPrice =
+      fuelSummary.overallAvgPricePerLiter > 0
+        ? fuelSummary.overallAvgPricePerLiter
+        : historyLiters > 0
+          ? historyFuelCost / historyLiters
+          : 5.50;
+
+    const isRealConsumption = Boolean(
+      fuelSummary.overallRealKmPerLiter && fuelSummary.overallRealKmPerLiter > 0,
+    );
+    const effectiveKmL = isRealConsumption ? fuelSummary.overallRealKmPerLiter! : 10;
+    const fuelCostPerKm = effectiveKmL > 0 ? averageFuelPrice / effectiveKmL : 0;
+    const estimatedFuelCost = totalOdometer > 0 ? totalOdometer * fuelCostPerKm : 0;
+
     const lucroReal = receitasTurno - despesasTurno;
-    
+
     return {
+      allocations: allocation.allocations,
       totalHours,
       totalOdometer,
       totalGoal,
       receitasTurno,
       estimatedFuelCost,
-      ganhoPorHora: totalHours > 0 ? receitasTurno / totalHours : 0,
+      averageFuelPrice,
+      effectiveKmL,
+      isRealConsumption,
+      fuelCostPerKm,
+      ganhoPorHora: allocation.totals.hourlyRate,
       lucroPorHora: totalHours > 0 ? lucroReal / totalHours : 0,
-      ganhoPorKm: totalOdometer > 0 ? receitasTurno / totalOdometer : 0,
+      ganhoPorKm: allocation.totals.revenuePerKm,
     };
-  }, [workShifts, periodRange, selectedVehicleId, lancamentos]);
+  }, [workShifts, periodRange, selectedVehicleId, lancamentos, fuelSummary]);
 
   const currentEfficiency = useMemo(
     () =>
@@ -436,6 +459,65 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     }),
     [stats, shiftStats, currentEfficiency, previousEfficiency],
   );
+
+  const selectedVehicleLabel = useMemo(() => {
+    if (selectedVehicleId === 'all') return 'Todos os veículos';
+    const found = vehicles.find((v) => v.id === selectedVehicleId);
+    if (!found) return 'Todos os veículos';
+    return `${found.name}${found.plate ? ` (${found.plate})` : ''}`;
+  }, [vehicles, selectedVehicleId]);
+
+  const taxSummary = useMemo(
+    () => calculatePeriodTaxSummary(filteredLancamentos, categorias),
+    [filteredLancamentos, categorias],
+  );
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyWhatsApp = async () => {
+    const summaryText = buildWhatsAppReportSummary({
+      periodLabel: periodRange.label,
+      vehicleLabel: selectedVehicleLabel,
+      receitas: stats.receitas,
+      despesas: stats.despesas,
+      saldo: stats.lucroLiquido,
+      margemLucro: currentEfficiency.margemLucro,
+      kmTotal: currentEfficiency.kmTotal,
+      totalHours: shiftStats.totalHours,
+      ganhoPorKm: currentEfficiency.ganhoPorKm,
+      ganhoPorHora: shiftStats.ganhoPorHora,
+    });
+    const ok = await copyTextToClipboard(summaryText);
+    if (ok) {
+      setWhatsAppCopied(true);
+      setTimeout(() => setWhatsAppCopied(false), 2500);
+    } else {
+      setErrorMsg('Não foi possível copiar o resumo para a área de transferência.');
+    }
+  };
 
   const chartData = useMemo(() => {
     const now = new Date();
@@ -1145,6 +1227,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           }
           setIsImportModalOpen(true);
         }}
+        onCopyWhatsApp={handleCopyWhatsApp}
+        whatsAppCopied={whatsAppCopied}
         onUnlockFeature={(featureName) => {
           setPremiumFeatureName(featureName);
           setIsPremiumModalOpen(true);
@@ -1647,6 +1731,13 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
             </CardContent>
           </Card>
 
+          <ReportAccountantCard
+            summary={taxSummary}
+            periodLabel={periodRange.label}
+            vehicleLabel={selectedVehicleLabel}
+            onCopyText={copyTextToClipboard}
+          />
+
           {preferences.modulo_pessoal && (
             <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
               <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
@@ -1784,7 +1875,9 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                       Estimativa de Custo de Combustível: {formatCurrency(shiftStats.estimatedFuelCost)}
                     </p>
                     <p className="text-blue-800/80 dark:text-blue-300/80 tabular-nums">
-                      Baseado na distância percorrida nos turnos ({Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km) e na média de preço dos seus abastecimentos.
+                      {shiftStats.isRealConsumption
+                        ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/L (tanque cheio) e preço médio de ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
+                        : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de 10 km/L a ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 abastecimentos de tanque cheio com odômetro para usar o consumo real.`}
                     </p>
                   </div>
                 </div>
@@ -1839,18 +1932,48 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               </CardContent>
             </Card>
           </PremiumLockedOverlay>
+
+          <PremiumLockedOverlay
+            user={user}
+            onUnlock={() => {
+              setPremiumFeatureName('Desempenho por Faixa Horária');
+              setIsPremiumModalOpen(true);
+            }}
+          >
+            <ReportShiftTimeBands
+              allocations={shiftStats.allocations}
+              periodLabel={periodRange.label}
+            />
+          </PremiumLockedOverlay>
         </div>
       )}
 
       {activeTab === 'vehicles' && (
         <div role="tabpanel" aria-label="Veículos e Combustível" className="space-y-6">
           <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
-            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
-              <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                Resumo por Veículo
-              </CardTitle>
+            <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                  Resumo por Veículo
+                </CardTitle>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 tabular-nums">
+                  {vehicleRows.length === 0
+                    ? periodRange.label
+                    : `${periodRange.label} · ${vehicleRows.length} ${
+                        vehicleRows.length === 1 ? 'veículo' : 'veículos'
+                      }`}
+                </p>
+              </div>
+              {vehicleRows[0]?.isMostProfitable && (
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#059568] dark:text-[#10B981] tabular-nums">
+                  <Award className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Mais rentável: <strong>{vehicleRows[0].nome}</strong> ({formatCurrency(vehicleRows[0].saldo)})
+                  </span>
+                </div>
+              )}
             </CardHeader>
-            {stats.porVeiculo.length === 0 ? (
+            {vehicleRows.length === 0 ? (
               <CardContent className="pt-5">
                 <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
                   Nenhuma movimentação vinculada a veículos neste período.
@@ -1862,29 +1985,61 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   <table className="w-full text-left text-sm text-gray-600 dark:text-gray-300">
                     <thead className="bg-gray-50/80 dark:bg-gray-800/50 text-[11px] uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400">
                       <tr>
-                        <th className="px-6 py-3.5">Veículo</th>
-                        <th className="px-6 py-3.5 text-right">Receitas</th>
-                        <th className="px-6 py-3.5 text-right">Despesas</th>
-                        <th className="px-6 py-3.5 text-right">Saldo</th>
-                        <th className="px-6 py-3.5 text-right">Tempo</th>
-                        <th className="px-6 py-3.5 text-right">Ganho/Hora</th>
+                        <th className="px-5 py-3.5">Veículo</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">Receitas</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">Despesas</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">Saldo</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">Margem</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">KM Rodados</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">R$/KM</th>
+                        <th className="px-4 py-3.5 text-right whitespace-nowrap">Tempo</th>
+                        <th className="px-5 py-3.5 text-right whitespace-nowrap">Lucro/Hora</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                      {stats.porVeiculo.map((v, index) => (
-                        <tr key={index} className="hover:bg-gray-50/80 dark:hover:bg-gray-800/30 transition-colors">
-                          <td className="px-6 py-4 whitespace-nowrap">
-                            <div className="font-medium text-gray-900 dark:text-gray-100">{v.nome}</div>
-                            <div className="text-xs text-gray-500 dark:text-gray-400">{v.placa}</div>
+                      {vehicleRows.map((v) => (
+                        <tr
+                          key={v.vehicleId}
+                          className={`transition-colors ${
+                            v.isMostProfitable
+                              ? 'bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30'
+                              : 'hover:bg-gray-50/80 dark:hover:bg-gray-800/30'
+                          }`}
+                        >
+                          <td className="px-5 py-4 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-gray-900 dark:text-gray-100">
+                                {v.nome}
+                              </span>
+                              {v.isMostProfitable && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100/80 dark:bg-emerald-900/50 text-[11px] font-semibold text-[#059568] dark:text-[#10B981]">
+                                  <Award className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>Mais rentável</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5">
+                              {[
+                                v.placa || null,
+                                v.realKmPerLiter
+                                  ? `${v.realKmPerLiter.toLocaleString('pt-BR', {
+                                      minimumFractionDigits: 1,
+                                      maximumFractionDigits: 2,
+                                    })} km/L`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ') || '—'}
+                            </div>
                           </td>
-                          <td className="px-6 py-4 text-right text-[#059568] dark:text-[#10B981] font-medium tabular-nums">
+                          <td className="px-4 py-4 text-right text-[#059568] dark:text-[#10B981] font-medium tabular-nums whitespace-nowrap">
                             {formatCurrency(v.receitas)}
                           </td>
-                          <td className="px-6 py-4 text-right text-[#EF4444] dark:text-[#F87171] font-medium tabular-nums">
+                          <td className="px-4 py-4 text-right text-[#EF4444] dark:text-[#F87171] font-medium tabular-nums whitespace-nowrap">
                             {formatCurrency(v.despesas)}
                           </td>
                           <td
-                            className={`px-6 py-4 text-right font-semibold tabular-nums ${
+                            className={`px-4 py-4 text-right font-semibold tabular-nums whitespace-nowrap ${
                               v.saldo >= 0
                                 ? 'text-[#059568] dark:text-[#10B981]'
                                 : 'text-[#EF4444] dark:text-[#F87171]'
@@ -1892,11 +2047,45 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                           >
                             {formatCurrency(v.saldo)}
                           </td>
-                          <td className="px-6 py-4 text-right text-gray-500 dark:text-gray-400 tabular-nums">
-                            {Math.floor(v.totalMinutes / 60)}h {Math.round(v.totalMinutes % 60)}m
+                          <td
+                            className={`px-4 py-4 text-right font-medium tabular-nums whitespace-nowrap ${
+                              v.receitas === 0
+                                ? 'text-gray-400 dark:text-gray-500'
+                                : v.margemLucro >= 0
+                                  ? 'text-gray-800 dark:text-gray-200'
+                                  : 'text-[#EF4444] dark:text-[#F87171]'
+                            }`}
+                          >
+                            {v.receitas > 0
+                              ? `${v.margemLucro.toLocaleString('pt-BR', {
+                                  minimumFractionDigits: 1,
+                                  maximumFractionDigits: 1,
+                                })}%`
+                              : '—'}
                           </td>
-                          <td className="px-6 py-4 text-right text-indigo-600 dark:text-indigo-400 font-semibold tabular-nums">
-                            {formatCurrency(v.ganhoPorHora)}/h
+                          <td className="px-4 py-4 text-right text-gray-700 dark:text-gray-300 tabular-nums whitespace-nowrap">
+                            {v.kmRodados > 0
+                              ? `${Math.round(v.kmRodados).toLocaleString('pt-BR')} km`
+                              : '—'}
+                          </td>
+                          <td className="px-4 py-4 text-right text-gray-900 dark:text-gray-100 font-medium tabular-nums whitespace-nowrap">
+                            {v.kmRodados > 0 ? `${formatCurrency(v.ganhoPorKm)}/km` : '—'}
+                          </td>
+                          <td className="px-4 py-4 text-right text-gray-500 dark:text-gray-400 tabular-nums whitespace-nowrap">
+                            {v.totalMinutes > 0
+                              ? `${Math.floor(v.totalMinutes / 60)}h ${Math.round(v.totalMinutes % 60)}m`
+                              : '—'}
+                          </td>
+                          <td
+                            className={`px-5 py-4 text-right font-semibold tabular-nums whitespace-nowrap ${
+                              v.totalMinutes <= 0
+                                ? 'text-gray-400 dark:text-gray-500 font-normal'
+                                : v.lucroPorHora >= 0
+                                  ? 'text-indigo-600 dark:text-indigo-400'
+                                  : 'text-[#EF4444] dark:text-[#F87171]'
+                            }`}
+                          >
+                            {v.totalMinutes > 0 ? `${formatCurrency(v.lucroPorHora)}/h` : '—'}
                           </td>
                         </tr>
                       ))}
@@ -1916,35 +2105,144 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               }}
             >
               <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
-                <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4">
-                  <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                    Resumo por Combustível
-                  </CardTitle>
+                <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      Resumo por Combustível
+                    </CardTitle>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 tabular-nums">
+                      Preço médio pago, consumo real (tanque cheio) e custo por KM · {periodRange.label}
+                    </p>
+                  </div>
+                  {fuelSummary.cards.length > 0 && (
+                    <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                      Total:{' '}
+                      <strong className="text-gray-900 dark:text-gray-100">
+                        {formatCurrency(fuelSummary.totalValor)}
+                      </strong>{' '}
+                      · {fuelSummary.totalLitros.toLocaleString('pt-BR', {
+                        minimumFractionDigits: 1,
+                        maximumFractionDigits: 2,
+                      })}{' '}
+                      L
+                    </div>
+                  )}
                 </CardHeader>
-                <CardContent className="pt-5">
-                  {stats.porCombustivel.length === 0 ? (
+                <CardContent className="pt-5 space-y-5">
+                  {fuelSummary.cards.length === 0 ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
                       Nenhum abastecimento detalhado registrado neste período.
                     </p>
                   ) : (
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                      {stats.porCombustivel.map((comb, index) => (
-                        <div
-                          key={index}
-                          className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/40 border border-gray-200/60 dark:border-gray-800"
-                        >
-                          <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">
-                            {comb.tipo}
-                          </div>
-                          <div className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
-                            {formatCurrency(comb.valor)}
-                          </div>
-                          <div className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
-                            {comb.litros.toFixed(2)} Litros
-                          </div>
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 rounded-xl border border-gray-200/70 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/30">
+                        <div className="p-3.5 sm:px-4">
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                            Preço médio / L
+                          </p>
+                          <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                            {formatCurrency(fuelSummary.overallAvgPricePerLiter)}
+                            <span className="text-xs font-medium text-gray-400">/L</span>
+                          </p>
                         </div>
-                      ))}
-                    </div>
+                        <div className="p-3.5 sm:px-4">
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                            Consumo real (tanque cheio)
+                          </p>
+                          <p className="mt-1 text-base font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
+                            {fuelSummary.overallRealKmPerLiter
+                              ? `${fuelSummary.overallRealKmPerLiter.toLocaleString('pt-BR', {
+                                  minimumFractionDigits: 1,
+                                  maximumFractionDigits: 2,
+                                })} km/L`
+                              : 'Sem ciclo completo'}
+                          </p>
+                          {fuelSummary.overallConsumptionSource === 'history' && (
+                            <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
+                              Baseado no histórico recente de tanque cheio
+                            </p>
+                          )}
+                        </div>
+                        <div className="p-3.5 sm:px-4">
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                            Custo combustível / KM
+                          </p>
+                          <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                            {fuelSummary.overallFuelCostPerKm
+                              ? `${formatCurrency(fuelSummary.overallFuelCostPerKm)}/km`
+                              : '—'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {fuelSummary.cards.map((comb) => (
+                          <div
+                            key={comb.tipo}
+                            className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/40 border border-gray-200/70 dark:border-gray-800 space-y-3"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                                  {comb.label}
+                                </div>
+                                <div className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums mt-0.5">
+                                  {formatCurrency(comb.valor)}
+                                </div>
+                              </div>
+                              <div className="text-right text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                                <p className="font-semibold text-gray-700 dark:text-gray-300">
+                                  {comb.litros.toLocaleString('pt-BR', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}{' '}
+                                  L
+                                </p>
+                                <p>
+                                  {comb.refuelCount}{' '}
+                                  {comb.refuelCount === 1 ? 'abastec.' : 'abastec.'}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="pt-2.5 border-t border-gray-200/70 dark:border-gray-700/70 space-y-1.5 text-xs tabular-nums">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-gray-500 dark:text-gray-400">Preço médio / L</span>
+                                <span className="font-semibold text-gray-900 dark:text-gray-100">
+                                  {formatCurrency(comb.precoMedioPorLitro)}/L
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-gray-500 dark:text-gray-400">
+                                  Consumo real
+                                  {comb.consumptionSource === 'history' ? ' (hist.)' : ''}
+                                </span>
+                                <span
+                                  className={`font-semibold ${
+                                    comb.realKmPerLiter
+                                      ? 'text-[#059568] dark:text-[#10B981]'
+                                      : 'text-gray-400 dark:text-gray-500 font-normal'
+                                  }`}
+                                >
+                                  {comb.realKmPerLiter
+                                    ? `${comb.realKmPerLiter.toLocaleString('pt-BR', {
+                                        minimumFractionDigits: 1,
+                                        maximumFractionDigits: 2,
+                                      })} km/L`
+                                    : 'Sem tanque cheio'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-gray-500 dark:text-gray-400">Custo / KM</span>
+                                <span className="font-semibold text-gray-900 dark:text-gray-100">
+                                  {comb.custoPorKm ? `${formatCurrency(comb.custoPorKm)}/km` : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
                   )}
                 </CardContent>
               </Card>
@@ -2344,8 +2642,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 dx={-10}
               />
               <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
-              <Bar dataKey="Receitas" fill="#059568" radius={[6, 6, 0, 0]} maxBarSize={50} />
-              <Bar dataKey="Despesas" fill="#EF4444" radius={[6, 6, 0, 0]} maxBarSize={50} />
+              <Bar dataKey="Receitas" fill="#059568" radius={[6, 6, 0, 0]} maxBarSize={50} isAnimationActive={false} />
+              <Bar dataKey="Despesas" fill="#EF4444" radius={[6, 6, 0, 0]} maxBarSize={50} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
         </div>

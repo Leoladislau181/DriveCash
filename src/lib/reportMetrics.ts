@@ -2,6 +2,7 @@ import {
   addDays,
   differenceInCalendarDays,
   eachMonthOfInterval,
+  eachYearOfInterval,
   endOfDay,
   endOfMonth,
   endOfYear,
@@ -18,6 +19,11 @@ import { ptBR } from 'date-fns/locale';
 import { Lancamento, WorkShift } from '@/types';
 import { parseLocalDate } from '@/lib/utils';
 import { ReportPeriodState } from '@/lib/reportFilters';
+import {
+  allocateRevenuesToShifts,
+  calculateShiftDistanceKm,
+  calculateShiftNetMinutes,
+} from '@/lib/workShifts';
 
 export interface ReportDateRange {
   start: Date;
@@ -172,26 +178,16 @@ export function calculatePointDelta(current: number, previous: number): PointDel
   };
 }
 
-export function calculateWorkShiftMinutes(shift: Pick<WorkShift, 'start_time' | 'end_time'>): number {
-  if (!shift.start_time || !shift.end_time) return 0;
-  const startT = new Date(`2000-01-01T${shift.start_time}`);
-  const endT = new Date(`2000-01-01T${shift.end_time}`);
-  if (Number.isNaN(startT.getTime()) || Number.isNaN(endT.getTime())) return 0;
-  let minutes = (endT.getTime() - startT.getTime()) / (1000 * 60);
-  if (minutes < 0) minutes += 24 * 60;
-  return minutes;
+export function calculateWorkShiftMinutes(
+  shift: Pick<WorkShift, 'start_time' | 'end_time' | 'pause_duration_minutes'>,
+): number {
+  return calculateShiftNetMinutes(shift);
 }
 
 export function calculateWorkShiftDistance(
   shift: Pick<WorkShift, 'start_odometer' | 'end_odometer' | 'odometer'>,
 ): number {
-  const startOdo = Number(shift.start_odometer || 0);
-  const endOdo = Number(shift.end_odometer || 0);
-  if (startOdo > 0 && endOdo > startOdo) {
-    return endOdo - startOdo;
-  }
-  const legacyOdo = Number(shift.odometer || 0);
-  return legacyOdo > 0 ? legacyOdo : 0;
+  return calculateShiftDistanceKm(shift);
 }
 
 export function calculatePeriodEfficiency(params: {
@@ -224,43 +220,23 @@ export function calculatePeriodEfficiency(params: {
     }
   });
 
-  const workShiftsInRange = workShifts.filter((s) => {
-    if (s.type !== 'work') return false;
-    if (!matchesVehicle(s.vehicle_id)) return false;
-    const data = parseLocalDate(s.date);
-    return isWithinInterval(data, { start, end });
+  const shiftAllocation = allocateRevenuesToShifts({
+    workShifts,
+    lancamentos,
+    selectedVehicleId,
+    start,
+    end,
   });
 
-  let totalMinutes = 0;
-  let shiftKm = 0;
-  workShiftsInRange.forEach((shift) => {
-    totalMinutes += calculateWorkShiftMinutes(shift);
-    shiftKm += calculateWorkShiftDistance(shift);
-  });
-
-  const workDates = new Set(workShiftsInRange.map((s) => s.date));
-  const shiftGroupIds = new Set(workShiftsInRange.map((s) => s.group_id).filter(Boolean));
-  const shiftIds = new Set(workShiftsInRange.map((s) => s.id));
-
-  let receitasTurno = 0;
-  lancamentos.forEach((l) => {
-    if (l.tipo !== 'receita') return;
-    if (!matchesVehicle(l.vehicle_id)) return;
-    const isLinkedByGroup = Boolean(l.group_id && shiftGroupIds.has(l.group_id));
-    const isLinkedToShift = Boolean(l.shift_id && shiftIds.has(l.shift_id));
-    const lDateFormatted = format(parseLocalDate(l.data), 'yyyy-MM-dd');
-    const isSameDayAsShift = workDates.has(lDateFormatted);
-    if (isLinkedByGroup || isLinkedToShift || isSameDayAsShift) {
-      receitasTurno += Number(l.valor) || 0;
-    }
-  });
+  const shiftKm = shiftAllocation.totals.totalDistanceKm;
+  const totalHours = shiftAllocation.totals.totalHours;
+  const receitasTurno = shiftAllocation.totals.totalAllocatedRevenue;
 
   const lucroLiquido = receitas - despesas;
   const margemLucro = receitas > 0 ? (lucroLiquido / receitas) * 100 : 0;
   const kmTotal = Math.max(shiftKm, lancamentoKm);
   const kmSource: PeriodEfficiencySummary['kmSource'] =
     kmTotal <= 0 ? 'none' : shiftKm >= lancamentoKm ? 'shifts' : 'lancamentos';
-  const totalHours = totalMinutes / 60;
 
   return {
     receitas,
@@ -276,7 +252,7 @@ export function calculatePeriodEfficiency(params: {
     lucroPorKm: kmTotal > 0 ? lucroLiquido / kmTotal : 0,
     totalHours,
     receitasTurno,
-    ganhoPorHora: totalHours > 0 ? receitasTurno / totalHours : 0,
+    ganhoPorHora: shiftAllocation.totals.hourlyRate,
   };
 }
 
@@ -325,10 +301,37 @@ export function buildPeriodReportChartSeries(
   now: Date = new Date(),
 ): ComparisonBarPoint[] {
   const { start, end } = range;
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+    return [];
+  }
   const isCurrentPeriod = isWithinInterval(now, { start, end });
   const totalRangeDays = differenceInCalendarDays(end, start) + 1;
 
   if (totalRangeDays > 31) {
+    const monthSpan =
+      (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth()) + 1;
+    if (monthSpan > 36) {
+      const years = eachYearOfInterval({ start, end });
+      return years.map((y) => {
+        const yStart = startOfYear(y) < start ? start : startOfYear(y);
+        const yEnd = endOfYear(y) > end ? end : endOfYear(y);
+        let receitas = 0;
+        let despesas = 0;
+        filteredLancamentos.forEach((l) => {
+          const lDate = parseLocalDate(l.data);
+          if (isWithinInterval(lDate, { start: yStart, end: yEnd })) {
+            if (l.tipo === 'receita') receitas += Number(l.valor) || 0;
+            else if (l.tipo === 'despesa') despesas += Number(l.valor) || 0;
+          }
+        });
+        return {
+          name: format(y, 'yyyy'),
+          Receitas: receitas,
+          Despesas: despesas,
+        };
+      });
+    }
+
     const spansMultipleYears = start.getFullYear() !== end.getFullYear();
     const months = eachMonthOfInterval({ start, end });
     return months.map((m) => {
@@ -428,6 +431,9 @@ export function buildProductivityChartSeries(
   now: Date = new Date(),
 ): ProductivityBarPoint[] {
   const { start, end } = range;
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+    return [];
+  }
   const matchingShifts = workShifts.filter(
     (s) =>
       s.type === 'work' &&
@@ -440,6 +446,27 @@ export function buildProductivityChartSeries(
   const totalRangeDays = differenceInCalendarDays(end, start) + 1;
 
   if (totalRangeDays > 31) {
+    const monthSpan =
+      (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth()) + 1;
+    if (monthSpan > 36) {
+      const years = eachYearOfInterval({ start, end });
+      return years.map((y) => {
+        const yStart = startOfYear(y) < start ? start : startOfYear(y);
+        const yEnd = endOfYear(y) > end ? end : endOfYear(y);
+        let minutes = 0;
+        matchingShifts.forEach((s) => {
+          const sDate = parseLocalDate(s.date);
+          if (isWithinInterval(sDate, { start: yStart, end: yEnd })) {
+            minutes += calculateWorkShiftMinutes(s);
+          }
+        });
+        return {
+          name: format(y, 'yyyy'),
+          Horas: Number((minutes / 60).toFixed(2)),
+        };
+      });
+    }
+
     const spansMultipleYears = start.getFullYear() !== end.getFullYear();
     const months = eachMonthOfInterval({ start, end });
     return months.map((m) => {

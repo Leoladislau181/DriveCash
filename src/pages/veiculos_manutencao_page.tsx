@@ -114,6 +114,7 @@ export function VeiculosManutencaoPage({
                 vehicles={vehicles}
                 lancamentos={lancamentos}
                 manutencoes={manutencoes}
+                workShifts={workShifts}
                 refetch={refetch}
                 isEmbedded={true}
               />

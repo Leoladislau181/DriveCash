@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, getMostUsedVehicleId, cn } from '@/lib/utils';
-import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal } from '@/types';
+import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal, WorkShift } from '@/types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfDay, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -18,14 +18,17 @@ import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { docToCalculatorGoal, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import { PremiumModal } from '@/components/premium-modal';
 import { OnboardingGuide } from '@/components/onboarding-guide';
+import { ShiftTimerCard } from '@/components/shift-timer-card';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { InstallPWAButton } from '@/components/InstallPWAButton';
+import { getVehicleCurrentOdometer } from '@/lib/workShifts';
 
 interface DashboardProps {
   lancamentos: Lancamento[];
   categorias: Categoria[];
   vehicles: Vehicle[];
   manutencoes: Manutencao[];
+  workShifts?: WorkShift[];
   refetch: () => void;
   user: User;
   onNavigate?: (tab: string) => void;
@@ -38,6 +41,7 @@ export function Dashboard({
   categorias, 
   vehicles, 
   manutencoes, 
+  workShifts = [],
   refetch, 
   user, 
   onNavigate,
@@ -355,13 +359,8 @@ export function Dashboard({
       const vehicle = vehicles.find(v => v.id === m.vehicle_id);
       if (!vehicle) return;
 
-      // Find current odometer for this vehicle
-      const vLancamentos = lancamentos.filter(l => l.vehicle_id === vehicle.id && l.odometer);
-      let currentOdometer = vehicle.initial_odometer;
-      
-      if (vLancamentos.length > 0) {
-        currentOdometer = Math.max(...vLancamentos.map(l => l.odometer || 0), currentOdometer);
-      }
+      // Find current odometer for this vehicle (lancamentos + shifts)
+      const currentOdometer = getVehicleCurrentOdometer(vehicle, lancamentos, workShifts);
 
       const kmProximaManutencao = m.ultimo_km_realizado + m.intervalo_km;
       const kmFaltante = kmProximaManutencao - currentOdometer;
@@ -374,7 +373,7 @@ export function Dashboard({
     });
 
     return alerts.sort((a, b) => a.kmFaltante - b.kmFaltante);
-  }, [manutencoes, vehicles, lancamentos]);
+  }, [manutencoes, vehicles, lancamentos, workShifts]);
 
   const handleOpenPerform = (alert: any) => {
     setPerformManutencao(alert.manutencao);
@@ -594,6 +593,18 @@ export function Dashboard({
             </div>
           ))}
         </div>
+      )}
+
+      {preferences.modulo_turnos && (
+        <ShiftTimerCard
+          user={user}
+          vehicles={vehicles}
+          workShifts={workShifts}
+          lancamentos={lancamentos}
+          refetch={refetch}
+          onNavigateToTurnos={() => onNavigate && onNavigate('turnos')}
+          onNavigateToNewVehicle={onNavigateToNewVehicle}
+        />
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">

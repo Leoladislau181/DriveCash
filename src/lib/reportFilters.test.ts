@@ -7,6 +7,7 @@ import {
   isHistoryLockedForFreeUser,
   isSelectedMonthCurrent,
   isSelectedMonthPrevious,
+  isValidCustomDateString,
   shiftSelectedMonth,
 } from '@/lib/reportFilters';
 
@@ -67,6 +68,28 @@ describe('reportFilters', () => {
     expect(format(swappedCustom.start, 'yyyy-MM-dd')).toBe('2026-10-05');
     expect(format(swappedCustom.end, 'yyyy-MM-dd')).toBe('2026-10-20');
     expect(swappedCustom.label).toBe('05/10/2026 a 20/10/2026');
+  });
+
+  it('rejects partial, impossible, or extreme custom dates and falls back safely', () => {
+    expect(isValidCustomDateString('2026-12-01')).toBe(true);
+    expect(isValidCustomDateString('0002-12-01')).toBe(false);
+    expect(isValidCustomDateString('0202-12-01')).toBe(false);
+    expect(isValidCustomDateString('20261-12-01')).toBe(false);
+    expect(isValidCustomDateString('2026-02-31')).toBe(false);
+    expect(isValidCustomDateString('')).toBe(false);
+
+    const safeRange = getReportDateRange(
+      {
+        filterType: 'custom',
+        selectedMonth: '2026-12',
+        selectedYear: '2026',
+        startDate: '0202-12-01',
+        endDate: '20261-12-31',
+      },
+      refNow,
+    );
+    expect(format(safeRange.start, 'yyyy-MM-dd')).toBe('2026-12-01');
+    expect(format(safeRange.end, 'yyyy-MM-dd')).toBe('2026-12-31');
   });
 
   it('derives synced heatmap calendar month from global period state', () => {

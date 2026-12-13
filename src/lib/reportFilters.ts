@@ -1,14 +1,15 @@
 import {
   addMonths,
+  endOfDay,
   endOfMonth,
   endOfYear,
   format,
+  startOfDay,
   startOfMonth,
   startOfYear,
   subMonths,
 } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { parseLocalDate } from '@/lib/utils';
 
 export type ReportFilterType = 'month' | 'year' | 'custom';
 
@@ -78,6 +79,32 @@ export function getAvailableYears(
   return years;
 }
 
+export function parseValidCustomDate(value: string): Date | null {
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const date = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+export function isValidCustomDateString(value: string): boolean {
+  return parseValidCustomDate(value) !== null;
+}
+
 export function getReportDateRange(
   state: ReportPeriodState,
   fallback: Date = new Date(),
@@ -104,12 +131,12 @@ export function getReportDateRange(
     };
   }
 
-  const rawStart = state.startDate ? parseLocalDate(state.startDate) : startOfMonth(fallback);
-  const rawEnd = state.endDate ? parseLocalDate(state.endDate) : endOfMonth(fallback);
-  const safeStart = Number.isNaN(rawStart.getTime()) ? startOfMonth(fallback) : rawStart;
-  const safeEnd = Number.isNaN(rawEnd.getTime()) ? endOfMonth(fallback) : rawEnd;
+  const safeStart = parseValidCustomDate(state.startDate) ?? startOfMonth(fallback);
+  const safeEnd = parseValidCustomDate(state.endDate) ?? endOfMonth(fallback);
 
-  const [start, end] = safeStart <= safeEnd ? [safeStart, safeEnd] : [safeEnd, safeStart];
+  const [orderedStart, orderedEnd] = safeStart <= safeEnd ? [safeStart, safeEnd] : [safeEnd, safeStart];
+  const start = startOfDay(orderedStart);
+  const end = endOfDay(orderedEnd);
   return {
     start,
     end,

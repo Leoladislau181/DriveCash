@@ -1,0 +1,188 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { Relatorios } from './relatorios';
+import { FeatureProvider } from '@/contexts/FeatureContext';
+import { Categoria, Lancamento, User, Vehicle, WorkShift } from '@/types';
+
+// Mock ResizeObserver for Recharts ResponsiveContainer
+beforeEach(() => {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+vi.mock('@/lib/firebase', () => ({
+  db: {},
+  auth: {},
+  handleFirestoreError: vi.fn(),
+  OperationType: { GET: 'GET', WRITE: 'WRITE', LIST: 'LIST', CREATE: 'CREATE', UPDATE: 'UPDATE', DELETE: 'DELETE' },
+  stripUndefined: (v: unknown) => v,
+}));
+
+vi.mock('firebase/firestore', () => ({
+  collection: vi.fn(),
+  doc: vi.fn(),
+  getDoc: vi.fn(async () => ({ exists: () => false })),
+  serverTimestamp: vi.fn(),
+  updateDoc: vi.fn(),
+  writeBatch: vi.fn(),
+}));
+
+const premiumUser: User = {
+  id: 'u1',
+  email: 'test@example.com',
+  nome: 'Motorista Teste',
+  premium_until: '2099-12-31T23:59:59Z',
+  preferences: {
+    modulo_pessoal: true,
+    modulo_turnos: true,
+    modulo_abastecimento_detalhado: true,
+    modulo_importacao: true,
+  },
+};
+
+const freeUser: User = {
+  ...premiumUser,
+  id: 'u2',
+  premium_until: undefined,
+};
+
+const vehicles: Vehicle[] = [
+  {
+    id: 'v1',
+    user_id: 'u1',
+    name: 'Onix',
+    plate: 'ABC-1234',
+    type: 'own',
+    vehicle_category: 'car',
+    status: 'active',
+    initial_odometer: 10000,
+    created_at: '2026-01-01T00:00:00Z',
+  },
+];
+
+const categorias: Categoria[] = [
+  { id: 'c1', user_id: 'u1', nome: 'Uber', tipo: 'receita', is_deductible: false, created_at: '2026-01-01T00:00:00Z' },
+  { id: 'c2', user_id: 'u1', nome: 'Combustível', tipo: 'despesa', is_deductible: true, created_at: '2026-01-01T00:00:00Z' },
+];
+
+const lancamentos: Lancamento[] = [
+  {
+    id: 'l1',
+    user_id: 'u1',
+    tipo: 'receita',
+    categoria_id: 'c1',
+    categorias: categorias[0],
+    vehicle_id: 'v1',
+    vehicles: vehicles[0],
+    valor: 350,
+    data: '2026-12-10',
+    observacao: 'Dia bom',
+    km_rodados: 180,
+    created_at: '2026-12-10T10:00:00Z',
+  },
+  {
+    id: 'l2',
+    user_id: 'u1',
+    tipo: 'despesa',
+    categoria_id: 'c2',
+    categorias: categorias[1],
+    vehicle_id: 'v1',
+    vehicles: vehicles[0],
+    valor: 120,
+    data: '2026-12-10',
+    observacao: 'Posto',
+    fuel_liters: 20,
+    fuel_type: 'gasolina',
+    odometer: 10500,
+    is_full_tank: true,
+    created_at: '2026-12-10T12:00:00Z',
+  },
+];
+
+const workShifts: WorkShift[] = [
+  {
+    id: 's1',
+    user_id: 'u1',
+    vehicle_id: 'v1',
+    type: 'work',
+    date: '2026-12-10',
+    start_time: '08:00',
+    end_time: '16:00',
+    start_odometer: 10320,
+    end_odometer: 10500,
+    created_at: '2026-12-10T08:00:00Z',
+  },
+];
+
+describe('Relatorios custom period filter', () => {
+  it('switches to Personalizado without crashing or freezing on partial date edits or multi-tab navigation', () => {
+    const { unmount } = render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={lancamentos}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={workShifts}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    const customBtn = screen.getByRole('button', { name: 'Personalizado' });
+    fireEvent.click(customBtn);
+
+    const startInput = screen.getByLabelText('Data inicial') as HTMLInputElement;
+    const endInput = screen.getByLabelText('Data final') as HTMLInputElement;
+    expect(startInput).toBeTruthy();
+    expect(endInput).toBeTruthy();
+
+    const initialValue = startInput.value;
+
+    // Simulate intermediate/invalid keystrokes emitted while editing <input type="date">
+    const t0 = performance.now();
+    fireEvent.change(startInput, { target: { value: '0002-12-01' } });
+    fireEvent.change(startInput, { target: { value: '0202-12-01' } });
+    fireEvent.change(startInput, { target: { value: '20261-12-01' } });
+    fireEvent.change(startInput, { target: { value: '' } });
+    const elapsed = performance.now() - t0;
+    expect(elapsed).toBeLessThan(1000);
+
+    // Blur restores last committed valid date
+    fireEvent.blur(startInput);
+    expect(startInput.value).toBe(initialValue);
+
+    // Multi-year custom range also remains instant across tabs
+    fireEvent.change(startInput, { target: { value: '2018-01-01' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Categorias' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Turnos' }));
+    expect(screen.getByText('Desempenho por Faixa Horária')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Veículos e Combustível' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Calendário' }));
+
+    unmount();
+
+    render(
+      <FeatureProvider user={freeUser}>
+        <Relatorios
+          lancamentos={lancamentos}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={workShifts}
+          user={freeUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Personalizado' }));
+    expect(screen.getByText(/Período Personalizado/i)).toBeTruthy();
+  });
+});

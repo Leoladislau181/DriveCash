@@ -310,6 +310,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             categorias={categorias}
             vehicles={vehicles}
             manutencoes={manutencoes}
+            workShifts={workShifts}
             refetch={refetchAll}
             user={user}
             onNavigate={setActiveTab}

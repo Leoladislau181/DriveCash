@@ -5,18 +5,20 @@ import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
-import { Vehicle, Manutencao, User, Lancamento } from '@/types';
+import { Vehicle, Manutencao, User, Lancamento, WorkShift } from '@/types';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { truncateString } from '@/lib/firestoreHelpers';
 import { ArrowLeft, Plus, Edit2, Trash2, Wrench, AlertTriangle, CheckCircle, Car, X } from 'lucide-react';
 import { isPremium, getMostUsedVehicleId, parseLocalDate } from '@/lib/utils';
 import { useFeatures } from '@/contexts/FeatureContext';
+import { getVehicleCurrentOdometer } from '@/lib/workShifts';
 
 interface ManutencaoPageProps {
   vehicles: Vehicle[];
   manutencoes: Manutencao[];
   lancamentos: Lancamento[];
+  workShifts?: WorkShift[];
   user: User;
   refetch: () => void;
   onBackToConfig?: () => void;
@@ -24,7 +26,7 @@ interface ManutencaoPageProps {
   isEmbedded?: boolean;
 }
 
-export function ManutencaoPage({ vehicles, manutencoes, lancamentos, user, refetch, onBackToConfig, onBackToHome, isEmbedded = false }: ManutencaoPageProps) {
+export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts = [], user, refetch, onBackToConfig, onBackToHome, isEmbedded = false }: ManutencaoPageProps) {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [vehicleId, setVehicleId] = useState('');
@@ -163,16 +165,7 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, user, refet
   const getCurrentKm = (vId: string) => {
     const vehicle = vehicles.find(v => v.id === vId);
     if (!vehicle) return 0;
-    
-    const vLancamentos = lancamentos.filter(l => l.vehicle_id === vId && (l.odometer || l.odometro_receita));
-    if (vLancamentos.length === 0) return vehicle.initial_odometer || 0;
-    
-    let maxKm = vehicle.initial_odometer || 0;
-    vLancamentos.forEach(l => {
-      const odo = l.odometro_receita || l.odometer || 0;
-      if (odo > maxKm) maxKm = odo;
-    });
-    return maxKm;
+    return getVehicleCurrentOdometer(vehicle, lancamentos, workShifts);
   };
 
   const manutencaoStats = manutencoes.map(m => {

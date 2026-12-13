@@ -8,8 +8,8 @@ import { Modal } from '@/components/ui/modal';
 import { cn, formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, isPremiumFull, compressImage, getMostUsedVehicleId } from '@/lib/utils';
 import { Categoria, Lancamento, TipoLancamento, Vehicle, User, FuelType, WorkShift } from '@/types';
 import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
-import { docToLancamento, docToWorkShift, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { docToLancamento, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check } from 'lucide-react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -18,7 +18,7 @@ import { OnboardingGuide } from '@/components/onboarding-guide';
 import { PremiumModal } from '@/components/premium-modal';
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
 import { useFeatures } from '@/contexts/FeatureContext';
-import { ShiftTimePicker } from '@/components/ui/shift-time-picker';
+import { allocateRevenuesToShifts, calculateShiftNetMinutes, formatMinutesDuration } from '@/lib/workShifts';
 import { LancamentosBulkBar, LancamentosBulkModals } from '@/components/lancamentos-bulk-modals';
 import {
   buildDefaultMergedObservacao,
@@ -72,29 +72,20 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [isFullTank, setIsFullTank] = useState(true);
   const [isOdometerManuallyEdited, setIsOdometerManuallyEdited] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [shifts, setShifts] = useState<{startTime: string; endTime: string; id?: string}[]>([]);
   const [loading, setLoading] = useState(false);
   const lastProcessedVehicleRef = useRef<string | null>(null);
 
-  // Load existing shift data reactively when date or vehicle changes
-  useEffect(() => {
-    if (tipo === 'receita' && vehicleId && data) {
-      const editingLaunch = editingId ? lancamentos.find(l => l.id === editingId) : null;
-      let matchingShifts: any[] = [];
-      if (editingLaunch) {
-        matchingShifts = workShifts.filter(s => 
-          (editingLaunch.group_id && s.group_id === editingLaunch.group_id) || 
-          (!editingLaunch.group_id && s.date === data && s.vehicle_id === vehicleId && (!s.group_id || s.group_id === editingLaunch.id))
-        ).sort((a,b) => a.start_time.localeCompare(b.start_time));
-      }
-      
-      if (matchingShifts.length > 0) {
-        setShifts(matchingShifts.map(s => ({ startTime: s.start_time.substring(0, 5), endTime: s.end_time?.substring(0, 5) || format(new Date(), 'HH:mm'), id: s.id })));
-      } else {
-        setShifts([]);
-      }
-    }
-  }, [data, vehicleId, tipo, workShifts, editingId, lancamentos]);
+  const matchingFormShifts = useMemo(() => {
+    if (!preferences.modulo_turnos || tipo !== 'receita' || !vehicleId || !data) return [];
+    return workShifts
+      .filter((s) => s.type === 'work' && s.date === data && s.vehicle_id === vehicleId)
+      .sort((a, b) => a.start_time.localeCompare(b.start_time));
+  }, [preferences.modulo_turnos, tipo, vehicleId, data, workShifts]);
+
+  const matchingFormShiftMinutes = useMemo(
+    () => matchingFormShifts.reduce((acc, s) => acc + calculateShiftNetMinutes(s), 0),
+    [matchingFormShifts],
+  );
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(20);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -263,26 +254,6 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
            nome.includes('manutenção') || 
            nome.includes('manutencao');
   };
-
-  const getShiftDuration = () => {
-    let totalMinutes = 0;
-    shifts.forEach(shift => {
-      if (!shift.startTime || !shift.endTime) return;
-      const [startH, startM] = shift.startTime.split(':').map(Number);
-      const [endH, endM] = shift.endTime.split(':').map(Number);
-      
-      let diffMinutes = (endH * 60 + endM) - (startH * 60 + startM);
-      if (diffMinutes < 0) diffMinutes += 24 * 60; // Lidar com turnos que viram a noite
-      totalMinutes += diffMinutes;
-    });
-    
-    if (totalMinutes === 0) return null;
-    const h = Math.floor(totalMinutes / 60);
-    const m = totalMinutes % 60;
-    return { h, m };
-  };
-
-  const durationValue = getShiftDuration();
 
   const {
     suggestedPricePerLiter,
@@ -472,17 +443,6 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     if (tipo === 'pessoal' && (!vehicleId || !odometer)) {
       setErrorMsg('Informe o veículo e o odômetro final.');
       return;
-    }
-
-    if (tipo === 'receita' && preferences.modulo_turnos) {
-      if (shifts.some(s => !s.startTime || !s.endTime)) {
-        setErrorMsg('Informe o horário de início e fim da jornada de trabalho para todos os turnos.');
-        return;
-      }
-      if (shifts.some(s => s.startTime === s.endTime)) {
-        setErrorMsg('O horário de início e fim do turno não podem ser iguais. Por favor, ajuste os horários.');
-        return;
-      }
     }
 
     if (useVehicle && !vehicleId) {
@@ -697,10 +657,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         });
       }
       
-      const [userLancSnap, userShiftsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000))),
-        getDocs(query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000))),
-      ]);
+      const userLancSnap = await getDocs(
+        query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
+      );
 
       const nowTs = serverTimestamp();
       const saveBatch = writeBatch(db);
@@ -711,23 +670,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           userLancSnap.docs
             .filter(d => d.data().group_id === original.group_id)
             .forEach(d => saveBatch.delete(d.ref));
-          if (!groupId || groupId !== original.group_id) {
-            userShiftsSnap.docs
-              .filter(d => d.data().group_id === original.group_id)
-              .forEach(d => saveBatch.delete(d.ref));
-          }
         } else {
           saveBatch.delete(doc(db, 'lancamentos', editingId));
-          if (groupId) {
-            const targetVId = original?.vehicle_id || vehicleId;
-            const targetDateStr = original?.data || data;
-            userShiftsSnap.docs
-              .filter(d => {
-                const sd = d.data();
-                return sd.vehicle_id === targetVId && sd.date === targetDateStr && !sd.group_id;
-              })
-              .forEach(d => saveBatch.delete(d.ref));
-          }
         }
       }
 
@@ -753,103 +697,6 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         handleFirestoreError(saveErr, OperationType.WRITE, 'lancamentos');
       }
 
-      // Re-fetch or combine latest lancamentos after saveBatch for accurate shift sync
-      const latestLancSnap = await getDocs(query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)));
-      const allUserLancamentos = latestLancSnap.docs.map(d => docToLancamento(d.id, d.data()));
-      const latestShiftsSnap = await getDocs(query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000)));
-
-      // Helper function to sync work shift for a given context
-      const syncDayShift = async (vId: string, d: string, gId: string | null) => {
-        if (!vId) return;
-        const dayRevenues = allUserLancamentos
-          .filter(l => l.vehicle_id === vId && l.data === d && l.tipo === 'receita' && (gId ? l.group_id === gId : !l.group_id))
-          .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-
-        const currentContext = (vId === vehicleId && d === data && gId === groupId);
-
-        const matchingShiftDocs = latestShiftsSnap.docs.filter(sd => {
-          const sdata = sd.data();
-          return sdata.vehicle_id === vId && sdata.date === d && (gId ? sdata.group_id === gId : !sdata.group_id);
-        });
-        const existingS = matchingShiftDocs.map(sd => docToWorkShift(sd.id, sd.data()));
-
-        const shiftBatch = writeBatch(db);
-        matchingShiftDocs.forEach(sd => shiftBatch.delete(sd.ref));
-
-        if (dayRevenues.length === 0) {
-          if (matchingShiftDocs.length > 0) {
-            await shiftBatch.commit();
-          }
-          return;
-        }
-
-        const firstRev = dayRevenues[0];
-        const lastRev = dayRevenues[dayRevenues.length - 1];
-
-        const lastGlobalOdos = allUserLancamentos
-          .filter(l => l.vehicle_id === vId && (l.tipo === 'receita' || l.tipo === 'pessoal') && l.data < d)
-          .sort((a, b) => {
-            if (a.data !== b.data) return b.data.localeCompare(a.data);
-            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-          });
-
-        const startOdo = lastGlobalOdos[0]
-          ? (lastGlobalOdos[0].odometro_receita || lastGlobalOdos[0].odometer || 0)
-          : (vehicles.find(v => v.id === vId)?.initial_odometer || 0);
-        const endOdo = lastRev.odometro_receita || 0;
-
-        const fallbackStart = firstRev.created_at.length >= 16 ? firstRev.created_at.substring(11, 16) : format(new Date(), 'HH:mm');
-        const fallbackEnd = lastRev.created_at.length >= 16 ? lastRev.created_at.substring(11, 16) : format(new Date(), 'HH:mm');
-        const shiftTs = serverTimestamp();
-
-        const queueShift = (startTime: string, endTime: string) => {
-          const sRef = doc(collection(db, 'work_shifts'));
-          shiftBatch.set(sRef, stripUndefined({
-            user_id: user.id,
-            vehicle_id: vId,
-            type: 'work',
-            date: d,
-            start_time: startTime,
-            end_time: endTime,
-            start_odometer: Number(startOdo) || 0,
-            end_odometer: Number(endOdo) || 0,
-            status: 'closed',
-            group_id: gId || null,
-            createdAt: shiftTs,
-            updatedAt: shiftTs,
-          }));
-        };
-
-        if (currentContext) {
-          if (shifts.length > 0) {
-            shifts.forEach(s => {
-              queueShift(s.startTime || fallbackStart, s.endTime || format(new Date(), 'HH:mm'));
-            });
-          }
-        } else if (existingS.length > 0) {
-          existingS.forEach(s => {
-            queueShift(s.start_time, s.end_time || fallbackEnd);
-          });
-        } else {
-          queueShift(fallbackStart, fallbackEnd);
-        }
-
-        await shiftBatch.commit();
-      };
-
-      // If editing, and date/vehicle/group changed, or was a revenue but isn't anymore
-      if (editingId && originalLaunch) {
-        const wasRevenue = originalLaunch.tipo === 'receita';
-        if (wasRevenue) {
-          await syncDayShift(originalLaunch.vehicle_id || '', originalLaunch.data, originalLaunch.group_id || null);
-        }
-      }
-
-      // Sync current state if it's a revenue
-      if (tipo === 'receita' && useVehicle && vehicleId) {
-        await syncDayShift(vehicleId, data, groupId);
-      }
-
       setTipo('despesa');
       setItems([{ categoriaId: '', valorStr: '' }]);
       setData(format(new Date(), 'yyyy-MM-dd'));
@@ -857,7 +704,6 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       setVehicleId('');
       setOdometer('');
       setOdometroReceita('');
-      setShifts([]);
       setFuelPricePerLiterStr('');
       setFuelType(null);
       setIsFullTank(true);
@@ -896,18 +742,6 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       }
       setFuelType(lancamento.fuel_type || null);
       setIsFullTank(lancamento.is_full_tank ?? true);
-
-      // Populate shift times if available
-      const existingShifts = workShifts.filter(s => 
-        (lancamento.group_id && s.group_id === lancamento.group_id) || 
-        (!lancamento.group_id && s.date === lancamento.data && s.vehicle_id === lancamento.vehicle_id && !s.group_id)
-      ).sort((a,b) => a.start_time.localeCompare(b.start_time));
-      
-      if (existingShifts.length > 0) {
-        setShifts(existingShifts.map(s => ({ id: s.id, startTime: s.start_time.substring(0, 5), endTime: s.end_time?.substring(0, 5) || '' })));
-      } else {
-        setShifts([]);
-      }
     } else {
       setOdometer('');
       setFuelPricePerLiterStr('');
@@ -929,14 +763,10 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       const lancamento = lancamentos.find(l => l.id === deletingId);
       const delBatch = writeBatch(db);
       if (lancamento?.group_id) {
-        const [lancSnap, shiftSnap] = await Promise.all([
-          getDocs(query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000))),
-          getDocs(query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000))),
-        ]);
+        const lancSnap = await getDocs(
+          query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
+        );
         lancSnap.docs
-          .filter(d => d.data().group_id === lancamento.group_id)
-          .forEach(d => delBatch.delete(d.ref));
-        shiftSnap.docs
           .filter(d => d.data().group_id === lancamento.group_id)
           .forEach(d => delBatch.delete(d.ref));
       } else {
@@ -1018,6 +848,33 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     const processedGroups = new Set<string>();
     const result: any[] = [];
 
+    const shiftAllocation = allocateRevenuesToShifts({ workShifts, lancamentos });
+
+    const getShiftSummaryForEntry = (entry: Lancamento) => {
+      if (!preferences.modulo_turnos || entry.tipo !== 'receita' || !entry.vehicle_id) {
+        return { totalMinutes: null, earningPerHour: null };
+      }
+      const matchingShifts = workShifts.filter(
+        (s) => s.type === 'work' && s.date === entry.data && s.vehicle_id === entry.vehicle_id,
+      );
+      if (matchingShifts.length === 0) {
+        return { totalMinutes: null, earningPerHour: null };
+      }
+      const totalMinutes = matchingShifts.reduce((acc, s) => acc + calculateShiftNetMinutes(s), 0);
+      if (totalMinutes <= 0) {
+        return { totalMinutes: null, earningPerHour: null };
+      }
+      const totalAllocatedDayRevenue = matchingShifts.reduce(
+        (acc, s) => acc + (shiftAllocation.byShiftId[s.id]?.allocatedRevenue || 0),
+        0,
+      );
+      const effectiveRevenue = totalAllocatedDayRevenue > 0 ? totalAllocatedDayRevenue : Number(entry.valor) || 0;
+      return {
+        totalMinutes,
+        earningPerHour: effectiveRevenue > 0 ? effectiveRevenue / (totalMinutes / 60) : null,
+      };
+    };
+
     filteredLancamentos.forEach(l => {
       if (l.group_id) {
         if (processedGroups.has(l.group_id)) return;
@@ -1027,22 +884,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                          group.find(item => item.odometro_receita != null) || 
                          group[0];
         const total = group.reduce((acc, curr) => acc + Number(curr.valor), 0);
-        
-        // Calculate total time worked for this group
-        const groupShifts = workShifts.filter(s => 
-          (s.group_id === l.group_id) || 
-          (!s.group_id && s.date === l.data && s.vehicle_id === l.vehicle_id)
-        );
-        let totalMinutes = 0;
-        groupShifts.forEach(s => {
-          if (s.start_time && s.end_time) {
-            const start = new Date(`2000-01-01T${s.start_time}`);
-            const end = new Date(`2000-01-01T${s.end_time}`);
-            const diff = (end.getTime() - start.getTime()) / (1000 * 60);
-            if (diff > 0) totalMinutes += diff;
-          }
-        });
-
+        const shiftMeta = getShiftSummaryForEntry({ ...mainItem, valor: total });
         const totalKmRodados = group.reduce((acc, curr) => acc + (Number(curr.km_rodados) || 0), 0);
 
         result.push({
@@ -1050,31 +892,16 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           valor: total,
           km_rodados: totalKmRodados > 0 ? totalKmRodados : mainItem.km_rodados,
           categoria_id: 'multiple',
-          total_minutes: totalMinutes > 0 ? totalMinutes : null,
-          earning_per_hour: (totalMinutes > 0 && total > 0) ? (total / (totalMinutes / 60)) : null
+          total_minutes: shiftMeta.totalMinutes,
+          earning_per_hour: shiftMeta.earningPerHour
         });
         processedGroups.add(l.group_id);
       } else {
-        // Single item might also have shifts
-        const itemShifts = workShifts.filter(s => 
-          (s.group_id === l.group_id && l.group_id) || 
-          (l.id && s.group_id === l.id) ||
-          (!s.group_id && s.date === l.data && s.vehicle_id === l.vehicle_id)
-        );
-        let totalMinutes = 0;
-        itemShifts.forEach(s => {
-          if (s.start_time && s.end_time) {
-            const start = new Date(`2000-01-01T${s.start_time}`);
-            const end = new Date(`2000-01-01T${s.end_time}`);
-            const diff = (end.getTime() - start.getTime()) / (1000 * 60);
-            if (diff > 0) totalMinutes += diff;
-          }
-        });
-
+        const shiftMeta = getShiftSummaryForEntry(l);
         result.push({
           ...l,
-          total_minutes: totalMinutes > 0 ? totalMinutes : null,
-          earning_per_hour: (totalMinutes > 0 && l.valor > 0) ? (l.valor / (totalMinutes / 60)) : null
+          total_minutes: shiftMeta.totalMinutes,
+          earning_per_hour: shiftMeta.earningPerHour
         });
       }
     });
@@ -1085,7 +912,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       if (dateA !== dateB) return dateB - dateA;
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
-  }, [filteredLancamentos, lancamentos, workShifts]);
+  }, [filteredLancamentos, lancamentos, workShifts, preferences.modulo_turnos]);
 
   const monthSummary = React.useMemo(() => {
     let receitas = 0;
@@ -1235,22 +1062,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     setErrorMsg('');
     setSuccessMsg('');
     try {
-      const groupIds = new Set(
-        selectedRawLancamentos.map((item) => item.group_id).filter((g): g is string => Boolean(g)),
-      );
       const refsToDelete = selectedRawLancamentos.map((item) => doc(db, 'lancamentos', item.id));
-
-      if (groupIds.size > 0) {
-        const shiftSnap = await getDocs(
-          query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000)),
-        );
-        shiftSnap.docs.forEach((d) => {
-          const gId = d.data().group_id;
-          if (gId && groupIds.has(gId)) {
-            refsToDelete.push(d.ref);
-          }
-        });
-      }
 
       for (const chunk of chunkArray(refsToDelete, 400)) {
         const batch = writeBatch(db);
@@ -1361,20 +1173,6 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         },
       );
 
-      const sourceKeysForShifts = new Set<string>();
-      selectedRawLancamentos.forEach((item) => {
-        sourceKeysForShifts.add(item.id);
-        if (item.group_id) sourceKeysForShifts.add(item.group_id);
-      });
-
-      const shiftSnap = await getDocs(
-        query(collection(db, 'work_shifts'), where('user_id', '==', user.id), limit(1000)),
-      );
-      const linkedShiftDocs = shiftSnap.docs.filter((d) => {
-        const gId = d.data().group_id;
-        return gId && sourceKeysForShifts.has(gId);
-      });
-
       const nowTs = serverTimestamp();
       const createdEntries = result.payloads.map((raw) => ({
         ref: doc(collection(db, 'lancamentos')),
@@ -1385,28 +1183,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         },
       }));
 
-      const targetShiftGroupId = result.groupId ?? createdEntries[0]?.ref.id;
-
       type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
       const ops: BatchOp[] = [];
 
       createdEntries.forEach(({ ref, data: docData }) => {
         ops.push((batch) => batch.set(ref, docData));
       });
-
-      if (targetShiftGroupId) {
-        linkedShiftDocs.forEach((shiftDoc) => {
-          const shiftUpdate: Record<string, unknown> = {
-            group_id: targetShiftGroupId,
-            date: mergeDate,
-            updatedAt: nowTs,
-          };
-          if (mergeVehicleId) {
-            shiftUpdate.vehicle_id = mergeVehicleId;
-          }
-          ops.push((batch) => batch.update(shiftDoc.ref, shiftUpdate));
-        });
-      }
 
       selectedRawLancamentos.forEach((item) => {
         ops.push((batch) => batch.delete(doc(db, 'lancamentos', item.id)));
@@ -1944,108 +1726,25 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   )}
                 </div>
 
-                {/* 5. Work Shift */}
-                {useVehicle && tipo === 'receita' && preferences.modulo_turnos && (
-                  <PremiumLockedOverlay
-                    user={user}
-                    onUnlock={() => { setPremiumFeatureName('Gestão de Turnos'); setIsPremiumModalOpen(true); }}
-                  >
-                    <div className="space-y-4 p-5 bg-gradient-to-br from-indigo-50 to-white dark:from-indigo-900/10 dark:to-gray-900 rounded-2xl border border-indigo-100 dark:border-indigo-800/50 shadow-sm transition-all duration-300">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <div className={cn(
-                            "p-2 rounded-lg shadow-sm transition-colors duration-300",
-                            shifts.length > 0 ? "bg-indigo-600 text-white" : "bg-gray-100 dark:bg-gray-800 text-gray-500"
-                          )}>
-                            <Clock className="h-4 w-4" />
-                          </div>
-                          <div>
-                            <h4 className="text-sm font-black text-indigo-900 dark:text-indigo-100 uppercase tracking-tighter">Turno de Trabalho</h4>
-                            {shifts.length === 0 && (
-                              <p className="text-[10px] text-gray-500 font-medium">Opcional para cálculo de ganhos/hora</p>
-                            )}
-                          </div>
-                        </div>
-                        {durationValue && (
-                          <div className="px-3 py-1 bg-indigo-100 dark:bg-indigo-900/40 rounded-full border border-indigo-200 dark:border-indigo-800 animate-in fade-in zoom-in duration-300">
-                            <span className="text-[10px] font-black text-indigo-700 dark:text-indigo-300 uppercase italic">
-                              Duração: {durationValue.h}h {durationValue.m.toString().padStart(2, '0')}m
-                            </span>
-                          </div>
-                        )}
-                        {shifts.length === 0 && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setShifts([{ startTime: format(new Date(), 'HH:mm'), endTime: format(new Date(), 'HH:mm') }])}
-                            className="h-8 text-[10px] font-black uppercase tracking-wider border-indigo-200 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-400 dark:hover:bg-indigo-900/20"
-                          >
-                            <Plus className="h-4 w-4 mr-1.5" />
-                            Adicionar
-                          </Button>
-                        )}
-                      </div>
-                      
-                      {shifts.length > 0 && (
-                        <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
-                          {shifts.map((shift, idx) => (
-                            <div key={idx} className="relative p-4 bg-white dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-gray-800 shadow-sm group">
-                              <Button 
-                                type="button" 
-                                variant="ghost" 
-                                size="icon" 
-                                className="absolute -top-3 -right-3 h-7 w-7 bg-white dark:bg-gray-800 rounded-full border border-gray-100 dark:border-gray-700 text-gray-400 hover:text-red-500 shadow-sm"
-                                onClick={() => {
-                                  const newShifts = [...shifts];
-                                  newShifts.splice(idx, 1);
-                                  setShifts(newShifts);
-                                }}
-                              >
-                                <X className="h-3 w-3" />
-                              </Button>
-                              <div className="grid grid-cols-2 gap-4">
-                                <ShiftTimePicker
-                                  label={`Início ${shifts.length > 1 ? idx + 1 : ''}`}
-                                  value={shift.startTime}
-                                  onChange={(v) => {
-                                    const newShifts = [...shifts];
-                                    newShifts[idx].startTime = v;
-                                    setShifts(newShifts);
-                                  }}
-                                />
-                                <ShiftTimePicker
-                                  label={`Fim ${shifts.length > 1 ? idx + 1 : ''}`}
-                                  value={shift.endTime}
-                                  onChange={(v) => {
-                                    const newShifts = [...shifts];
-                                    newShifts[idx].endTime = v;
-                                    setShifts(newShifts);
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          ))}
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setShifts([...shifts, { startTime: format(new Date(), 'HH:mm'), endTime: format(new Date(), 'HH:mm') }])}
-                            className="w-full text-[10px] font-black uppercase tracking-wider border-dashed border-indigo-200 dark:border-indigo-800/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/20"
-                          >
-                            <Plus className="h-4 w-4 mr-1.5" />
-                            Adicionar Mais um Turno
-                          </Button>
-
-                          <div className="flex gap-2 p-3 bg-white/50 dark:bg-black/20 rounded-xl border border-dashed border-indigo-200 dark:border-indigo-800/50 mt-4">
-                            <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium leading-relaxed">
-                              <span className="font-black uppercase mr-1">Nota:</span>
-                              O odômetro inicial é carregado automaticamente do seu último registro. O odômetro final será o valor informado neste lançamento.
-                            </p>
-                          </div>
-                        </div>
-                      )}
+                {/* 5. Automatic Shift Link Info (read-only) */}
+                {useVehicle && tipo === 'receita' && preferences.modulo_turnos && matchingFormShifts.length > 0 && (
+                  <div className="flex items-start gap-3 p-4 bg-indigo-50/70 dark:bg-indigo-900/20 rounded-2xl border border-indigo-100 dark:border-indigo-800/50">
+                    <div className="p-2 rounded-lg bg-indigo-600 text-white shrink-0">
+                      <Clock className="h-4 w-4" />
                     </div>
-                  </PremiumLockedOverlay>
+                    <div className="space-y-1 text-xs">
+                      <p className="font-bold text-indigo-950 dark:text-indigo-100">
+                        {matchingFormShifts.length === 1
+                          ? `Turno detectado (${matchingFormShifts[0].start_time.slice(0, 5)} – ${matchingFormShifts[0].end_time ? matchingFormShifts[0].end_time.slice(0, 5) : 'Ativo'})`
+                          : `${matchingFormShifts.length} turnos encontrados nesta data e veículo (${formatMinutesDuration(matchingFormShiftMinutes)})`}
+                      </p>
+                      <p className="text-indigo-700/80 dark:text-indigo-300/80 leading-relaxed">
+                        {matchingFormShifts.length === 1
+                          ? 'Esta receita será vinculada automaticamente a este turno.'
+                          : 'O valor desta receita será distribuído proporcionalmente pelo tempo trabalhado em cada turno.'}
+                      </p>
+                    </div>
+                  </div>
                 )}
               </div>
             </React.Fragment>

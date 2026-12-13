@@ -6,6 +6,7 @@ import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { formatCurrency, formatCurrencyInput, parseCurrency, isPremium, parseLocalDate } from '@/lib/utils';
+import { allocateRevenuesToShifts, getVehicleCurrentOdometer } from '@/lib/workShifts';
 import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
@@ -335,7 +336,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     let totalReceitas = 0;
     let totalDespesas = 0;
     let totalCombustivel = 0;
-    let maxOdometer = vehicle.initial_odometer;
+    let maxOdometer = getVehicleCurrentOdometer(vehicle, vLancamentos, workShifts);
 
     // Identify contracts for rented vehicles
     const contracts: {
@@ -475,42 +476,20 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       mediaKmL = totalLitros > 0 ? (kmRodadoCombustivel / totalLitros).toFixed(2) : '0.00';
     }
 
-    const vehicleShifts = workShifts.filter(s => s.vehicle_id === vehicle.id && s.type === 'work');
-    let vMinutes = 0;
-    let vOdometer = 0;
-    const vWorkDates = new Set(vehicleShifts.map(s => s.date));
-
-    vehicleShifts.forEach(s => {
-      if (s.start_time && s.end_time) {
-        const [startH, startM] = s.start_time.split(':').map(Number);
-        const [endH, endM] = s.end_time.split(':').map(Number);
-        let minutes = (endH * 60 + endM) - (startH * 60 + startM);
-        if (minutes < 0) minutes += 24 * 60;
-        vMinutes += minutes;
-      }
-      
-      // Calculate distance from shift odometer fields
-      if (s.odometer && s.odometer > 0) {
-        vOdometer += Number(s.odometer);
-      } else if (s.end_odometer && s.start_odometer && s.end_odometer > s.start_odometer) {
-        vOdometer += (Number(s.end_odometer) - Number(s.start_odometer));
-      }
+    const vehicleShiftAlloc = allocateRevenuesToShifts({
+      workShifts,
+      lancamentos,
+      selectedVehicleId: vehicle.id,
     });
+    const vHours = vehicleShiftAlloc.totals.totalHours;
+    let vOdometer = vehicleShiftAlloc.totals.totalDistanceKm;
+    const vReceitasTurno = vehicleShiftAlloc.totals.totalAllocatedRevenue;
 
-    let vReceitasTurno = 0;
-    let vDespesasTurno = 0;
     let totalLiters = 0;
     let totalFuelCost = 0;
     let vKmLancamentos = 0;
 
     vLancamentos.forEach(l => {
-      const lDateFormatted = format(parseLocalDate(l.data), 'yyyy-MM-dd');
-      
-      if (vWorkDates.has(lDateFormatted)) {
-        if (l.tipo === 'receita') vReceitasTurno += Number(l.valor);
-        if (l.tipo === 'despesa') vDespesasTurno += Number(l.valor);
-      }
-
       // Sum up work KM from revenues
       if (l.tipo === 'receita' && l.km_rodados) {
         vKmLancamentos += Number(l.km_rodados);
@@ -527,7 +506,6 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       vOdometer = vKmLancamentos;
     }
 
-    const vHours = vMinutes / 60;
     const vGanhoHora = vHours > 0 ? vReceitasTurno / vHours : 0;
     const averageFuelPrice = totalLiters > 0 ? totalFuelCost / totalLiters : 5.50;
     const averageKmL = Number(mediaKmL) > 0 ? Number(mediaKmL) : 10;

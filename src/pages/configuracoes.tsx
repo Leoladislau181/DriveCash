@@ -280,25 +280,27 @@ export function Configuracoes({
           </div>
         </Card>
 
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
-          <div 
-            className="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border-l-4 border-indigo-500"
-            onClick={onNavigateToTurnos}
-          >
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg">
-                <Briefcase className="h-5 w-5 text-indigo-500 dark:text-indigo-400" />
+        {preferences.modulo_turnos && (
+          <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
+            <div 
+              className="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors border-l-4 border-indigo-500"
+              onClick={onNavigateToTurnos}
+            >
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg">
+                  <Briefcase className="h-5 w-5 text-indigo-500 dark:text-indigo-400" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-gray-900 dark:text-gray-100">Configurações de Turnos</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Gerencie seus turnos de trabalho</p>
+                </div>
               </div>
-              <div>
-                <h3 className="font-bold text-gray-900 dark:text-gray-100">Configurações de Turnos</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">Gerencie seus turnos de trabalho</p>
-              </div>
+              <Button variant="ghost" size="sm" className="text-gray-400 dark:text-gray-500">
+                <ChevronDown className="h-5 w-5 -rotate-90" />
+              </Button>
             </div>
-            <Button variant="ghost" size="sm" className="text-gray-400 dark:text-gray-500">
-              <ChevronDown className="h-5 w-5 -rotate-90" />
-            </Button>
-          </div>
-        </Card>
+          </Card>
+        )}
 
         <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
           <div 

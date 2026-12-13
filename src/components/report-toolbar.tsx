@@ -1,13 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { format, subMonths } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import {
   Car,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   Lock,
+  MessageSquare,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import {
   getAvailableYears,
   isSelectedMonthCurrent,
   isSelectedMonthPrevious,
+  isValidCustomDateString,
   shiftSelectedMonth,
 } from '@/lib/reportFilters';
 
@@ -41,6 +44,8 @@ interface ReportToolbarProps {
   onTabChange: (tab: ReportTabId) => void;
   onOpenExport: () => void;
   onOpenImport: () => void;
+  onCopyWhatsApp: () => void;
+  whatsAppCopied?: boolean;
   onUnlockFeature: (featureName: string) => void;
   onBack?: () => void;
   onBackToHome?: () => void;
@@ -71,11 +76,23 @@ export function ReportToolbar({
   onTabChange,
   onOpenExport,
   onOpenImport,
+  onCopyWhatsApp,
+  whatsAppCopied = false,
   onUnlockFeature,
   onBack,
   onBackToHome,
 }: ReportToolbarProps) {
   const [monthPickerOpen, setMonthPickerOpen] = useState(false);
+  const [draftStartDate, setDraftStartDate] = useState(period.startDate);
+  const [draftEndDate, setDraftEndDate] = useState(period.endDate);
+
+  useEffect(() => {
+    setDraftStartDate(period.startDate);
+  }, [period.startDate]);
+
+  useEffect(() => {
+    setDraftEndDate(period.endDate);
+  }, [period.endDate]);
 
   const years = useMemo(() => getAvailableYears(new Date().getFullYear(), 5, 2), []);
   const activeVehicles = useMemo(() => vehicles.filter((v) => v.status === 'active'), [vehicles]);
@@ -152,7 +169,30 @@ export function ReportToolbar({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center flex-wrap gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onCopyWhatsApp}
+            aria-label="Copiar resumo para WhatsApp"
+            className={`h-10 px-3.5 text-sm font-medium whitespace-nowrap shrink-0 gap-2 transition-colors ${
+              whatsAppCopied
+                ? 'border-emerald-300 bg-emerald-50 text-[#059568] dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-[#10B981]'
+                : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800'
+            }`}
+          >
+            {whatsAppCopied ? (
+              <>
+                <Check className="h-4 w-4 shrink-0" />
+                <span>Resumo copiado!</span>
+              </>
+            ) : (
+              <>
+                <MessageSquare className="h-4 w-4 text-[#059568] dark:text-[#10B981] shrink-0" />
+                <span>Copiar resumo para WhatsApp</span>
+              </>
+            )}
+          </Button>
           {showImport && (
             <Button
               type="button"
@@ -379,8 +419,21 @@ export function ReportToolbar({
                   <Input
                     id="report-start-date"
                     type="date"
-                    value={period.startDate}
-                    onChange={(e) => onPeriodChange({ startDate: e.target.value })}
+                    min="1970-01-01"
+                    max="2100-12-31"
+                    value={draftStartDate}
+                    onChange={(e) => {
+                      const nextValue = e.target.value;
+                      setDraftStartDate(nextValue);
+                      if (isValidCustomDateString(nextValue)) {
+                        onPeriodChange({ startDate: nextValue });
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!isValidCustomDateString(draftStartDate)) {
+                        setDraftStartDate(period.startDate);
+                      }
+                    }}
                     className="h-10 text-xs sm:text-sm rounded-xl border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/50 tabular-nums"
                   />
                 </div>
@@ -392,8 +445,21 @@ export function ReportToolbar({
                   <Input
                     id="report-end-date"
                     type="date"
-                    value={period.endDate}
-                    onChange={(e) => onPeriodChange({ endDate: e.target.value })}
+                    min="1970-01-01"
+                    max="2100-12-31"
+                    value={draftEndDate}
+                    onChange={(e) => {
+                      const nextValue = e.target.value;
+                      setDraftEndDate(nextValue);
+                      if (isValidCustomDateString(nextValue)) {
+                        onPeriodChange({ endDate: nextValue });
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!isValidCustomDateString(draftEndDate)) {
+                        setDraftEndDate(period.endDate);
+                      }
+                    }}
                     className="h-10 text-xs sm:text-sm rounded-xl border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/50 tabular-nums"
                   />
                 </div>
