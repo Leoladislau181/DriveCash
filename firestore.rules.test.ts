@@ -112,4 +112,10 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(rulesText).toContain('incoming().rewarded == false');
     expect(rulesText).toContain('getAfter(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == true');
   });
+
+  it('validates optional non-negative home_energy_rate on vehicles in both rules and blueprint', () => {
+    expect(blueprint.entities.Vehicle.properties.home_energy_rate).toBeDefined();
+    expect(rulesText).toContain("'home_energy_rate'");
+    expect(rulesText).toContain('data.home_energy_rate is number && data.home_energy_rate >= 0');
+  });
 });

@@ -223,4 +223,62 @@ describe('reportExport', () => {
       Meta: 150,
     });
   });
+
+  it('exports electric vehicles and charging transactions with Elétrico labels cleanly', () => {
+    const evVehicle: Vehicle = {
+      id: 'ev-1',
+      user_id: 'u1',
+      name: 'BYD Dolphin',
+      plate: 'EVX1234',
+      type: 'own',
+      vehicle_category: 'car',
+      fuel_type: 'eletrico',
+      home_energy_rate: 0.9,
+      initial_odometer: 1000,
+      status: 'active',
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const evCharge: Lancamento = {
+      id: 'chg-1',
+      user_id: 'u1',
+      tipo: 'despesa',
+      categoria_id: 'cat-recarga',
+      valor: 36,
+      data: '2026-05-11',
+      observacao: 'Recarga em casa',
+      vehicle_id: 'ev-1',
+      odometer: 1260,
+      fuel_type: 'eletrico',
+      fuel_liters: 40,
+      fuel_price_per_liter: 0.9,
+      is_full_tank: true,
+      created_at: '2026-05-11T10:00:00Z',
+    };
+
+    const evCats: Categoria[] = [
+      { id: 'cat-recarga', user_id: 'u1', nome: 'Recarga / Energia', tipo: 'despesa', is_deductible: true, created_at: '2026-01-01T00:00:00Z' },
+    ];
+
+    const metrics = buildFormattedTransactionMetrics([evCharge], [evCharge], [evVehicle], evCats, []);
+    const txRows = buildExportTransactionRows(metrics);
+    expect(txRows[0]).toMatchObject({
+      Categoria: 'Recarga / Energia',
+      'Combustível Padrão do Veículo': 'Elétrico',
+      Combustível: 'Elétrico',
+      Litros: 40,
+      'Valor por Litro': 0.9,
+      'Tanque Cheio': 'Sim',
+    });
+
+    const vehRows = buildExportVehicleRows(
+      [{ nome: 'BYD Dolphin', placa: 'EVX1234', receitas: 500, despesas: 36, saldo: 464, totalMinutes: 240, ganhoPorHora: 125 }],
+      [evVehicle],
+      metrics,
+    );
+    expect(vehRows[0]).toMatchObject({
+      Veículo: 'BYD Dolphin',
+      Combustível: 'Elétrico',
+    });
+  });
 });

@@ -20,6 +20,7 @@ export interface Vehicle {
   status: 'active' | 'sold' | 'deactivated';
   initial_odometer: number;
   fuel_type?: FuelType;
+  home_energy_rate?: number;
   contract_value?: number;
   contract_start_date?: string;
   contract_end_date?: string;
@@ -60,7 +61,7 @@ export interface WorkShift {
   created_at: string;
 }
 
-export type FuelType = 'gasolina' | 'etanol' | 'diesel' | 'flex' | 'gnv';
+export type FuelType = 'gasolina' | 'etanol' | 'diesel' | 'flex' | 'gnv' | 'eletrico';
 
 export interface Lancamento {
   id: string;

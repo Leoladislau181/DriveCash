@@ -171,6 +171,10 @@ export function docToVehicle(id: string, data: Record<string, unknown>): Vehicle
     status: (data.status as Vehicle['status']) || 'active',
     initial_odometer: Number(data.initial_odometer || 0),
     fuel_type: (data.fuel_type as Vehicle['fuel_type']) || undefined,
+    home_energy_rate:
+      data.home_energy_rate !== undefined && data.home_energy_rate !== null
+        ? Number(data.home_energy_rate)
+        : undefined,
     contract_value: data.contract_value !== undefined && data.contract_value !== null ? Number(data.contract_value) : undefined,
     contract_start_date: (data.contract_start_date as string | undefined) || undefined,
     contract_end_date: (data.contract_end_date as string | undefined) || undefined,

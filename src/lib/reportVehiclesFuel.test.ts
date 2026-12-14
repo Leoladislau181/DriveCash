@@ -265,4 +265,133 @@ describe('reportVehiclesFuel', () => {
     expect(singleVehicleRows).toHaveLength(1);
     expect(singleVehicleRows[0].isMostProfitable).toBe(false);
   });
+
+  it('handles electric-only and mixed combustion + electric fleets without mixing L and kWh', () => {
+    const start = new Date(2026, 4, 1);
+    const end = new Date(2026, 4, 31);
+    const vehicles: Vehicle[] = [
+      makeVehicle({ id: 'v-flex', name: 'Onix', plate: 'AAA-1111', fuel_type: 'flex' }),
+      makeVehicle({ id: 'v-ev', name: 'Dolphin Mini', plate: 'EVX-2222', fuel_type: 'eletrico', home_energy_rate: 0.9 }),
+    ];
+
+    const evOnlyEntries: Lancamento[] = [
+      makeLancamento({
+        id: 'ev-0',
+        vehicle_id: 'v-ev',
+        tipo: 'despesa',
+        data: '2026-04-28',
+        odometer: 1000,
+        fuel_liters: 30,
+        valor: 27,
+        fuel_type: 'eletrico',
+        is_full_tank: true,
+      }),
+      // Free street charge (R$ 0,00, 20 kWh)
+      makeLancamento({
+        id: 'ev-1',
+        vehicle_id: 'v-ev',
+        tipo: 'despesa',
+        data: '2026-05-04',
+        odometer: 1130,
+        fuel_liters: 20,
+        valor: 0,
+        fuel_type: 'eletrico',
+        is_full_tank: false,
+      }),
+      // Home charge closing full cycle: 325 km / 50 kWh = 6.5 km/kWh
+      makeLancamento({
+        id: 'ev-2',
+        vehicle_id: 'v-ev',
+        tipo: 'despesa',
+        data: '2026-05-10',
+        odometer: 1325,
+        fuel_liters: 30,
+        valor: 27,
+        fuel_type: 'eletrico',
+        is_full_tank: true,
+      }),
+    ];
+
+    const evSummary = buildFuelSummaryCards({
+      filteredLancamentos: evOnlyEntries.filter((l) => l.data.startsWith('2026-05')),
+      allLancamentos: evOnlyEntries,
+      start,
+      end,
+      selectedVehicleId: 'v-ev',
+    });
+
+    expect(evSummary.energyScope).toBe('electric');
+    expect(evSummary.totalElectricKwh).toBe(50);
+    expect(evSummary.totalElectricValor).toBe(27);
+    expect(evSummary.overallRealKmPerLiter).toBeCloseTo(6.5, 5);
+    expect(evSummary.cards[0]).toMatchObject({
+      tipo: 'eletrico',
+      label: 'Elétrico',
+      isElectric: true,
+      unitShort: 'kWh',
+      efficiencyUnit: 'km/kWh',
+      litros: 50,
+      valor: 27,
+    });
+    expect(evSummary.cards[0].precoMedioPorLitro).toBeCloseTo(0.54, 5);
+
+    const mixedEntries: Lancamento[] = [
+      ...evOnlyEntries,
+      makeLancamento({
+        id: 'gas-1',
+        vehicle_id: 'v-flex',
+        tipo: 'despesa',
+        data: '2026-05-05',
+        odometer: 20000,
+        fuel_liters: 20,
+        valor: 120,
+        fuel_type: 'gasolina',
+        is_full_tank: true,
+      }),
+      makeLancamento({
+        id: 'gas-2',
+        vehicle_id: 'v-flex',
+        tipo: 'despesa',
+        data: '2026-05-12',
+        odometer: 20240,
+        fuel_liters: 20,
+        valor: 120,
+        fuel_type: 'gasolina',
+        is_full_tank: true,
+      }),
+    ];
+
+    const mixedFiltered = mixedEntries.filter((l) => l.data.startsWith('2026-05'));
+    const mixedSummary = buildFuelSummaryCards({
+      filteredLancamentos: mixedFiltered,
+      allLancamentos: mixedEntries,
+      start,
+      end,
+      selectedVehicleId: 'all',
+    });
+
+    expect(mixedSummary.energyScope).toBe('mixed');
+    expect(mixedSummary.totalCombustionLiters).toBe(40);
+    expect(mixedSummary.totalCombustionValor).toBe(240);
+    expect(mixedSummary.totalElectricKwh).toBe(50);
+    expect(mixedSummary.totalElectricValor).toBe(27);
+    expect(mixedSummary.overallRealKmPerLiter).toBeNull();
+    expect(mixedSummary.cards.find((c) => c.tipo === 'gasolina')?.realKmPerLiter).toBeCloseTo(12, 5);
+    expect(mixedSummary.cards.find((c) => c.tipo === 'eletrico')?.realKmPerLiter).toBeCloseTo(6.5, 5);
+
+    const rows = buildVehicleReportRows({
+      filteredLancamentos: mixedFiltered,
+      allLancamentos: mixedEntries,
+      vehicles,
+      workShifts: [],
+      start,
+      end,
+      selectedVehicleId: 'all',
+    });
+
+    expect(rows.find((r) => r.vehicleId === 'v-ev')?.isElectric).toBe(true);
+    expect(rows.find((r) => r.vehicleId === 'v-ev')?.realKmPerLiter).toBeCloseTo(6.5, 5);
+    expect(rows.find((r) => r.vehicleId === 'v-flex')?.isElectric).toBe(false);
+    expect(rows.find((r) => r.vehicleId === 'v-flex')?.realKmPerLiter).toBeCloseTo(12, 5);
+  });
 });

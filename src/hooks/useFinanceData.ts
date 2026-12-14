@@ -20,6 +20,7 @@ import {
   syncReferralLancamentosCount,
 } from '@/lib/firestoreHelpers';
 import { CalculatorGoal, Categoria, Lancamento, Vehicle, Manutencao, WorkShift } from '@/types';
+import { ELECTRIC_CATEGORY_NAME } from '@/lib/vehicleEnergy';
 
 let initPromise: Promise<Categoria[]> | null = null;
 let initUserId: string | null = null;
@@ -33,6 +34,7 @@ const DEFAULT_CATEGORIES: Array<{
 }> = [
   { slug: 'manutencao', nome: 'Manutenção', tipo: 'despesa', is_system_default: true, is_deductible: true },
   { slug: 'combustivel', nome: 'Combustível', tipo: 'despesa', is_system_default: true, is_deductible: true },
+  { slug: 'recarga_energia', nome: ELECTRIC_CATEGORY_NAME, tipo: 'despesa', is_system_default: true, is_deductible: true },
   { slug: 'particular', nome: 'Particular', tipo: 'receita', is_system_default: true, is_deductible: false },
   { slug: 'aluguel', nome: 'Aluguel', tipo: 'despesa', is_system_default: true, is_deductible: true },
 ];
@@ -117,6 +119,10 @@ export function useFinanceData(overrideUserId?: string) {
               return [...catList, ...createdNow];
             } catch (err) {
               handleFirestoreError(err, OperationType.WRITE, 'categorias');
+            } finally {
+              if (initUserId === userId) {
+                initPromise = null;
+              }
             }
           })();
         }

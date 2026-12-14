@@ -113,4 +113,57 @@ describe('useFuelAutoFill', () => {
     // Since it starts as null, it should be null.
     expect(result.current.suggestedOdometer).toBeNull();
   });
+
+  it('should fallback to home_energy_rate for EV without prior charge entries and compute odometer from energyAmountOverride', () => {
+    const evVehicles: Vehicle[] = [
+      {
+        id: 'ev1',
+        user_id: 'u1',
+        name: 'BYD Dolphin',
+        plate: 'EVX0001',
+        initial_odometer: 2000,
+        type: 'own',
+        status: 'active',
+        fuel_type: 'eletrico',
+        home_energy_rate: 0.95,
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    const evHistory: Lancamento[] = [
+      {
+        id: 'ev-l1',
+        user_id: 'u1',
+        tipo: 'despesa',
+        valor: 0, // Recarga gratuita na rua
+        data: '2026-01-10',
+        categoria_id: 'cat-recarga',
+        vehicle_id: 'ev1',
+        fuel_type: 'eletrico',
+        fuel_liters: 40, // 40 kWh
+        odometer: 2260, // 260 km / 40 kWh = 6.5 km/kWh
+        observacao: 'Recarga gratuita',
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    const { result } = renderHook(() =>
+      useFuelAutoFill({
+        vehicleId: 'ev1',
+        fuelType: 'eletrico',
+        lancamentos: evHistory,
+        vehicles: evVehicles,
+        isActive: true,
+        valorStr: 'R$ 0,00',
+        pricePerLiterStr: '',
+        isOdometerManuallyEdited: false,
+        energyAmountOverride: 20, // 20 kWh * 6.5 km/kWh = 130 km
+      }),
+    );
+
+    expect(result.current.lastFuelData?.pricePerLiter).toBe(0.95);
+    expect(result.current.lastFuelData?.avgConsumption).toBe(6.5);
+    expect(result.current.suggestedPricePerLiter).toContain('0,95');
+    expect(result.current.suggestedOdometer).toBe('2390');
+  });
 });

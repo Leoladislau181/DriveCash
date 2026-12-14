@@ -88,6 +88,7 @@ export function formatFuelTypeLabel(fuel?: FuelType): string {
   if (fuel === 'diesel') return 'Diesel';
   if (fuel === 'flex') return 'Flex';
   if (fuel === 'gnv') return 'GNV';
+  if (fuel === 'eletrico') return 'Elétrico';
   return '-';
 }
 

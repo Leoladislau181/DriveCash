@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseFlexibleNumber,
+  parseFuelType,
   parseImportDate,
   planReportImport,
 } from './reportImport';
@@ -170,5 +171,81 @@ describe('reportImport', () => {
       type: 'rented',
       initial_odometer: 30000,
     });
+  });
+
+  it('parses electric vehicle metadata, kWh/km/kWh values, and free or paid charging rows', () => {
+    expect(parseFuelType('Elétrico')).toBe('eletrico');
+    expect(parseFuelType('ev')).toBe('eletrico');
+    expect(parseFlexibleNumber('35,5 kWh')).toBe(35.5);
+    expect(parseFlexibleNumber('6,5 km/kWh')).toBe(6.5);
+
+    const plan = planReportImport(
+      [
+        {
+          Data: '12/05/2026',
+          Tipo: 'Despesa',
+          Categoria: 'Recarga / Energia',
+          Valor: 'R$ 36,00',
+          Veículo: 'BYD Dolphin',
+          Placa: 'EVD1A23',
+          KM: '12.400',
+          Combustível: 'Elétrico',
+          Energia: '40 kWh',
+          Tarifa: 'R$ 0,90/kWh',
+          'Carga Completa': 'sim',
+        },
+        {
+          Data: '13/05/2026',
+          Tipo: 'Despesa',
+          Categoria: 'Recarga / Energia',
+          Valor: '0',
+          Veículo: 'BYD Dolphin',
+          Placa: 'EVD1A23',
+          KM: '12.660',
+          Combustível: 'Elétrico',
+          kWh: '25',
+        },
+      ],
+      {
+        userId: 'u1',
+        existingCategorias: [],
+        existingVehicles: [],
+        vehicleSheetRows: [
+          {
+            Veículo: 'BYD Dolphin',
+            Placa: 'EVD1A23',
+            Combustível: 'Elétrico',
+            'Tarifa Residencial': 'R$ 0,92/kWh',
+            'Odômetro Inicial': '12.000',
+          },
+        ],
+        generateId: makeIdSeq(),
+      },
+    );
+
+    expect(plan.skippedRows).toBe(0);
+    expect(plan.newVehicles).toHaveLength(1);
+    expect(plan.newVehicles[0]).toMatchObject({
+      name: 'BYD Dolphin',
+      plate: 'EVD1A23',
+      fuel_type: 'eletrico',
+      home_energy_rate: 0.92,
+      initial_odometer: 12000,
+    });
+
+    expect(plan.lancamentos[0]).toMatchObject({
+      valor: 36,
+      fuel_type: 'eletrico',
+      fuel_liters: 40,
+      fuel_price_per_liter: 0.9,
+      is_full_tank: true,
+    });
+
+    expect(plan.lancamentos[1]).toMatchObject({
+      valor: 0,
+      fuel_type: 'eletrico',
+      fuel_liters: 25,
+    });
+    expect(plan.lancamentos[1].fuel_price_per_liter).toBeUndefined();
   });
 });

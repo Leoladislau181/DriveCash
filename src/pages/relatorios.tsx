@@ -55,6 +55,13 @@ import {
 } from '@/lib/reportMetrics';
 import { allocateRevenuesToShifts } from '@/lib/workShifts';
 import { useFeatures } from '@/contexts/FeatureContext';
+import {
+  DEFAULT_EV_EFFICIENCY_KM_PER_KWH,
+  DEFAULT_EV_ENERGY_RATE,
+  getEnergyLabels,
+  isElectricFuel,
+  isElectricVehicle,
+} from '@/lib/vehicleEnergy';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
 
@@ -363,7 +370,15 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     );
     const shiftDates = new Set(allocation.allocations.map((a) => a.shift.date));
 
-    // Estimate fuel cost using real full-tank km/L consumption and average price paid
+    const selectedVehicleObj =
+      selectedVehicleId !== 'all'
+        ? vehicles.find((v) => v.id === selectedVehicleId) || null
+        : null;
+    const isElectricContext = selectedVehicleObj
+      ? isElectricVehicle(selectedVehicleObj)
+      : fuelSummary.energyScope === 'electric';
+
+    // Estimate fuel/energy cost using real full-tank / full-charge consumption and average price paid
     let historyLiters = 0;
     let historyFuelCost = 0;
     let despesasTurno = 0;
@@ -381,23 +396,38 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         despesasTurno += Number(l.valor) || 0;
       }
 
-      if (l.tipo === 'despesa' && l.fuel_liters && l.valor && parseLocalDate(l.data) <= end) {
+      if (
+        l.tipo === 'despesa' &&
+        l.fuel_liters &&
+        l.valor &&
+        parseLocalDate(l.data) <= end &&
+        (selectedVehicleId !== 'all' ||
+          fuelSummary.energyScope !== 'mixed' ||
+          isElectricFuel(l.fuel_type) === isElectricContext)
+      ) {
         historyLiters += Number(l.fuel_liters);
         historyFuelCost += Number(l.valor);
       }
     });
+
+    const fallbackPrice = isElectricContext
+      ? (selectedVehicleObj?.home_energy_rate && selectedVehicleObj.home_energy_rate > 0
+          ? selectedVehicleObj.home_energy_rate
+          : DEFAULT_EV_ENERGY_RATE)
+      : 5.50;
+    const fallbackEfficiency = isElectricContext ? DEFAULT_EV_EFFICIENCY_KM_PER_KWH : 10;
 
     const averageFuelPrice =
       fuelSummary.overallAvgPricePerLiter > 0
         ? fuelSummary.overallAvgPricePerLiter
         : historyLiters > 0
           ? historyFuelCost / historyLiters
-          : 5.50;
+          : fallbackPrice;
 
     const isRealConsumption = Boolean(
       fuelSummary.overallRealKmPerLiter && fuelSummary.overallRealKmPerLiter > 0,
     );
-    const effectiveKmL = isRealConsumption ? fuelSummary.overallRealKmPerLiter! : 10;
+    const effectiveKmL = isRealConsumption ? fuelSummary.overallRealKmPerLiter! : fallbackEfficiency;
     const fuelCostPerKm = effectiveKmL > 0 ? averageFuelPrice / effectiveKmL : 0;
     const estimatedFuelCost = totalOdometer > 0 ? totalOdometer * fuelCostPerKm : 0;
 
@@ -413,12 +443,13 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       averageFuelPrice,
       effectiveKmL,
       isRealConsumption,
+      isElectricContext,
       fuelCostPerKm,
       ganhoPorHora: allocation.totals.hourlyRate,
       lucroPorHora: totalHours > 0 ? lucroReal / totalHours : 0,
       ganhoPorKm: allocation.totals.revenuePerKm,
     };
-  }, [workShifts, periodRange, selectedVehicleId, lancamentos, fuelSummary]);
+  }, [workShifts, periodRange, selectedVehicleId, lancamentos, fuelSummary, vehicles]);
 
   const currentEfficiency = useMemo(
     () =>
@@ -897,10 +928,12 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       const tableData = exportMetrics.map((m) => {
         const l = m.lancamento;
         const v = m.vehicle;
+        const isEntryEv = isElectricFuel(l.fuel_type) || isElectricVehicle(v);
+        const unitShort = getEnergyLabels(isEntryEv).unitShort;
         const fuelLabel = l.fuel_type
-          ? `${formatFuelTypeLabel(l.fuel_type)}${l.fuel_liters != null ? ` (${Number(l.fuel_liters).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} L)` : ''}`
+          ? `${formatFuelTypeLabel(l.fuel_type)}${l.fuel_liters != null ? ` (${Number(l.fuel_liters).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} ${unitShort})` : ''}`
           : l.fuel_liters != null
-            ? `${Number(l.fuel_liters).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} L`
+            ? `${Number(l.fuel_liters).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} ${unitShort}`
             : '-';
         const vehicleLabel = v ? `${v.name}${v.plate ? ` (${v.plate})` : ''}` : '-';
         const regimeLabel = v
@@ -924,10 +957,17 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         ];
       });
 
+      const pdfEnergyHeaders =
+        fuelSummary.energyScope === 'electric'
+          ? ['Energia / kWh', 'R$/kWh', 'Carga']
+          : fuelSummary.energyScope === 'mixed'
+            ? ['Comb. / Qtd', 'R$/Unid', 'Cheio']
+            : ['Comb. / L', 'R$/L', 'Tanque'];
+
       autoTable(doc, {
         startY: 21,
         margin: { left: 10, right: 10, bottom: 16 },
-        head: [['Data', 'Tipo', 'Categoria', 'Veículo', 'Regime', 'Descrição', 'Odôm.', 'KM Rod.', 'Comb. / L', 'R$/L', 'Tanque', 'Tempo', 'Valor']],
+        head: [['Data', 'Tipo', 'Categoria', 'Veículo', 'Regime', 'Descrição', 'Odôm.', 'KM Rod.', ...pdfEnergyHeaders, 'Tempo', 'Valor']],
         body: tableData,
         theme: 'grid',
         styles: { fontSize: 6.8, cellPadding: 1.8, overflow: 'linebreak' },
@@ -1872,12 +1912,16 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   <AlertCircle className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                   <div className="text-xs sm:text-sm text-blue-900 dark:text-blue-200">
                     <p className="font-semibold mb-0.5 tabular-nums">
-                      Estimativa de Custo de Combustível: {formatCurrency(shiftStats.estimatedFuelCost)}
+                      {shiftStats.isElectricContext ? 'Estimativa de Custo de Energia' : 'Estimativa de Custo de Combustível'}: {formatCurrency(shiftStats.estimatedFuelCost)}
                     </p>
                     <p className="text-blue-800/80 dark:text-blue-300/80 tabular-nums">
-                      {shiftStats.isRealConsumption
-                        ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/L (tanque cheio) e preço médio de ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
-                        : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de 10 km/L a ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 abastecimentos de tanque cheio com odômetro para usar o consumo real.`}
+                      {shiftStats.isElectricContext
+                        ? shiftStats.isRealConsumption
+                          ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/kWh (carga completa) e tarifa média de ${formatCurrency(shiftStats.averageFuelPrice)}/kWh (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
+                          : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de ${DEFAULT_EV_EFFICIENCY_KM_PER_KWH.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/kWh a ${formatCurrency(shiftStats.averageFuelPrice)}/kWh (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 recargas completas (100%) com odômetro para usar o consumo real.`
+                        : shiftStats.isRealConsumption
+                          ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/L (tanque cheio) e preço médio de ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
+                          : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de 10 km/L a ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 abastecimentos de tanque cheio com odômetro para usar o consumo real.`}
                     </p>
                   </div>
                 </div>
@@ -2025,7 +2069,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                                   ? `${v.realKmPerLiter.toLocaleString('pt-BR', {
                                       minimumFractionDigits: 1,
                                       maximumFractionDigits: 2,
-                                    })} km/L`
+                                    })} ${getEnergyLabels(v.isElectric).efficiencyUnit}`
                                   : null,
                               ]
                                 .filter(Boolean)
@@ -2108,10 +2152,16 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 <CardHeader className="border-b border-gray-100 dark:border-gray-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <CardTitle className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                      Resumo por Combustível
+                      {fuelSummary.energyScope === 'electric'
+                        ? 'Resumo de Recargas e Energia'
+                        : fuelSummary.energyScope === 'mixed'
+                          ? 'Resumo por Combustível e Energia'
+                          : 'Resumo por Combustível'}
                     </CardTitle>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 tabular-nums">
-                      Preço médio pago, consumo real (tanque cheio) e custo por KM · {periodRange.label}
+                      {fuelSummary.energyScope === 'electric'
+                        ? `Tarifa média paga, consumo real (carga 100%) e custo por KM · ${periodRange.label}`
+                        : `Preço médio pago, consumo real (tanque cheio / carga 100%) e custo por KM · ${periodRange.label}`}
                     </p>
                   </div>
                   {fuelSummary.cards.length > 0 && (
@@ -2120,60 +2170,112 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                       <strong className="text-gray-900 dark:text-gray-100">
                         {formatCurrency(fuelSummary.totalValor)}
                       </strong>{' '}
-                      · {fuelSummary.totalLitros.toLocaleString('pt-BR', {
-                        minimumFractionDigits: 1,
-                        maximumFractionDigits: 2,
-                      })}{' '}
-                      L
+                      {fuelSummary.energyScope === 'mixed' ? (
+                        <>
+                          ·{' '}
+                          {fuelSummary.totalCombustionLiters.toLocaleString('pt-BR', {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          L +{' '}
+                          {fuelSummary.totalElectricKwh.toLocaleString('pt-BR', {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          kWh
+                        </>
+                      ) : (
+                        <>
+                          ·{' '}
+                          {fuelSummary.totalLitros.toLocaleString('pt-BR', {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          {fuelSummary.energyScope === 'electric' ? 'kWh' : 'L'}
+                        </>
+                      )}
                     </div>
                   )}
                 </CardHeader>
                 <CardContent className="pt-5 space-y-5">
                   {fuelSummary.cards.length === 0 ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-8 bg-gray-50/70 dark:bg-gray-800/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
-                      Nenhum abastecimento detalhado registrado neste período.
+                      Nenhum abastecimento ou recarga detalhada registrada neste período.
                     </p>
                   ) : (
                     <>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 rounded-xl border border-gray-200/70 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/30">
-                        <div className="p-3.5 sm:px-4">
-                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                            Preço médio / L
-                          </p>
-                          <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
-                            {formatCurrency(fuelSummary.overallAvgPricePerLiter)}
-                            <span className="text-xs font-medium text-gray-400">/L</span>
-                          </p>
-                        </div>
-                        <div className="p-3.5 sm:px-4">
-                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                            Consumo real (tanque cheio)
-                          </p>
-                          <p className="mt-1 text-base font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
-                            {fuelSummary.overallRealKmPerLiter
-                              ? `${fuelSummary.overallRealKmPerLiter.toLocaleString('pt-BR', {
-                                  minimumFractionDigits: 1,
-                                  maximumFractionDigits: 2,
-                                })} km/L`
-                              : 'Sem ciclo completo'}
-                          </p>
-                          {fuelSummary.overallConsumptionSource === 'history' && (
-                            <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
-                              Baseado no histórico recente de tanque cheio
+                      {fuelSummary.energyScope === 'mixed' ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 rounded-xl border border-gray-200/70 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/30">
+                          <div className="p-3.5 sm:px-4">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                              Combustível (L) · Preço médio
                             </p>
-                          )}
+                            <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                              {fuelSummary.totalCombustionLiters > 0
+                                ? formatCurrency(fuelSummary.totalCombustionValor / fuelSummary.totalCombustionLiters)
+                                : formatCurrency(0)}
+                              <span className="text-xs font-medium text-gray-400">/L</span>
+                            </p>
+                          </div>
+                          <div className="p-3.5 sm:px-4">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                              Energia Elétrica (kWh) · Tarifa média
+                            </p>
+                            <p className="mt-1 text-base font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                              {fuelSummary.totalElectricKwh > 0
+                                ? formatCurrency(fuelSummary.totalElectricValor / fuelSummary.totalElectricKwh)
+                                : formatCurrency(0)}
+                              <span className="text-xs font-medium text-gray-400">/kWh</span>
+                            </p>
+                          </div>
                         </div>
-                        <div className="p-3.5 sm:px-4">
-                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                            Custo combustível / KM
-                          </p>
-                          <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
-                            {fuelSummary.overallFuelCostPerKm
-                              ? `${formatCurrency(fuelSummary.overallFuelCostPerKm)}/km`
-                              : '—'}
-                          </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 rounded-xl border border-gray-200/70 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/30">
+                          <div className="p-3.5 sm:px-4">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                              {fuelSummary.energyScope === 'electric' ? 'Tarifa média / kWh' : 'Preço médio / L'}
+                            </p>
+                            <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                              {formatCurrency(fuelSummary.overallAvgPricePerLiter)}
+                              <span className="text-xs font-medium text-gray-400">
+                                /{fuelSummary.energyScope === 'electric' ? 'kWh' : 'L'}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="p-3.5 sm:px-4">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                              {fuelSummary.energyScope === 'electric'
+                                ? 'Consumo real (carga 100%)'
+                                : 'Consumo real (tanque cheio)'}
+                            </p>
+                            <p className="mt-1 text-base font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
+                              {fuelSummary.overallRealKmPerLiter
+                                ? `${fuelSummary.overallRealKmPerLiter.toLocaleString('pt-BR', {
+                                    minimumFractionDigits: 1,
+                                    maximumFractionDigits: 2,
+                                  })} ${fuelSummary.energyScope === 'electric' ? 'km/kWh' : 'km/L'}`
+                                : 'Sem ciclo completo'}
+                            </p>
+                            {fuelSummary.overallConsumptionSource === 'history' && (
+                              <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
+                                {fuelSummary.energyScope === 'electric'
+                                  ? 'Baseado no histórico recente de carga 100%'
+                                  : 'Baseado no histórico recente de tanque cheio'}
+                              </p>
+                            )}
+                          </div>
+                          <div className="p-3.5 sm:px-4">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                              {fuelSummary.energyScope === 'electric' ? 'Custo energia / KM' : 'Custo combustível / KM'}
+                            </p>
+                            <p className="mt-1 text-base font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                              {fuelSummary.overallFuelCostPerKm
+                                ? `${formatCurrency(fuelSummary.overallFuelCostPerKm)}/km`
+                                : '—'}
+                            </p>
+                          </div>
                         </div>
-                      </div>
+                      )}
 
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                         {fuelSummary.cards.map((comb) => (
@@ -2196,20 +2298,24 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                                     minimumFractionDigits: 2,
                                     maximumFractionDigits: 2,
                                   })}{' '}
-                                  L
+                                  {comb.unitShort}
                                 </p>
                                 <p>
                                   {comb.refuelCount}{' '}
-                                  {comb.refuelCount === 1 ? 'abastec.' : 'abastec.'}
+                                  {comb.isElectric
+                                    ? (comb.refuelCount === 1 ? 'recarga' : 'recargas')
+                                    : 'abastec.'}
                                 </p>
                               </div>
                             </div>
 
                             <div className="pt-2.5 border-t border-gray-200/70 dark:border-gray-700/70 space-y-1.5 text-xs tabular-nums">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-gray-500 dark:text-gray-400">Preço médio / L</span>
+                                <span className="text-gray-500 dark:text-gray-400">
+                                  {comb.isElectric ? 'Tarifa média / kWh' : 'Preço médio / L'}
+                                </span>
                                 <span className="font-semibold text-gray-900 dark:text-gray-100">
-                                  {formatCurrency(comb.precoMedioPorLitro)}/L
+                                  {formatCurrency(comb.precoMedioPorLitro)}/{comb.unitShort}
                                 </span>
                               </div>
                               <div className="flex items-center justify-between gap-2">
@@ -2228,8 +2334,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                                     ? `${comb.realKmPerLiter.toLocaleString('pt-BR', {
                                         minimumFractionDigits: 1,
                                         maximumFractionDigits: 2,
-                                      })} km/L`
-                                    : 'Sem tanque cheio'}
+                                      })} ${comb.efficiencyUnit}`
+                                    : comb.isElectric ? 'Sem carga 100%' : 'Sem tanque cheio'}
                                 </span>
                               </div>
                               <div className="flex items-center justify-between gap-2">
@@ -2565,6 +2671,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                       metaParts.push(entry.vehicles.name);
                     }
                     if (entry.fuel_liters && entry.fuel_liters > 0) {
+                      const isEntryEv = isElectricFuel(entry.fuel_type) || isElectricVehicle(entry.vehicles);
+                      const unitShort = getEnergyLabels(isEntryEv).unitShort;
                       const fuelSuffix = entry.fuel_type
                         ? ` ${formatFuelTypeLabel(entry.fuel_type)}`
                         : '';
@@ -2572,7 +2680,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                         `${Number(entry.fuel_liters).toLocaleString('pt-BR', {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
-                        })} L${fuelSuffix}`,
+                        })} ${unitShort}${fuelSuffix}`,
                       );
                     }
                     if (entry.km_rodados && entry.km_rodados > 0) {

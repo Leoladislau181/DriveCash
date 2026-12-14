@@ -19,6 +19,22 @@ import { PremiumModal } from '@/components/premium-modal';
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { allocateRevenuesToShifts, calculateShiftNetMinutes, formatMinutesDuration } from '@/lib/workShifts';
+import {
+  calculateCostFromEnergyAmount,
+  calculateEnergyAmountFromCost,
+  DEFAULT_EV_EFFICIENCY_KM_PER_KWH,
+  DEFAULT_EV_ENERGY_RATE,
+  filterExpenseCategoriesForVehicle,
+  findEnergyCategoryForVehicle,
+  getEnergyLabels,
+  isElectricFuel,
+  isElectricVehicle,
+  isEnergyExpenseCategoryName,
+  normalizeCategoryLabel,
+  parseEnergyKwhInput,
+  reconcileExpenseCategoryForVehicle,
+} from '@/lib/vehicleEnergy';
+import { formatFuelTypeLabel } from '@/lib/reportExport';
 import { LancamentosBulkBar, LancamentosBulkModals } from '@/components/lancamentos-bulk-modals';
 import {
   buildDefaultMergedObservacao,
@@ -70,6 +86,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [fuelPricePerLiterStr, setFuelPricePerLiterStr] = useState('');
   const [fuelType, setFuelType] = useState<FuelType | null>(null);
   const [isFullTank, setIsFullTank] = useState(true);
+  const [chargeLocation, setChargeLocation] = useState<'street' | 'home'>('street');
+  const [isFreeCharge, setIsFreeCharge] = useState(false);
+  const [evKwhStr, setEvKwhStr] = useState('');
   const [isOdometerManuallyEdited, setIsOdometerManuallyEdited] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -155,6 +174,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     const vehicle = vehicles.find(v => v.id === vId);
     if (!vehicle) return { lastOdo: 0, fuelPrice: 5.5, consumption: 10 };
 
+    const isEv = isElectricVehicle(vehicle);
+
     // KM Inicial: buscar último odômetro absoluto (apenas Receita ou Pessoal)
     const editingGroupId = editingId ? lancamentos.find(l => l.id === editingId)?.group_id : null;
     const targetDate = parseLocalDate(data).getTime();
@@ -176,24 +197,40 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
     const lastOdo = allOdos.length > 0 ? (allOdos[0].odometro_receita || allOdos[0].odometer || 0) : vehicle.initial_odometer;
 
-    // Fuel Price: buscar último abastecimento
-    const fuelLancamentos = lancamentos
-      .filter(l => l.fuel_price_per_liter && l.fuel_price_per_liter > 0)
+    // Price per unit (L or kWh): prefer this vehicle's history, then matching propulsion type, then vehicle/EV defaults
+    const vehiclePricedEntries = lancamentos
+      .filter(l => l.vehicle_id === vId && l.fuel_price_per_liter && l.fuel_price_per_liter > 0)
       .sort((a, b) => {
         const dateA = parseLocalDate(a.data).getTime();
         const dateB = parseLocalDate(b.data).getTime();
         if (dateA !== dateB) return dateB - dateA;
         return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
       });
+
+    const fuelLancamentos = vehiclePricedEntries.length > 0
+      ? vehiclePricedEntries
+      : lancamentos
+          .filter(l => l.fuel_price_per_liter && l.fuel_price_per_liter > 0 && isElectricFuel(l.fuel_type) === isEv)
+          .sort((a, b) => {
+            const dateA = parseLocalDate(a.data).getTime();
+            const dateB = parseLocalDate(b.data).getTime();
+            if (dateA !== dateB) return dateB - dateA;
+            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+          });
     
-    const fuelPrice = fuelLancamentos.length > 0 ? fuelLancamentos[0].fuel_price_per_liter! : 5.5;
+    const fuelPrice =
+      fuelLancamentos.length > 0
+        ? fuelLancamentos[0].fuel_price_per_liter!
+        : (isEv
+            ? (vehicle.home_energy_rate && vehicle.home_energy_rate > 0 ? vehicle.home_energy_rate : DEFAULT_EV_ENERGY_RATE)
+            : 5.5);
 
     const vLancamentos = lancamentos.filter(l => l.vehicle_id === vId);
     const sortedFuelEntries = vLancamentos
       .filter(l => l.tipo === 'despesa' && l.fuel_liters && l.fuel_liters > 0 && l.odometer)
       .sort((a, b) => a.odometer! - b.odometer!);
 
-    let consumption = 10;
+    let consumption = isEv ? DEFAULT_EV_EFFICIENCY_KM_PER_KWH : 10;
     const fullTanks = sortedFuelEntries.filter(l => l.is_full_tank);
     
     if (fullTanks.length >= 2) {
@@ -237,21 +274,32 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     }
   }, [tipo, vehicleId, odometer]);
 
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === vehicleId) || null,
+    [vehicles, vehicleId],
+  );
+  const isElectricSelected = isElectricVehicle(selectedVehicle);
+
   const isCombustivel = () => {
     if (items.length === 0) return false;
     const cat = categorias.find(c => c.id === items[0].categoriaId);
-    return cat?.nome.toLowerCase().includes('combustível') || cat?.nome.toLowerCase().includes('combustivel');
+    return isEnergyExpenseCategoryName(cat?.nome);
   };
+
+  const isEvChargingEntry = useVehicle && tipo === 'despesa' && isCombustivel() && isElectricSelected;
+  const parsedEvKwh = useMemo(() => parseEnergyKwhInput(evKwhStr), [evKwhStr]);
+  const evEnergyAmountOverride =
+    isEvChargingEntry && (chargeLocation === 'home' || isFreeCharge || parsedEvKwh > 0)
+      ? (parsedEvKwh > 0 ? parsedEvKwh : null)
+      : null;
 
   const isOdometerRequired = () => {
     if (items.length === 0) return false;
     const cat = categorias.find(c => c.id === items[0].categoriaId);
     if (!cat) return false;
-    const nome = cat.nome.toLowerCase();
-    return nome.includes('combustível') || 
-           nome.includes('combustivel') || 
-           nome.includes('aluguel') || 
-           nome.includes('manutenção') || 
+    const nome = normalizeCategoryLabel(cat.nome);
+    return isEnergyExpenseCategoryName(cat.nome) ||
+           nome.includes('aluguel') ||
            nome.includes('manutencao');
   };
 
@@ -269,7 +317,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     pricePerLiterStr: fuelPricePerLiterStr,
     isOdometerManuallyEdited,
     triggerDependency: items[0]?.categoriaId || '',
-    selectedDate: data
+    selectedDate: data,
+    energyAmountOverride: evEnergyAmountOverride,
   });
 
   useEffect(() => {
@@ -314,26 +363,47 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const nextMonth = () => setSelectedDate(addMonths(selectedDate, 1));
   const prevMonth = () => setSelectedDate(subMonths(selectedDate, 1));
 
-  const filteredCategorias = categorias.filter((c) => c.tipo === tipo);
+  const baseCategoriasByTipo = useMemo(
+    () => categorias.filter((c) => c.tipo === tipo),
+    [categorias, tipo],
+  );
+
+  const filteredCategorias = useMemo(() => {
+    if (tipo !== 'despesa') return baseCategoriasByTipo;
+    const preserved = editingId ? items.map((i) => i.categoriaId).filter(Boolean) : [];
+    return filterExpenseCategoriesForVehicle(baseCategoriasByTipo, selectedVehicle, preserved);
+  }, [baseCategoriasByTipo, tipo, selectedVehicle, editingId, items]);
 
   useEffect(() => {
+    if (filteredCategorias.length === 0) return;
     if (items.length === 1 && items[0].categoriaId === '') {
-      if (filteredCategorias.length > 0) {
-        setItems([{ categoriaId: filteredCategorias[0].id, valorStr: '' }]);
-      }
-    } else {
-      const newItems = items.map(item => {
-        const validCategory = filteredCategorias.find(c => c.id === item.categoriaId);
-        if (!validCategory && filteredCategorias.length > 0) {
-          return { ...item, categoriaId: filteredCategorias[0].id };
-        }
-        return item;
-      });
-      if (JSON.stringify(newItems) !== JSON.stringify(items)) {
-        setItems(newItems);
-      }
+      setItems([{ categoriaId: filteredCategorias[0].id, valorStr: '' }]);
+      return;
     }
-  }, [tipo, categorias]);
+
+    const newItems = items.map((item) => {
+      if (tipo === 'despesa') {
+        const nextCatId = reconcileExpenseCategoryForVehicle({
+          currentCategoryId: item.categoriaId,
+          allExpenseCategories: baseCategoriasByTipo,
+          filteredExpenseCategories: filteredCategorias,
+          vehicle: selectedVehicle,
+        });
+        return nextCatId && nextCatId !== item.categoriaId ? { ...item, categoriaId: nextCatId } : item;
+      }
+
+      const validCategory = filteredCategorias.find((c) => c.id === item.categoriaId);
+      if (!validCategory) {
+        return { ...item, categoriaId: filteredCategorias[0].id };
+      }
+      return item;
+    });
+
+    const changed = newItems.some((item, idx) => item.categoriaId !== items[idx]?.categoriaId);
+    if (changed) {
+      setItems(newItems);
+    }
+  }, [tipo, baseCategoriasByTipo, filteredCategorias, selectedVehicle, items]);
 
   const addItem = () => {
     if (filteredCategorias.length > 0) {
@@ -396,11 +466,17 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       
       if (lastEntryWithVehicle && lastEntryWithVehicle.categoria_id) {
         const catExists = filteredCategorias.find(c => c.id === lastEntryWithVehicle.categoria_id);
-        if (catExists) {
+        const lastCat = categorias.find(c => c.id === lastEntryWithVehicle.categoria_id);
+        const fallbackEnergyCat =
+          !catExists && tipo === 'despesa' && isEnergyExpenseCategoryName(lastCat?.nome)
+            ? findEnergyCategoryForVehicle(filteredCategorias, selectedVehicle)
+            : undefined;
+        const resolvedCat = catExists || fallbackEnergyCat;
+        if (resolvedCat) {
           setItems(prev => {
             const newItems = [...prev];
             if (newItems.length > 0) {
-              newItems[0].categoriaId = catExists.id;
+              newItems[0].categoriaId = resolvedCat.id;
             }
             return newItems;
           });
@@ -408,7 +484,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       }
       lastProcessedVehicleRef.current = vehicleId;
     }
-  }, [vehicleId, isFormOpen, editingId, tipo, lancamentos, filteredCategorias]);
+  }, [vehicleId, isFormOpen, editingId, tipo, lancamentos, filteredCategorias, categorias, selectedVehicle]);
 
   // Reset ref when modal closes or type changes
   useEffect(() => {
@@ -420,16 +496,90 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const totalValor = items.reduce((acc, item) => acc + parseCurrency(item.valorStr), 0);
 
   useEffect(() => {
-    if (suggestedPricePerLiter !== null) {
+    if (suggestedPricePerLiter !== null && !(isEvChargingEntry && isFreeCharge)) {
       setFuelPricePerLiterStr(suggestedPricePerLiter);
     }
-  }, [suggestedPricePerLiter]);
+  }, [suggestedPricePerLiter, isEvChargingEntry, isFreeCharge]);
 
   useEffect(() => {
     if (suggestedOdometer !== null) {
       setOdometer(suggestedOdometer);
     }
   }, [suggestedOdometer]);
+
+  const setFirstItemValorStr = (newValorStr: string) => {
+    setItems((prev) => {
+      if (prev.length === 0) return prev;
+      const next = [...prev];
+      next[0] = { ...next[0], valorStr: newValorStr };
+      return next;
+    });
+  };
+
+  const handleVehicleSelectionChange = (newVehicleId: string) => {
+    setVehicleId(newVehicleId);
+    setChargeLocation('street');
+    setIsFreeCharge(false);
+    setEvKwhStr('');
+    if (isFreeCharge) {
+      setFirstItemValorStr('');
+    }
+  };
+
+  const handleChargeLocationChange = (location: 'street' | 'home') => {
+    setChargeLocation(location);
+    setIsFreeCharge(false);
+    if (location === 'home') {
+      const rateNum =
+        selectedVehicle?.home_energy_rate && selectedVehicle.home_energy_rate > 0
+          ? selectedVehicle.home_energy_rate
+          : (parseCurrency(fuelPricePerLiterStr) > 0
+              ? parseCurrency(fuelPricePerLiterStr)
+              : DEFAULT_EV_ENERGY_RATE);
+      setFuelPricePerLiterStr(formatCurrency(rateNum));
+      const kwh = parseEnergyKwhInput(evKwhStr);
+      setFirstItemValorStr(kwh > 0 ? formatCurrency(calculateCostFromEnergyAmount(kwh, rateNum)) : '');
+    } else {
+      if (items[0]?.valorStr === formatCurrency(0)) {
+        setFirstItemValorStr('');
+      }
+      if (suggestedPricePerLiter) {
+        setFuelPricePerLiterStr(suggestedPricePerLiter);
+      }
+    }
+  };
+
+  const handleFreeChargeToggle = (checked: boolean) => {
+    setIsFreeCharge(checked);
+    if (checked) {
+      setFuelPricePerLiterStr('');
+      setFirstItemValorStr(formatCurrency(0));
+    } else {
+      setFirstItemValorStr('');
+      if (suggestedPricePerLiter) {
+        setFuelPricePerLiterStr(suggestedPricePerLiter);
+      }
+    }
+  };
+
+  const handleEvKwhChange = (rawVal: string) => {
+    setEvKwhStr(rawVal);
+    if (isEvChargingEntry && chargeLocation === 'home' && !isFreeCharge) {
+      const kwh = parseEnergyKwhInput(rawVal);
+      const rate = parseCurrency(fuelPricePerLiterStr);
+      setFirstItemValorStr(kwh > 0 ? formatCurrency(calculateCostFromEnergyAmount(kwh, rate)) : '');
+    }
+  };
+
+  const handleFuelPricePerUnitChange = (rawVal: string) => {
+    const formatted = formatCurrencyInput(rawVal);
+    setFuelPricePerLiterStr(formatted);
+    if (isEvChargingEntry && chargeLocation === 'home' && !isFreeCharge) {
+      const kwh = parseEnergyKwhInput(evKwhStr);
+      const rate = parseCurrency(formatted);
+      setFirstItemValorStr(kwh > 0 ? formatCurrency(calculateCostFromEnergyAmount(kwh, rate)) : '');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -465,7 +615,20 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     }
 
     const totalValorNum = tipo === 'pessoal' ? personalCalculatedValue : totalValor;
-    if (totalValorNum <= 0) {
+    const allowZeroFreeEvCharge =
+      isEvChargingEntry &&
+      chargeLocation === 'street' &&
+      isFreeCharge &&
+      items.length === 1 &&
+      totalValorNum === 0;
+    const allowZeroSolarHomeCharge =
+      isEvChargingEntry &&
+      chargeLocation === 'home' &&
+      parsedEvKwh > 0 &&
+      parseCurrency(fuelPricePerLiterStr) === 0 &&
+      items.length === 1 &&
+      totalValorNum === 0;
+    if (totalValorNum <= 0 && !allowZeroFreeEvCharge && !allowZeroSolarHomeCharge) {
       setErrorMsg('O valor total deve ser maior que zero.');
       return;
     }
@@ -626,13 +789,22 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             itemKmRodados = kmRodados * proportion;
           }
 
+          const resolvedObs =
+            !observacao.trim() && isEvChargingEntry
+              ? chargeLocation === 'home'
+                ? 'Recarga em casa'
+                : isFreeCharge
+                  ? 'Recarga gratuita (eletroposto)'
+                  : ''
+              : observacao;
+
           const payload: any = {
             user_id: user.id,
             tipo,
             categoria_id: item.categoriaId,
             valor: valorNum,
             data,
-            observacao,
+            observacao: resolvedObs,
             vehicle_id: useVehicle ? vehicleId : null,
             group_id: groupId,
             odometro_receita: tipo === 'receita' && odoReceitaNum ? odoReceitaNum : null,
@@ -644,13 +816,43 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             is_full_tank: null,
           };
 
-          if (useVehicle && tipo === 'despesa' && isCombustivel()) {
-            const pricePerLiter = parseCurrency(fuelPricePerLiterStr);
-            if (pricePerLiter > 0 && valorNum > 0) {
-              payload.fuel_price_per_liter = pricePerLiter;
-              payload.fuel_liters = valorNum / pricePerLiter;
-              payload.fuel_type = fuelType;
-              payload.is_full_tank = isFullTank;
+          const itemCat = categorias.find((c) => c.id === item.categoriaId);
+          const isItemEnergy =
+            useVehicle &&
+            tipo === 'despesa' &&
+            (items.length === 1 ? isCombustivel() : isEnergyExpenseCategoryName(itemCat?.nome));
+
+          if (isItemEnergy) {
+            if (isElectricSelected) {
+              const pricePerKwh =
+                chargeLocation === 'street' && isFreeCharge
+                  ? 0
+                  : parseCurrency(fuelPricePerLiterStr);
+              const typedKwh = parseEnergyKwhInput(evKwhStr);
+              const computedKwh =
+                typedKwh > 0
+                  ? typedKwh
+                  : (pricePerKwh > 0 && valorNum > 0
+                      ? calculateEnergyAmountFromCost(valorNum, pricePerKwh)
+                      : null);
+              payload.fuel_type = 'eletrico';
+              if (pricePerKwh > 0) {
+                payload.fuel_price_per_liter = pricePerKwh;
+              }
+              if (computedKwh && computedKwh > 0) {
+                payload.fuel_liters = computedKwh;
+              }
+              if (computedKwh || pricePerKwh > 0 || isFreeCharge) {
+                payload.is_full_tank = isFullTank;
+              }
+            } else {
+              const pricePerLiter = parseCurrency(fuelPricePerLiterStr);
+              if (pricePerLiter > 0 && valorNum > 0) {
+                payload.fuel_price_per_liter = pricePerLiter;
+                payload.fuel_liters = valorNum / pricePerLiter;
+                payload.fuel_type = fuelType;
+                payload.is_full_tank = isFullTank;
+              }
             }
           }
           return payload;
@@ -707,6 +909,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       setFuelPricePerLiterStr('');
       setFuelType(null);
       setIsFullTank(true);
+      setChargeLocation('street');
+      setIsFreeCharge(false);
+      setEvKwhStr('');
       setEditingId(null);
       setIsFormOpen(false);
       refetch();
@@ -742,11 +947,27 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       }
       setFuelType(lancamento.fuel_type || null);
       setIsFullTank(lancamento.is_full_tank ?? true);
+
+      const isEvEdit =
+        isElectricFuel(lancamento.fuel_type) ||
+        isElectricVehicle(vehicles.find((v) => v.id === lancamento.vehicle_id));
+      const obsLower = (lancamento.observacao || '').toLowerCase();
+      const inferredFree = isEvEdit && Number(lancamento.valor) === 0;
+      const inferredHome =
+        isEvEdit &&
+        !inferredFree &&
+        (obsLower.includes('em casa') || obsLower.includes('residencial'));
+      setIsFreeCharge(inferredFree);
+      setChargeLocation(inferredHome ? 'home' : 'street');
+      setEvKwhStr(isEvEdit && lancamento.fuel_liters ? lancamento.fuel_liters.toString() : '');
     } else {
       setOdometer('');
       setFuelPricePerLiterStr('');
       setFuelType(null);
       setIsFullTank(true);
+      setChargeLocation('street');
+      setIsFreeCharge(false);
+      setEvKwhStr('');
     }
     
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1528,7 +1749,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                     <span className="font-bold text-blue-900 dark:text-blue-100">{formatCurrency(personalCalculatedValue)}</span>
                   </div>
                   <p className="text-[10px] text-blue-600 dark:text-blue-400 mt-2 italic">
-                    * Cálculo baseado no consumo médio do veículo e no último preço de combustível registrado.
+                    {isElectricSelected
+                      ? '* Cálculo baseado no consumo médio do veículo (km/kWh) e na última tarifa/taxa residencial.'
+                      : '* Cálculo baseado no consumo médio do veículo e no último preço de combustível registrado.'}
                   </p>
                 </div>
               )}
@@ -1552,7 +1775,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                     <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo (Opcional)</label>
                     <CustomSelect 
                       value={vehicleId} 
-                      onChange={setVehicleId}
+                      onChange={handleVehicleSelectionChange}
                       options={[
                         { value: '', label: 'Nenhum veículo' },
                         ...vehicles
@@ -1605,65 +1828,200 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                           />
                         </div>
 
+                        {isEvChargingEntry && (
+                          <div className="space-y-4 pt-2 border-t border-gray-200 dark:border-gray-700">
+                            <div className="space-y-2">
+                              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Local da Recarga</label>
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleChargeLocationChange('street')}
+                                  className={cn(
+                                    'py-2 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer',
+                                    chargeLocation === 'street'
+                                      ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
+                                      : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
+                                  )}
+                                >
+                                  Na Rua (Eletroposto)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleChargeLocationChange('home')}
+                                  className={cn(
+                                    'py-2 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer',
+                                    chargeLocation === 'home'
+                                      ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
+                                      : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
+                                  )}
+                                >
+                                  Em Casa
+                                </button>
+                              </div>
+                            </div>
+
+                            {chargeLocation === 'street' ? (
+                              <div className="space-y-3">
+                                <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-900/15 border border-emerald-200/70 dark:border-emerald-800/40">
+                                  <label htmlFor="isFreeCharge" className="text-sm font-medium text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                                    Recarga gratuita (R$ 0,00)
+                                  </label>
+                                  <input
+                                    type="checkbox"
+                                    id="isFreeCharge"
+                                    checked={isFreeCharge}
+                                    onChange={(e) => handleFreeChargeToggle(e.target.checked)}
+                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                                  />
+                                </div>
+
+                                {isFreeCharge && (
+                                  <div className="space-y-2">
+                                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia Carregada (kWh)</label>
+                                    <Input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      inputMode="decimal"
+                                      placeholder="Ex: 32.5"
+                                      value={evKwhStr}
+                                      onChange={(e) => handleEvKwhChange(e.target.value)}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia Carregada (kWh)</label>
+                                  <Input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    inputMode="decimal"
+                                    placeholder="Ex: 35.0"
+                                    value={evKwhStr}
+                                    onChange={(e) => handleEvKwhChange(e.target.value)}
+                                  />
+                                </div>
+                                <div className="space-y-2">
+                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tarifa Residencial (R$/kWh)</label>
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="R$ 0,90"
+                                    value={fuelPricePerLiterStr}
+                                    onChange={(e) => handleFuelPricePerUnitChange(e.target.value)}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {isCombustivel() && preferences.modulo_abastecimento_detalhado && (
                           <PremiumLockedOverlay
                             user={user}
                             onUnlock={() => { setPremiumFeatureName('Abastecimento Detalhado'); setIsPremiumModalOpen(true); }}
                           >
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
-                              {(!vehicleId || vehicles.find(v => v.id === vehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === vehicleId)?.fuel_type) && (
+                            {isElectricSelected ? (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
+                                {chargeLocation === 'street' && !isFreeCharge && (
+                                  <>
+                                    <div className="space-y-2">
+                                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tarifa (R$/kWh)</label>
+                                      <Input
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder="R$ 0,00"
+                                        value={fuelPricePerLiterStr}
+                                        onChange={(e) => handleFuelPricePerUnitChange(e.target.value)}
+                                      />
+                                    </div>
+                                    <div className="space-y-2">
+                                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia (Calculada)</label>
+                                      <Input
+                                        type="text"
+                                        value={
+                                          parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
+                                            ? `${(calculateEnergyAmountFromCost(parseCurrency(items[0]?.valorStr || ''), parseCurrency(fuelPricePerLiterStr)) ?? 0).toFixed(2)} kWh`
+                                            : '0.00 kWh'
+                                        }
+                                        disabled
+                                        className="bg-gray-100 dark:bg-gray-800"
+                                      />
+                                    </div>
+                                  </>
+                                )}
+                                <div className="space-y-2 flex items-center pt-2 md:col-span-2">
+                                  <input
+                                    type="checkbox"
+                                    id="isFullTank"
+                                    checked={isFullTank}
+                                    onChange={(e) => setIsFullTank(e.target.checked)}
+                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                                  />
+                                  <label htmlFor="isFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                                    Carga Completa (100%)?
+                                  </label>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
+                                {(!vehicleId || vehicles.find(v => v.id === vehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === vehicleId)?.fuel_type) && (
+                                  <div className="space-y-2">
+                                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível</label>
+                                    <CustomSelect
+                                      value={fuelType || ''}
+                                      onChange={(val) => setFuelType(val as FuelType)}
+                                      options={[
+                                        { value: 'gasolina', label: 'Gasolina' },
+                                        { value: 'etanol', label: 'Álcool / Etanol' },
+                                        { value: 'diesel', label: 'Diesel' },
+                                        { value: 'gnv', label: 'GNV' },
+                                      ]}
+                                      placeholder="Selecione o combustível"
+                                    />
+                                  </div>
+                                )}
                                 <div className="space-y-2">
-                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível</label>
-                                  <CustomSelect
-                                    value={fuelType || ''}
-                                    onChange={(val) => setFuelType(val as FuelType)}
-                                    options={[
-                                      { value: 'gasolina', label: 'Gasolina' },
-                                      { value: 'etanol', label: 'Álcool / Etanol' },
-                                      { value: 'diesel', label: 'Diesel' },
-                                      { value: 'gnv', label: 'GNV' },
-                                    ]}
-                                    placeholder="Selecione o combustível"
+                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor por Litro</label>
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="R$ 0,00"
+                                    value={fuelPricePerLiterStr}
+                                    onChange={(e) => setFuelPricePerLiterStr(formatCurrencyInput(e.target.value))}
+                                    required={useVehicle && tipo === 'despesa' && isCombustivel() && !isElectricSelected && isPremium(user)}
                                   />
                                 </div>
-                              )}
-                              <div className="space-y-2">
-                                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor por Litro</label>
-                                <Input
-                                  type="text"
-                                  inputMode="decimal"
-                                  placeholder="R$ 0,00"
-                                  value={fuelPricePerLiterStr}
-                                  onChange={(e) => setFuelPricePerLiterStr(formatCurrencyInput(e.target.value))}
-                                  required={useVehicle && tipo === 'despesa' && isCombustivel() && isPremium(user)}
-                                />
+                                <div className="space-y-2">
+                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Litros (Calculado)</label>
+                                  <Input
+                                    type="text"
+                                    value={
+                                      parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
+                                        ? (parseCurrency(items[0]?.valorStr || '') / parseCurrency(fuelPricePerLiterStr)).toFixed(2) + ' L'
+                                        : '0.00 L'
+                                    }
+                                    disabled
+                                    className="bg-gray-100 dark:bg-gray-800"
+                                  />
+                                </div>
+                                <div className="space-y-2 flex items-center pt-2">
+                                  <input
+                                    type="checkbox"
+                                    id="isFullTank"
+                                    checked={isFullTank}
+                                    onChange={(e) => setIsFullTank(e.target.checked)}
+                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                                  />
+                                  <label htmlFor="isFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                                    Tanque Cheio?
+                                  </label>
+                                </div>
                               </div>
-                              <div className="space-y-2">
-                                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Litros (Calculado)</label>
-                                <Input
-                                  type="text"
-                                  value={
-                                    parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
-                                      ? (parseCurrency(items[0]?.valorStr || '') / parseCurrency(fuelPricePerLiterStr)).toFixed(2) + ' L'
-                                      : '0.00 L'
-                                  }
-                                  disabled
-                                  className="bg-gray-100 dark:bg-gray-800"
-                                />
-                              </div>
-                              <div className="space-y-2 flex items-center pt-2">
-                                <input
-                                  type="checkbox"
-                                  id="isFullTank"
-                                  checked={isFullTank}
-                                  onChange={(e) => setIsFullTank(e.target.checked)}
-                                  className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
-                                />
-                                <label htmlFor="isFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                  Tanque Cheio?
-                                </label>
-                              </div>
-                            </div>
+                            )}
                           </PremiumLockedOverlay>
                         )}
                       </div>
@@ -1697,10 +2055,21 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                           type="text"
                           inputMode="decimal"
                           placeholder="R$ 0,00"
-                          value={item.valorStr}
+                          value={isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && index === 0 ? formatCurrency(0) : item.valorStr}
                           onChange={(e) => updateItem(index, 'valorStr', e.target.value)}
+                          disabled={isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && index === 0}
                           required
                         />
+                        {isEvChargingEntry && index === 0 && chargeLocation === 'street' && isFreeCharge && (
+                          <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                            Recarga gratuita marcada (R$ 0,00).
+                          </p>
+                        )}
+                        {isEvChargingEntry && index === 0 && chargeLocation === 'home' && (
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                            Calculado automaticamente (kWh × tarifa residencial).
+                          </p>
+                        )}
                       </div>
                       {items.length > 1 && (
                         <div className="sm:col-span-1 flex items-end justify-center pb-1">
@@ -1770,6 +2139,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   setEditingId(null);
                   setItems([{ categoriaId: '', valorStr: '' }]);
                   setObservacao('');
+                  setChargeLocation('street');
+                  setIsFreeCharge(false);
+                  setEvKwhStr('');
                   setIsFormOpen(false);
                 }}
               >
@@ -1880,7 +2252,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                             )}
                             {l.fuel_type && (
                               <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-900/20 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                                {l.fuel_type}
+                                {formatFuelTypeLabel(l.fuel_type)}
                               </span>
                             )}
                           </td>
@@ -1961,7 +2333,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                                   {l.is_full_tank && getConsumptionForEntry(l) !== null && (
                                     <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 dark:text-indigo-400">
                                       <TrendingUp className="h-3.5 w-3.5" />
-                                      Eficiência: {getConsumptionForEntry(l)!.toFixed(2).replace('.', ',')} km/L
+                                      Eficiência: {getConsumptionForEntry(l)!.toFixed(2).replace('.', ',')} {getEnergyLabels(isElectricFuel(l.fuel_type) || isElectricVehicle(l.vehicles)).efficiencyUnit}
                                     </div>
                                   )}
                                   {(l as any).total_minutes != null && (
@@ -2055,7 +2427,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                             )}
                             {l.fuel_type && (
                               <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-900/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                                {l.fuel_type}
+                                {formatFuelTypeLabel(l.fuel_type)}
                               </span>
                             )}
                           </p>
@@ -2116,7 +2488,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                         {l.is_full_tank && getConsumptionForEntry(l) !== null && (
                           <div className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/20 p-2 rounded-lg">
                             <TrendingUp className="h-3 w-3" />
-                            Eficiência: {getConsumptionForEntry(l)!.toFixed(2).replace('.', ',')} km/L
+                            Eficiência: {getConsumptionForEntry(l)!.toFixed(2).replace('.', ',')} {getEnergyLabels(isElectricFuel(l.fuel_type) || isElectricVehicle(l.vehicles)).efficiencyUnit}
                           </div>
                         )}
 

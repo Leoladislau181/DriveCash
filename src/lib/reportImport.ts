@@ -19,6 +19,7 @@ export interface NewVehicleDraft {
   status: 'active' | 'sold' | 'deactivated';
   initial_odometer: number;
   fuel_type?: FuelType;
+  home_energy_rate?: number;
   contract_value?: number;
   contract_start_date?: string;
   contract_end_date?: string;
@@ -114,10 +115,13 @@ export function parseFlexibleNumber(
   const text = cleanStringValue(raw);
   if (!text) return null;
 
-  // Strip currency codes/symbols, km/liter suffixes, and spaces
+  // Strip currency codes/symbols, km/liter or km/kWh suffixes, and spaces
   let cleaned = text
     .replace(/R\$/gi, '')
+    .replace(/km\/kwh/gi, '')
     .replace(/km\/l/gi, '')
+    .replace(/\/kwh\b/gi, '')
+    .replace(/kwh/gi, '')
     .replace(/km/gi, '')
     .replace(/\/l\b/gi, '')
     .replace(/litros?/gi, '')
@@ -237,6 +241,7 @@ export function parseFuelType(raw: unknown): FuelType | undefined {
   if (normalized.includes('diesel')) return 'diesel';
   if (normalized.includes('flex')) return 'flex';
   if (normalized.includes('gnv') || normalized.includes('cng') || normalized === 'gas') return 'gnv';
+  if (normalized.includes('eletric') || normalized.includes('electric') || normalized === 'ev') return 'eletrico';
   return undefined;
 }
 
@@ -247,7 +252,7 @@ export function parseBooleanFlag(raw: unknown): boolean | undefined {
   const text = cleanStringValue(raw);
   if (!text) return undefined;
   const normalized = normalizeTextKey(text);
-  if (['sim', 's', 'yes', 'y', 'true', '1', 'tank full', 'tanque cheio', 'cheio', 'x', 'verdadeiro'].includes(normalized)) {
+  if (['sim', 's', 'yes', 'y', 'true', '1', 'tank full', 'tanque cheio', 'carga completa', '100%', 'cheio', 'x', 'verdadeiro'].includes(normalized)) {
     return true;
   }
   if (['nao', 'n', 'no', 'false', '0', 'parcial', 'partial', 'falso'].includes(normalized)) {
@@ -299,6 +304,7 @@ interface VehicleSupplementalInfo {
   status?: 'active' | 'sold' | 'deactivated';
   initial_odometer?: number;
   fuel_type?: FuelType;
+  home_energy_rate?: number;
   contract_value?: number;
   contract_start_date?: string;
   contract_end_date?: string;
@@ -337,6 +343,10 @@ export function planReportImport(
     const fuelType = parseFuelType(
       pickRaw(vMap, ['combustivel', 'combustivel padrao do veiculo', 'tipo combustivel', 'fuel type', 'fuel']),
     );
+    const homeEnergyRate = parseFlexibleNumber(
+      pickRaw(vMap, ['tarifa residencial', 'tarifa kwh', 'home energy rate', 'r$/kwh']),
+      { allowThreeDigitDecimal: true },
+    );
     const contractValue = parseFlexibleNumber(pickRaw(vMap, ['valor do contrato', 'valor contrato', 'contract value']));
     const contractStart = parseImportDate(
       pickRaw(vMap, ['inicio do contrato', 'inicio contrato', 'contract start date']),
@@ -359,6 +369,7 @@ export function planReportImport(
       status: statusRaw ? parseVehicleStatus(statusRaw) : undefined,
       initial_odometer: initOdo !== null && initOdo >= 0 ? initOdo : undefined,
       fuel_type: fuelType,
+      home_energy_rate: homeEnergyRate !== null && homeEnergyRate >= 0 ? homeEnergyRate : undefined,
       contract_value: contractValue !== null && contractValue >= 0 ? contractValue : undefined,
       contract_start_date: contractStart ?? undefined,
       contract_end_date: contractEnd ?? undefined,
@@ -510,6 +521,7 @@ export function planReportImport(
           ? initialOdoRaw
           : supp?.initial_odometer ?? 0,
       ...(fuelType || supp?.fuel_type ? { fuel_type: fuelType ?? supp?.fuel_type } : {}),
+      ...(supp?.home_energy_rate !== undefined ? { home_energy_rate: supp.home_energy_rate } : {}),
       ...(supp?.contract_value !== undefined ? { contract_value: supp.contract_value } : {}),
       ...(supp?.contract_start_date ? { contract_start_date: supp.contract_start_date } : {}),
       ...(supp?.contract_end_date ? { contract_end_date: supp.contract_end_date } : {}),
@@ -582,14 +594,14 @@ export function planReportImport(
       pickRaw(rowMap, ['combustivel', 'tipo combustivel', 'tipo de combustivel', 'fuel', 'fuel type']),
     );
     let fuelPricePerLiter = parseFlexibleNumber(
-      pickRaw(rowMap, ['valor por litro', 'preco por litro', 'preco litro', 'valor litro', 'fuel price per liter', 'price per liter', 'r$/l']),
+      pickRaw(rowMap, ['valor por litro', 'preco por litro', 'preco litro', 'valor litro', 'fuel price per liter', 'price per liter', 'r$/l', 'tarifa', 'tarifa r$/kwh', 'valor por kwh', 'preco por kwh', 'r$/kwh']),
       { allowThreeDigitDecimal: true },
     );
     let fuelLiters = parseFlexibleNumber(
-      pickRaw(rowMap, ['litros', 'liters', 'fuel liters', 'quantidade litros', 'qtd litros', 'volume']),
+      pickRaw(rowMap, ['litros', 'liters', 'fuel liters', 'quantidade litros', 'qtd litros', 'volume', 'kwh', 'energia', 'energia kwh', 'energia carregada']),
       { allowThreeDigitDecimal: true },
     );
-    const isFullTank = parseBooleanFlag(pickRaw(rowMap, ['tanque cheio', 'full tank', 'is full tank']));
+    const isFullTank = parseBooleanFlag(pickRaw(rowMap, ['tanque cheio', 'carga completa', 'full tank', 'is full tank']));
 
     if (fuelPricePerLiter !== null && fuelPricePerLiter <= 0) fuelPricePerLiter = null;
     if (fuelLiters !== null && fuelLiters <= 0) fuelLiters = null;

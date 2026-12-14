@@ -22,6 +22,15 @@ import { ShiftTimerCard } from '@/components/shift-timer-card';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { InstallPWAButton } from '@/components/InstallPWAButton';
 import { getVehicleCurrentOdometer } from '@/lib/workShifts';
+import {
+  calculateCostFromEnergyAmount,
+  calculateEnergyAmountFromCost,
+  DEFAULT_EV_ENERGY_RATE,
+  findEnergyCategoryForVehicle,
+  isElectricVehicle,
+  isEnergyExpenseCategoryName,
+  parseEnergyKwhInput,
+} from '@/lib/vehicleEnergy';
 
 interface DashboardProps {
   lancamentos: Lancamento[];
@@ -67,6 +76,9 @@ export function Dashboard({
   const [quickFuelType, setQuickFuelType] = useState<FuelType | null>(null);
   const [quickVehicleId, setQuickVehicleId] = useState('');
   const [quickIsFullTank, setQuickIsFullTank] = useState(true);
+  const [quickChargeLocation, setQuickChargeLocation] = useState<'street' | 'home'>('street');
+  const [quickIsFreeCharge, setQuickIsFreeCharge] = useState(false);
+  const [quickEvKwhStr, setQuickEvKwhStr] = useState('');
   const [quickLoading, setQuickLoading] = useState(false);
 
   // Income Entry States
@@ -146,6 +158,29 @@ export function Dashboard({
     }
   }, []);
 
+  const quickSelectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === quickVehicleId) || null,
+    [vehicles, quickVehicleId],
+  );
+  const isQuickVehicleElectric = isElectricVehicle(quickSelectedVehicle);
+
+  const primaryActiveVehicle = useMemo(() => {
+    if (vehicles.length === 0) return null;
+    const mostUsedId = getMostUsedVehicleId(vehicles, lancamentos);
+    return vehicles.find((v) => v.id === mostUsedId) || vehicles[0] || null;
+  }, [vehicles, lancamentos]);
+  const isPrimaryVehicleElectric = isElectricVehicle(primaryActiveVehicle);
+
+  const quickParsedKwh = useMemo(
+    () => parseEnergyKwhInput(quickEvKwhStr),
+    [quickEvKwhStr],
+  );
+
+  const quickEnergyAmountOverride =
+    isQuickVehicleElectric && (quickChargeLocation === 'home' || quickIsFreeCharge || quickParsedKwh > 0)
+      ? (quickParsedKwh > 0 ? quickParsedKwh : null)
+      : null;
+
   const {
     suggestedPricePerLiter: quickSuggestedPricePerLiter,
     suggestedOdometer: quickSuggestedOdometer,
@@ -158,20 +193,86 @@ export function Dashboard({
     isActive: quickEntryOpen && quickVehicleId !== '',
     valorStr: quickValueStr,
     pricePerLiterStr: quickPricePerLiterStr,
-    isOdometerManuallyEdited: isQuickOdometerManuallyEdited
+    isOdometerManuallyEdited: isQuickOdometerManuallyEdited,
+    energyAmountOverride: quickEnergyAmountOverride,
   });
 
   useEffect(() => {
-    if (quickSuggestedPricePerLiter !== null) {
+    if (quickSuggestedPricePerLiter !== null && !(isQuickVehicleElectric && quickIsFreeCharge)) {
       setQuickPricePerLiterStr(quickSuggestedPricePerLiter);
     }
-  }, [quickSuggestedPricePerLiter]);
+  }, [quickSuggestedPricePerLiter, isQuickVehicleElectric, quickIsFreeCharge]);
 
   useEffect(() => {
     if (quickSuggestedOdometer !== null) {
       setQuickKM(quickSuggestedOdometer);
     }
   }, [quickSuggestedOdometer]);
+
+  const handleQuickVehicleChange = (newVehicleId: string) => {
+    setQuickVehicleId(newVehicleId);
+    setQuickChargeLocation('street');
+    setQuickIsFreeCharge(false);
+    setQuickEvKwhStr('');
+    setQuickValueStr('');
+    setQuickPricePerLiterStr('');
+    setQuickKM('');
+    setIsQuickOdometerManuallyEdited(false);
+    setLastQuickAutoFillTrigger('');
+  };
+
+  const handleQuickChargeLocationChange = (location: 'street' | 'home') => {
+    setQuickChargeLocation(location);
+    setQuickIsFreeCharge(false);
+    if (location === 'home') {
+      const rateNum =
+        quickSelectedVehicle?.home_energy_rate && quickSelectedVehicle.home_energy_rate > 0
+          ? quickSelectedVehicle.home_energy_rate
+          : (parseCurrency(quickPricePerLiterStr) > 0
+              ? parseCurrency(quickPricePerLiterStr)
+              : DEFAULT_EV_ENERGY_RATE);
+      setQuickPricePerLiterStr(formatCurrency(rateNum));
+      const kwh = parseEnergyKwhInput(quickEvKwhStr);
+      setQuickValueStr(kwh > 0 ? formatCurrency(calculateCostFromEnergyAmount(kwh, rateNum)) : '');
+    } else {
+      setQuickValueStr('');
+      if (quickSuggestedPricePerLiter) {
+        setQuickPricePerLiterStr(quickSuggestedPricePerLiter);
+      }
+    }
+  };
+
+  const handleQuickFreeChargeToggle = (checked: boolean) => {
+    setQuickIsFreeCharge(checked);
+    if (checked) {
+      setQuickValueStr(formatCurrency(0));
+      setQuickPricePerLiterStr('');
+    } else {
+      setQuickValueStr('');
+      if (quickSuggestedPricePerLiter) {
+        setQuickPricePerLiterStr(quickSuggestedPricePerLiter);
+      }
+    }
+  };
+
+  const handleQuickEvKwhChange = (rawVal: string) => {
+    setQuickEvKwhStr(rawVal);
+    if (isQuickVehicleElectric && quickChargeLocation === 'home' && !quickIsFreeCharge) {
+      const kwh = parseEnergyKwhInput(rawVal);
+      const rate = parseCurrency(quickPricePerLiterStr);
+      setQuickValueStr(kwh > 0 ? formatCurrency(calculateCostFromEnergyAmount(kwh, rate)) : '');
+    }
+  };
+
+  const handleQuickPricePerUnitChange = (rawVal: string) => {
+    const formatted = formatCurrencyInput(rawVal);
+    setQuickPricePerLiterStr(formatted);
+    if (isQuickVehicleElectric && quickChargeLocation === 'home' && !quickIsFreeCharge) {
+      const kwh = parseEnergyKwhInput(quickEvKwhStr);
+      const rate = parseCurrency(formatted);
+      setQuickValueStr(kwh > 0 ? formatCurrency(calculateCostFromEnergyAmount(kwh, rate)) : '');
+    }
+  };
 
   const [fetchedGoals, setFetchedGoals] = useState<CalculatorGoal[]>([]);
   const [expandedGoalId, setExpandedGoalId] = useState<string | null>(null);
@@ -250,7 +351,19 @@ export function Dashboard({
   const handleQuickEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    if (!quickValueStr || !quickKM) return;
+    if (!quickKM) return;
+
+    const selectedVehicle = vehicles.find(v => v.id === quickVehicleId);
+    const isEv = isElectricVehicle(selectedVehicle);
+    const isFreeEvStreetCharge = isEv && quickChargeLocation === 'street' && quickIsFreeCharge;
+    const typedKwh = isEv ? parseEnergyKwhInput(quickEvKwhStr) : 0;
+
+    if (!isFreeEvStreetCharge && !quickValueStr) {
+      if (isEv && quickChargeLocation === 'home') {
+        setErrorMsg('Informe a energia carregada (kWh).');
+      }
+      return;
+    }
 
     if (!isPremium(user)) {
       const currentMonth = new Date().getMonth();
@@ -267,28 +380,42 @@ export function Dashboard({
       }
     }
 
-    const valorNum = parseCurrency(quickValueStr);
-    if (valorNum <= 0) {
+    const pricePerLiter = isFreeEvStreetCharge ? 0 : parseCurrency(quickPricePerLiterStr);
+    const valorNum = isFreeEvStreetCharge
+      ? 0
+      : (isEv && quickChargeLocation === 'home' && typedKwh > 0
+          ? calculateCostFromEnergyAmount(typedKwh, pricePerLiter)
+          : parseCurrency(quickValueStr));
+
+    const allowZeroSolarHomeCharge =
+      isEv && quickChargeLocation === 'home' && typedKwh > 0 && pricePerLiter === 0 && valorNum === 0;
+
+    if (valorNum <= 0 && !isFreeEvStreetCharge && !allowZeroSolarHomeCharge) {
       setErrorMsg('O valor deve ser maior que zero.');
       return;
     }
 
-    const fuelCategory = categorias.find(c => c.nome.toLowerCase().includes('combustível') || c.nome.toLowerCase().includes('fuel'));
-    const selectedVehicle = vehicles.find(v => v.id === quickVehicleId);
-
-    if (!fuelCategory) {
-      setErrorMsg('Categoria "Combustível" não encontrada. Por favor, crie uma categoria de despesa com esse nome primeiro nas configurações.');
-      return;
-    }
+    const fuelCategory = findEnergyCategoryForVehicle(categorias, selectedVehicle);
 
     if (!selectedVehicle) {
       setErrorMsg('Selecione um veículo.');
       return;
     }
 
-    const pricePerLiter = parseCurrency(quickPricePerLiterStr);
-    let fuelLiters = null;
-    if (pricePerLiter > 0) {
+    if (!fuelCategory) {
+      const expectedCategoryName = isEv ? 'Recarga / Energia' : 'Combustível';
+      setErrorMsg(`Categoria "${expectedCategoryName}" não encontrada. Por favor, crie uma categoria de despesa com esse nome primeiro nas configurações.`);
+      return;
+    }
+
+    let fuelLiters: number | null = null;
+    if (isEv) {
+      if (typedKwh > 0) {
+        fuelLiters = typedKwh;
+      } else if (valorNum > 0 && pricePerLiter > 0) {
+        fuelLiters = calculateEnergyAmountFromCost(valorNum, pricePerLiter);
+      }
+    } else if (pricePerLiter > 0) {
       fuelLiters = valorNum / pricePerLiter;
     }
 
@@ -306,9 +433,15 @@ export function Dashboard({
             odometer: Number(quickKM),
             fuel_price_per_liter: pricePerLiter > 0 ? pricePerLiter : undefined,
             fuel_liters: fuelLiters ?? undefined,
-            fuel_type: quickFuelType || undefined,
+            fuel_type: isEv ? 'eletrico' : (quickFuelType || undefined),
             is_full_tank: quickIsFullTank,
-            observacao: 'Abastecimento',
+            observacao: isEv
+              ? quickChargeLocation === 'home'
+                ? 'Recarga em casa'
+                : isFreeEvStreetCharge
+                  ? 'Recarga gratuita (eletroposto)'
+                  : 'Recarga (eletroposto)'
+              : 'Abastecimento',
           }),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -322,10 +455,13 @@ export function Dashboard({
       setQuickPricePerLiterStr('');
       setQuickFuelType(null);
       setQuickIsFullTank(true);
+      setQuickChargeLocation('street');
+      setQuickIsFreeCharge(false);
+      setQuickEvKwhStr('');
       setQuickEntryOpen(false);
       refetch();
     } catch {
-      setErrorMsg('Erro ao registrar abastecimento.');
+      setErrorMsg(isEv ? 'Erro ao registrar recarga.' : 'Erro ao registrar abastecimento.');
     } finally {
       setQuickLoading(false);
     }
@@ -529,12 +665,16 @@ export function Dashboard({
               setQuickEntryOpen(true);
               setIsQuickOdometerManuallyEdited(false);
               setLastQuickAutoFillTrigger('');
+              setQuickChargeLocation('street');
+              setQuickIsFreeCharge(false);
+              setQuickEvKwhStr('');
+              setQuickValueStr('');
+              setQuickPricePerLiterStr('');
             }}
             className="bg-[#F59E0B] hover:bg-[#D97706] text-white shadow-sm gap-2"
           >
-            <Fuel className="h-4 w-4" />
-            <span className="hidden sm:inline">Abastecer</span>
-            <span className="sm:hidden">Abastecer</span>
+            {isPrimaryVehicleElectric ? <Zap className="h-4 w-4" /> : <Fuel className="h-4 w-4" />}
+            <span>{isPrimaryVehicleElectric ? 'Recarregar' : 'Abastecer'}</span>
           </Button>
         </div>
       </div>
@@ -804,7 +944,7 @@ export function Dashboard({
                 if (l.tipo !== 'despesa') return false;
                 if (l.vehicle_id && l.vehicle_id !== goal.vehicle_id) return false;
                 const catName = l.categorias?.nome?.toLowerCase() || '';
-                return !(catName.includes('combust') || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
+                return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
               }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
               const realCost = realFuel + fixedDailyBase + realOtherExpenses;
@@ -1042,9 +1182,12 @@ export function Dashboard({
         isOpen={quickEntryOpen}
         onClose={() => {
           setQuickEntryOpen(false);
+          setQuickChargeLocation('street');
+          setQuickIsFreeCharge(false);
+          setQuickEvKwhStr('');
           setErrorMsg('');
         }}
-        title="Registrar Abastecimento"
+        title={isQuickVehicleElectric ? 'Registrar Recarga' : 'Registrar Abastecimento'}
         className="max-w-lg"
       >
         <form onSubmit={handleQuickEntry} className="space-y-4">
@@ -1058,7 +1201,7 @@ export function Dashboard({
               <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo</label>
               <CustomSelect 
                 value={quickVehicleId} 
-                onChange={setQuickVehicleId}
+                onChange={handleQuickVehicleChange}
                 options={[
                   { value: '', label: 'Selecione um veículo' },
                   ...vehicles
@@ -1069,81 +1212,273 @@ export function Dashboard({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor Pago (R$)</label>
-              <Input
-                type="text"
-                inputMode="decimal"
-                value={quickValueStr}
-                onChange={(e) => setQuickValueStr(formatCurrencyInput(e.target.value))}
-                placeholder="R$ 0,00"
-                required
-                autoFocus
-              />
-            </div>
-
-            {preferences.modulo_abastecimento_detalhado && isPremium(user) && (!quickVehicleId || vehicles.find(v => v.id === quickVehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === quickVehicleId)?.fuel_type) && (
+          {isQuickVehicleElectric ? (
+            <>
               <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível</label>
-                <CustomSelect
-                  value={quickFuelType || ''}
-                  onChange={(val) => setQuickFuelType(val as FuelType)}
-                  options={[
-                    { value: 'gasolina', label: 'Gasolina' },
-                    { value: 'etanol', label: 'Etanol' },
-                    { value: 'diesel', label: 'Diesel' },
-                    { value: 'gnv', label: 'GNV' },
-                  ]}
-                  placeholder="Selecione"
-                />
+                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Local da Recarga</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleQuickChargeLocationChange('street')}
+                    className={cn(
+                      'py-2 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer',
+                      quickChargeLocation === 'street'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
+                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
+                    )}
+                  >
+                    Na Rua (Eletroposto)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickChargeLocationChange('home')}
+                    className={cn(
+                      'py-2 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer',
+                      quickChargeLocation === 'home'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
+                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
+                    )}
+                  >
+                    Em Casa
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Preço por Litro</label>
-                <Input
-                  type="text"
-                  inputMode="decimal"
-                  value={quickPricePerLiterStr}
-                  onChange={(e) => setQuickPricePerLiterStr(formatCurrencyInput(e.target.value))}
-                  placeholder="R$ 0,00"
-                />
+              {quickChargeLocation === 'street' ? (
+                <>
+                  <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-900/15 border border-emerald-200/70 dark:border-emerald-800/40">
+                    <label htmlFor="quickIsFreeCharge" className="text-sm font-medium text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                      Recarga gratuita (R$ 0,00)
+                    </label>
+                    <input
+                      type="checkbox"
+                      id="quickIsFreeCharge"
+                      checked={quickIsFreeCharge}
+                      onChange={(e) => handleQuickFreeChargeToggle(e.target.checked)}
+                      className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor Pago (R$)</label>
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        value={quickIsFreeCharge ? formatCurrency(0) : quickValueStr}
+                        onChange={(e) => setQuickValueStr(formatCurrencyInput(e.target.value))}
+                        placeholder="R$ 0,00"
+                        disabled={quickIsFreeCharge}
+                        required={!quickIsFreeCharge}
+                        autoFocus={!quickIsFreeCharge}
+                      />
+                    </div>
+
+                    {quickIsFreeCharge ? (
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia Carregada (kWh)</label>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          inputMode="decimal"
+                          value={quickEvKwhStr}
+                          onChange={(e) => handleQuickEvKwhChange(e.target.value)}
+                          placeholder="Ex: 32.5"
+                          autoFocus
+                        />
+                      </div>
+                    ) : (
+                      preferences.modulo_abastecimento_detalhado && isPremium(user) && (
+                        <div className="space-y-2">
+                          <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tarifa (R$/kWh)</label>
+                          <Input
+                            type="text"
+                            inputMode="decimal"
+                            value={quickPricePerLiterStr}
+                            onChange={(e) => handleQuickPricePerUnitChange(e.target.value)}
+                            placeholder="R$ 0,00"
+                          />
+                        </div>
+                      )
+                    )}
+                  </div>
+
+                  {!quickIsFreeCharge && preferences.modulo_abastecimento_detalhado && isPremium(user) && parseCurrency(quickValueStr) > 0 && parseCurrency(quickPricePerLiterStr) > 0 && (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                      Energia estimada: {(calculateEnergyAmountFromCost(parseCurrency(quickValueStr), parseCurrency(quickPricePerLiterStr)) ?? 0).toFixed(2)} kWh
+                    </p>
+                  )}
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      value={quickKM}
+                      onChange={(e) => {
+                        setQuickKM(e.target.value);
+                        setIsQuickOdometerManuallyEdited(true);
+                      }}
+                      placeholder="0"
+                      required
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia Carregada (kWh)</label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        inputMode="decimal"
+                        value={quickEvKwhStr}
+                        onChange={(e) => handleQuickEvKwhChange(e.target.value)}
+                        placeholder="Ex: 35.0"
+                        required
+                        autoFocus
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tarifa Residencial (R$/kWh)</label>
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        value={quickPricePerLiterStr}
+                        onChange={(e) => handleQuickPricePerUnitChange(e.target.value)}
+                        placeholder="R$ 0,90"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Custo Estimado (R$)</label>
+                      <Input
+                        type="text"
+                        value={quickValueStr || formatCurrency(0)}
+                        disabled
+                        className="bg-gray-100 dark:bg-gray-800 font-semibold"
+                      />
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        Calculado automaticamente (kWh × tarifa) para fechar com sua fatura mensal.
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                      <Input
+                        type="number"
+                        inputMode="numeric"
+                        value={quickKM}
+                        onChange={(e) => {
+                          setQuickKM(e.target.value);
+                          setIsQuickOdometerManuallyEdited(true);
+                        }}
+                        placeholder="0"
+                        required
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
+                <div className="space-y-2 flex items-center pt-2">
+                  <input
+                    type="checkbox"
+                    id="quickIsFullTank"
+                    checked={quickIsFullTank}
+                    onChange={(e) => setQuickIsFullTank(e.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                  />
+                  <label htmlFor="quickIsFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                    Carga Completa (100%)? (Usado para calcular a média km/kWh)
+                  </label>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor Pago (R$)</label>
+                  <Input
+                    type="text"
+                    inputMode="decimal"
+                    value={quickValueStr}
+                    onChange={(e) => setQuickValueStr(formatCurrencyInput(e.target.value))}
+                    placeholder="R$ 0,00"
+                    required
+                    autoFocus
+                  />
+                </div>
+
+                {preferences.modulo_abastecimento_detalhado && isPremium(user) && (!quickVehicleId || vehicles.find(v => v.id === quickVehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === quickVehicleId)?.fuel_type) && (
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível</label>
+                    <CustomSelect
+                      value={quickFuelType || ''}
+                      onChange={(val) => setQuickFuelType(val as FuelType)}
+                      options={[
+                        { value: 'gasolina', label: 'Gasolina' },
+                        { value: 'etanol', label: 'Etanol' },
+                        { value: 'diesel', label: 'Diesel' },
+                        { value: 'gnv', label: 'GNV' },
+                      ]}
+                      placeholder="Selecione"
+                    />
+                  </div>
+                )}
               </div>
-            )}
 
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
-              <Input
-                type="number"
-                inputMode="numeric"
-                value={quickKM}
-                onChange={(e) => {
-                  setQuickKM(e.target.value);
-                  setIsQuickOdometerManuallyEdited(true);
-                }}
-                placeholder="0"
-                required
-              />
-            </div>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Preço por Litro</label>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      value={quickPricePerLiterStr}
+                      onChange={(e) => setQuickPricePerLiterStr(formatCurrencyInput(e.target.value))}
+                      placeholder="R$ 0,00"
+                    />
+                  </div>
+                )}
 
-          {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
-            <div className="space-y-2 flex items-center pt-2">
-              <input
-                type="checkbox"
-                id="quickIsFullTank"
-                checked={quickIsFullTank}
-                onChange={(e) => setQuickIsFullTank(e.target.checked)}
-                className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
-              />
-              <label htmlFor="quickIsFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                Tanque Cheio? (Usado para calcular a média de consumo)
-              </label>
-            </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                  <Input
+                    type="number"
+                    inputMode="numeric"
+                    value={quickKM}
+                    onChange={(e) => {
+                      setQuickKM(e.target.value);
+                      setIsQuickOdometerManuallyEdited(true);
+                    }}
+                    placeholder="0"
+                    required
+                  />
+                </div>
+              </div>
+
+              {preferences.modulo_abastecimento_detalhado && isPremium(user) && (
+                <div className="space-y-2 flex items-center pt-2">
+                  <input
+                    type="checkbox"
+                    id="quickIsFullTank"
+                    checked={quickIsFullTank}
+                    onChange={(e) => setQuickIsFullTank(e.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                  />
+                  <label htmlFor="quickIsFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                    Tanque Cheio? (Usado para calcular a média de consumo)
+                  </label>
+                </div>
+              )}
+            </>
           )}
 
           <div className="pt-4">
@@ -1152,7 +1487,7 @@ export function Dashboard({
               disabled={quickLoading}
               className="w-full bg-[#F59E0B] hover:bg-[#D97706] text-white"
             >
-              {quickLoading ? 'Salvando...' : 'Confirmar Abastecimento'}
+              {quickLoading ? 'Salvando...' : (isQuickVehicleElectric ? 'Confirmar Recarga' : 'Confirmar Abastecimento')}
             </Button>
           </div>
         </form>

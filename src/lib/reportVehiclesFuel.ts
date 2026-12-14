@@ -2,6 +2,7 @@ import { isWithinInterval } from 'date-fns';
 import { FuelType, Lancamento, Vehicle, WorkShift } from '@/types';
 import { parseLocalDate } from '@/lib/utils';
 import { formatFuelTypeLabel } from '@/lib/reportExport';
+import { getEnergyLabels, isElectricFuel, isElectricVehicle } from '@/lib/vehicleEnergy';
 import {
   calculateWorkShiftDistance,
   calculateWorkShiftMinutes,
@@ -23,9 +24,14 @@ export interface RealFuelConsumptionSummary {
   byVehicle: Record<string, ConsumptionMetric>;
 }
 
+export type EnergyFleetScope = 'combustion' | 'electric' | 'mixed';
+
 export interface FuelSummaryCardItem {
   tipo: string;
   label: string;
+  isElectric: boolean;
+  unitShort: 'kWh' | 'L';
+  efficiencyUnit: 'km/kWh' | 'km/L';
   valor: number;
   litros: number;
   refuelCount: number;
@@ -37,8 +43,13 @@ export interface FuelSummaryCardItem {
 
 export interface FuelSummaryResult {
   cards: FuelSummaryCardItem[];
+  energyScope: EnergyFleetScope;
   totalValor: number;
   totalLitros: number;
+  totalCombustionValor: number;
+  totalCombustionLiters: number;
+  totalElectricValor: number;
+  totalElectricKwh: number;
   overallAvgPricePerLiter: number;
   overallRealKmPerLiter: number | null;
   overallConsumptionSource: ConsumptionSource;
@@ -49,6 +60,7 @@ export interface VehicleReportRow {
   vehicleId: string;
   nome: string;
   placa: string;
+  isElectric: boolean;
   receitas: number;
   despesas: number;
   saldo: number;
@@ -271,6 +283,10 @@ export function buildFuelSummaryCards(params: {
 
   let totalValor = 0;
   let totalLitros = 0;
+  let totalCombustionValor = 0;
+  let totalCombustionLiters = 0;
+  let totalElectricValor = 0;
+  let totalElectricKwh = 0;
 
   filteredLancamentos.forEach((l) => {
     if (l.tipo !== 'despesa') return;
@@ -278,7 +294,7 @@ export function buildFuelSummaryCards(params: {
     if (liters <= 0) return;
 
     const valor = Number(l.valor) || 0;
-    const fuelKey = l.fuel_type || 'Não especificado';
+    const fuelKey = l.fuel_type || (isElectricVehicle(l.vehicles) ? 'eletrico' : 'Não especificado');
 
     const existing = grouped.get(fuelKey) || { valor: 0, litros: 0, refuelCount: 0 };
     existing.valor += valor;
@@ -288,6 +304,13 @@ export function buildFuelSummaryCards(params: {
 
     totalValor += valor;
     totalLitros += liters;
+    if (isElectricFuel(fuelKey)) {
+      totalElectricValor += valor;
+      totalElectricKwh += liters;
+    } else {
+      totalCombustionValor += valor;
+      totalCombustionLiters += liters;
+    }
   });
 
   const cards: FuelSummaryCardItem[] = Array.from(grouped.entries())
@@ -300,10 +323,15 @@ export function buildFuelSummaryCards(params: {
         realKmPerLiter && realKmPerLiter > 0 && precoMedioPorLitro > 0
           ? precoMedioPorLitro / realKmPerLiter
           : null;
+      const isEvCard = isElectricFuel(tipo);
+      const labels = getEnergyLabels(isEvCard);
 
       return {
         tipo,
         label: tipo === 'Não especificado' ? 'Não especificado' : formatFuelTypeLabel(tipo as FuelType),
+        isElectric: isEvCard,
+        unitShort: labels.unitShort,
+        efficiencyUnit: labels.efficiencyUnit,
         valor: data.valor,
         litros: data.litros,
         refuelCount: data.refuelCount,
@@ -315,8 +343,21 @@ export function buildFuelSummaryCards(params: {
     })
     .sort((a, b) => b.valor - a.valor);
 
-  const overallAvgPricePerLiter = totalLitros > 0 ? totalValor / totalLitros : 0;
-  const overallRealKmPerLiter = consumption.overall.realKmPerLiter;
+  const hasElectric = cards.some((c) => c.isElectric);
+  const hasCombustion = cards.some((c) => !c.isElectric);
+  const energyScope: EnergyFleetScope =
+    hasElectric && hasCombustion ? 'mixed' : hasElectric ? 'electric' : 'combustion';
+
+  const overallAvgPricePerLiter =
+    energyScope === 'mixed'
+      ? 0
+      : totalLitros > 0
+        ? totalValor / totalLitros
+        : 0;
+  const overallRealKmPerLiter =
+    energyScope === 'mixed' ? null : consumption.overall.realKmPerLiter;
+  const overallConsumptionSource: ConsumptionSource =
+    energyScope === 'mixed' ? 'none' : consumption.overall.source;
   const overallFuelCostPerKm =
     overallRealKmPerLiter && overallRealKmPerLiter > 0 && overallAvgPricePerLiter > 0
       ? overallAvgPricePerLiter / overallRealKmPerLiter
@@ -324,11 +365,16 @@ export function buildFuelSummaryCards(params: {
 
   return {
     cards,
+    energyScope,
     totalValor,
     totalLitros,
+    totalCombustionValor,
+    totalCombustionLiters,
+    totalElectricValor,
+    totalElectricKwh,
     overallAvgPricePerLiter,
     overallRealKmPerLiter,
-    overallConsumptionSource: consumption.overall.source,
+    overallConsumptionSource,
     overallFuelCostPerKm,
   };
 }
@@ -368,6 +414,7 @@ export function buildVehicleReportRows(params: {
       vehicleId: string;
       nome: string;
       placa: string;
+      isElectric: boolean;
       receitas: number;
       despesas: number;
       lancamentoKm: number;
@@ -384,6 +431,7 @@ export function buildVehicleReportRows(params: {
         vehicleId,
         nome: meta?.name || 'Veículo',
         placa: meta?.plate || '',
+        isElectric: isElectricVehicle(meta),
         receitas: 0,
         despesas: 0,
         lancamentoKm: 0,
@@ -437,6 +485,7 @@ export function buildVehicleReportRows(params: {
         vehicleId: item.vehicleId,
         nome: item.nome,
         placa: item.placa,
+        isElectric: item.isElectric,
         receitas: item.receitas,
         despesas: item.despesas,
         saldo,

@@ -7,11 +7,18 @@ import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { formatCurrency, formatCurrencyInput, parseCurrency, isPremium, parseLocalDate } from '@/lib/utils';
 import { allocateRevenuesToShifts, getVehicleCurrentOdometer } from '@/lib/workShifts';
+import {
+  DEFAULT_EV_EFFICIENCY_KM_PER_KWH,
+  DEFAULT_EV_ENERGY_RATE,
+  isElectricFuel,
+  isElectricVehicle,
+} from '@/lib/vehicleEnergy';
+import { formatFuelTypeLabel } from '@/lib/reportExport';
 import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
-import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft } from 'lucide-react';
+import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap } from 'lucide-react';
 import { format } from 'date-fns';
 import { OnboardingGuide } from '@/components/onboarding-guide';
 import { useFeatures } from '@/contexts/FeatureContext';
@@ -41,6 +48,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   const [status, setStatus] = useState<'active' | 'sold' | 'deactivated'>('active');
   const [initialOdometer, setInitialOdometer] = useState('');
   const [fuelType, setFuelType] = useState<FuelType>('gasolina');
+  const [homeEnergyRateStr, setHomeEnergyRateStr] = useState('');
   
   // Rented specific
   const [contractValueStr, setContractValueStr] = useState('');
@@ -112,6 +120,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         setLoading(false);
         return;
       }
+      const parsedHomeEnergyRate = fuelType === 'eletrico' && homeEnergyRateStr ? parseCurrency(homeEnergyRateStr) : 0;
       const vehiclePayload = stripUndefined({
         name: truncateString(name, 100),
         plate: truncateString(plate, 20),
@@ -120,6 +129,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         status,
         initial_odometer: Math.max(0, Number(initialOdometer) || 0),
         fuel_type: fuelType,
+        home_energy_rate: fuelType === 'eletrico' && parsedHomeEnergyRate > 0 ? parsedHomeEnergyRate : null,
         contract_value: type === 'rented' ? parseCurrency(contractValueStr) : null,
         contract_start_date: type === 'rented' ? (contractStartDate || null) : null,
         contract_end_date: type === 'rented' ? (contractEndDate || null) : null,
@@ -193,6 +203,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     setStatus('active');
     setInitialOdometer('');
     setFuelType('gasolina');
+    setHomeEnergyRateStr('');
     setContractValueStr('');
     setContractStartDate('');
     setContractEndDate('');
@@ -212,6 +223,11 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     setStatus(vehicle.status || 'active');
     setInitialOdometer(vehicle.initial_odometer.toString());
     setFuelType(vehicle.fuel_type || 'gasolina');
+    setHomeEnergyRateStr(
+      vehicle.home_energy_rate !== undefined && vehicle.home_energy_rate !== null && vehicle.home_energy_rate > 0
+        ? formatCurrency(vehicle.home_energy_rate)
+        : '',
+    );
     
     if (vehicle.type === 'rented') {
       setContractValueStr(formatCurrency(vehicle.contract_value || 0));
@@ -495,9 +511,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         vKmLancamentos += Number(l.km_rodados);
       }
 
-      if (l.tipo === 'despesa' && l.fuel_liters && l.valor) {
+      if (l.tipo === 'despesa' && l.fuel_liters && l.fuel_liters > 0) {
         totalLiters += Number(l.fuel_liters);
-        totalFuelCost += Number(l.valor);
+        totalFuelCost += Number(l.valor || 0);
       }
     });
 
@@ -507,8 +523,11 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     }
 
     const vGanhoHora = vHours > 0 ? vReceitasTurno / vHours : 0;
-    const averageFuelPrice = totalLiters > 0 ? totalFuelCost / totalLiters : 5.50;
-    const averageKmL = Number(mediaKmL) > 0 ? Number(mediaKmL) : 10;
+    const isEv = isElectricVehicle(vehicle);
+    const fallbackRate = isEv ? (vehicle.home_energy_rate || DEFAULT_EV_ENERGY_RATE) : 5.50;
+    const fallbackEfficiency = isEv ? DEFAULT_EV_EFFICIENCY_KM_PER_KWH : 10;
+    const averageFuelPrice = totalLiters > 0 ? totalFuelCost / totalLiters : fallbackRate;
+    const averageKmL = Number(mediaKmL) > 0 ? Number(mediaKmL) : fallbackEfficiency;
     const estimatedFuelCost = (vOdometer / averageKmL) * averageFuelPrice;
 
     return {
@@ -722,7 +741,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível *</label>
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Combustível / Propulsão *</label>
                   <CustomSelect 
                     value={fuelType} 
                     onChange={(val) => setFuelType(val as FuelType)}
@@ -731,10 +750,31 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                       { value: 'etanol', label: 'Álcool / Etanol' },
                       { value: 'diesel', label: 'Diesel' },
                       { value: 'flex', label: 'Flex (Gasolina/Álcool)' },
-                      { value: 'gnv', label: 'GNV' }
+                      { value: 'gnv', label: 'GNV' },
+                      { value: 'eletrico', label: 'Elétrico (kWh)' }
                     ]}
                   />
                 </div>
+                {fuelType === 'eletrico' && (
+                  <div className="space-y-2 md:col-span-2 p-4 bg-emerald-50/70 dark:bg-emerald-950/20 rounded-xl border border-emerald-200/70 dark:border-emerald-800/40">
+                    <div className="flex items-center gap-2">
+                      <Zap className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        Tarifa Residencial (R$/kWh) — Opcional
+                      </label>
+                    </div>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Ex: R$ 0,90"
+                      value={homeEnergyRateStr}
+                      onChange={(e) => setHomeEnergyRateStr(formatCurrencyInput(e.target.value))}
+                    />
+                    <p className="text-xs text-emerald-700/80 dark:text-emerald-300/80">
+                      Se você recarrega em casa, informe o valor do kWh da sua conta de luz para pré-preencher o custo automático por recarga. Se preferir, pode deixar em branco.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {type === 'rented' && (
@@ -843,6 +883,12 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                       <span className={`px-2 py-1 rounded-md uppercase tracking-wider ${v.type === 'own' ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400' : 'bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400'}`}>
                         {v.type === 'own' ? 'Próprio' : 'Alugado'}
                       </span>
+                      {isElectricVehicle(v) && (
+                        <span className="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 px-2 py-1 rounded-md uppercase tracking-wider">
+                          <Zap className="h-3 w-3" />
+                          Elétrico
+                        </span>
+                      )}
                       {v.status === 'sold' && <span className="bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 px-2 py-1 rounded-md uppercase tracking-wider">Vendido</span>}
                       {v.status === 'deactivated' && <span className="bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 px-2 py-1 rounded-md uppercase tracking-wider">Desativado</span>}
                     </div>
@@ -956,7 +1002,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                           <p className="font-semibold text-gray-900 dark:text-gray-100">{Math.round(metrics.shiftOdometer).toLocaleString('pt-BR')} km</p>
                         </div>
                         <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
-                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Custo Combustível Estimado</p>
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
+                            {isElectricVehicle(v) ? 'Custo Energia Estimado' : 'Custo Combustível Estimado'}
+                          </p>
                           <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(metrics.shiftEstimatedFuelCost)}</p>
                         </div>
                       </div>
@@ -1010,13 +1058,17 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                       </div>
                       <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
                         <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Média Consumo</p>
-                        <p className="font-semibold text-gray-900 dark:text-gray-100">{metrics.mediaKmL} km/l</p>
+                        <p className="font-semibold text-gray-900 dark:text-gray-100">
+                          {metrics.mediaKmL} {isElectricVehicle(v) ? 'km/kWh' : 'km/l'}
+                        </p>
                         {Object.entries(metrics.consumptionByFuelType).map(([type, data]) => {
                           if (data.litros > 0 && data.km > 0 && type !== 'unknown') {
                             const avg = (data.km / data.litros).toFixed(2);
+                            const unit = isElectricFuel(type) ? 'km/kWh' : 'km/l';
+                            const label = formatFuelTypeLabel(type as FuelType);
                             return (
-                              <p key={type} className="text-[10px] text-gray-500 dark:text-gray-400 mt-1 capitalize">
-                                {type}: {avg} km/l
+                              <p key={type} className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
+                                {label === '-' ? type : label}: {avg} {unit}
                               </p>
                             );
                           }
@@ -1024,8 +1076,15 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                         })}
                       </div>
                       <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Gasto Combustível</p>
+                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
+                          {isElectricVehicle(v) ? 'Gasto com Recargas' : 'Gasto Combustível'}
+                        </p>
                         <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(metrics.totalCombustivel)}</p>
+                        {isElectricVehicle(v) && v.home_energy_rate !== undefined && v.home_energy_rate > 0 && (
+                          <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1">
+                            Tarifa casa: {formatCurrency(v.home_energy_rate)}/kWh
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>

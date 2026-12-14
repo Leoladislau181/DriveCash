@@ -6,8 +6,8 @@ import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { truncateString } from '@/lib/firestoreHelpers';
-import { Car, Bike, Truck, Tag, User as UserIcon, ChevronRight, CheckCircle2, Info, ArrowRight } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { Car, Bike, Truck, Tag, User as UserIcon, ChevronRight, CheckCircle2, Info, ArrowRight, Zap } from 'lucide-react';
+import { cn, formatCurrencyInput, parseCurrency } from '@/lib/utils';
 
 interface WelcomeWizardProps {
   user: User;
@@ -35,6 +35,7 @@ export function WelcomeWizard({ user, vehicles, categorias, refetch, onUserUpdat
   const [vehicleCategory, setVehicleCategory] = useState<'car' | 'motorcycle' | 'truck' | 'other'>('car');
   const [ownershipType, setOwnershipType] = useState<'own' | 'rented'>('own');
   const [fuelType, setFuelType] = useState<FuelType>('gasolina');
+  const [homeEnergyRateStr, setHomeEnergyRateStr] = useState('');
 
   useEffect(() => {
     if (step === 1 && user.nome && user.nome !== '') {
@@ -80,6 +81,7 @@ export function WelcomeWizard({ user, vehicles, categorias, refetch, onUserUpdat
     setLoading(true);
     setError(null);
     try {
+      const parsedHomeEnergyRate = fuelType === 'eletrico' && homeEnergyRateStr ? parseCurrency(homeEnergyRateStr) : 0;
       try {
         await addDoc(
           collection(db, 'vehicles'),
@@ -92,6 +94,7 @@ export function WelcomeWizard({ user, vehicles, categorias, refetch, onUserUpdat
             type: ownershipType,
             vehicle_category: vehicleCategory,
             fuel_type: fuelType,
+            home_energy_rate: fuelType === 'eletrico' && parsedHomeEnergyRate > 0 ? parsedHomeEnergyRate : null,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }),
@@ -255,7 +258,7 @@ export function WelcomeWizard({ user, vehicles, categorias, refetch, onUserUpdat
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-black uppercase tracking-widest text-indigo-600 dark:text-indigo-400 ml-1">Tipo de Combustível</label>
+                    <label className="text-xs font-black uppercase tracking-widest text-indigo-600 dark:text-indigo-400 ml-1">Combustível / Energia</label>
                     <CustomSelect 
                       value={fuelType}
                       onChange={(val) => setFuelType(val as FuelType)}
@@ -264,10 +267,31 @@ export function WelcomeWizard({ user, vehicles, categorias, refetch, onUserUpdat
                         { value: 'etanol', label: 'Álcool / Etanol' },
                         { value: 'diesel', label: 'Diesel' },
                         { value: 'flex', label: 'Flex (Gasolina/Álcool)' },
-                        { value: 'gnv', label: 'GNV' }
+                        { value: 'gnv', label: 'GNV' },
+                        { value: 'eletrico', label: 'Elétrico (kWh)' }
                       ]}
                     />
                   </div>
+
+                  {fuelType === 'eletrico' && (
+                    <div className="space-y-1.5 p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/40">
+                      <label className="text-xs font-black uppercase tracking-widest text-emerald-700 dark:text-emerald-400 ml-1 flex items-center gap-1.5">
+                        <Zap className="h-3.5 w-3.5" />
+                        Tarifa Residencial R$/kWh (Opcional)
+                      </label>
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        value={homeEnergyRateStr}
+                        onChange={(e) => setHomeEnergyRateStr(formatCurrencyInput(e.target.value))}
+                        placeholder="Ex: R$ 0,90"
+                        className="h-11 rounded-xl bg-white dark:bg-gray-900 border-emerald-200 dark:border-emerald-800/50"
+                      />
+                      <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                        Para recargas em casa calculadas automaticamente. Pode deixar em branco se preferir.
+                      </p>
+                    </div>
+                  )}
                   
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-1.5">

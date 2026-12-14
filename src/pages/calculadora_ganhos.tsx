@@ -12,6 +12,12 @@ import { docToCalculatorGoal } from '@/lib/firestoreHelpers';
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, isWithinInterval, addDays, startOfDay, endOfDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { Modal } from '@/components/ui/modal';
+import {
+  DEFAULT_EV_EFFICIENCY_KM_PER_KWH,
+  DEFAULT_EV_ENERGY_RATE,
+  isElectricVehicle,
+  isEnergyExpenseCategoryName,
+} from '@/lib/vehicleEnergy';
 
 interface CalculadoraGanhosProps {
   user: User;
@@ -212,6 +218,12 @@ export function CalculadoraGanhos({
     };
   }, [calcVehicleId, calcDaysPerWeek, calcKmPerDay, calcProfitGoal, calcFuelPrice, calcConsumption, calcOtherFixed, vehicles, calcMode]);
 
+  const selectedCalcVehicle = useMemo(
+    () => vehicles.find((v) => v.id === calcVehicleId) || null,
+    [vehicles, calcVehicleId],
+  );
+  const isCalcVehicleElectric = isElectricVehicle(selectedCalcVehicle);
+
   // Auto-pull vehicle analysis when vehicle changes
   useEffect(() => {
     if (!calcVehicleId) return;
@@ -219,7 +231,9 @@ export function CalculadoraGanhos({
     const vehicle = vehicles.find(v => v.id === calcVehicleId);
     if (!vehicle) return;
 
-    // Find fuel entries for this vehicle
+    const isEv = isElectricVehicle(vehicle);
+
+    // Find fuel/energy entries for this vehicle
     const vLancamentos = lancamentos.filter(l => l.vehicle_id === calcVehicleId);
     const sortedFuelEntries = vLancamentos
       .filter(l => l.tipo === 'despesa' && l.fuel_liters && l.fuel_liters > 0 && l.odometer)
@@ -228,10 +242,16 @@ export function CalculadoraGanhos({
     const fuelEntries = [...sortedFuelEntries]
       .sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
 
+    let resolvedPriceApplied = false;
+    let resolvedConsumptionApplied = false;
+
     if (fuelEntries.length > 0) {
-      // Last fuel price
-      const lastPrice = fuelEntries[0].fuel_price_per_liter;
-      if (lastPrice) setCalcFuelPrice(formatCurrency(lastPrice));
+      // Last fuel/energy price
+      const pricedEntry = fuelEntries.find(l => l.fuel_price_per_liter && l.fuel_price_per_liter > 0);
+      if (pricedEntry?.fuel_price_per_liter) {
+        setCalcFuelPrice(formatCurrency(pricedEntry.fuel_price_per_liter));
+        resolvedPriceApplied = true;
+      }
 
       // Average consumption calculation
       let mediaKmL = '0.0';
@@ -265,6 +285,19 @@ export function CalculadoraGanhos({
 
       if (mediaKmL !== '0.0') {
         setCalcConsumption(mediaKmL.replace('.', ','));
+        resolvedConsumptionApplied = true;
+      }
+    }
+
+    if (isEv) {
+      if (!resolvedPriceApplied) {
+        const rate = vehicle.home_energy_rate && vehicle.home_energy_rate > 0
+          ? vehicle.home_energy_rate
+          : DEFAULT_EV_ENERGY_RATE;
+        setCalcFuelPrice(formatCurrency(rate));
+      }
+      if (!resolvedConsumptionApplied) {
+        setCalcConsumption(DEFAULT_EV_EFFICIENCY_KM_PER_KWH.toFixed(2).replace('.', ','));
       }
     }
 
@@ -432,7 +465,9 @@ export function CalculadoraGanhos({
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Preço Combustível (L)</label>
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {isCalcVehicleElectric ? 'Tarifa Energia (R$/kWh)' : 'Preço Combustível (L)'}
+                  </label>
                   <Input
                     type="text"
                     inputMode="decimal"
@@ -442,7 +477,9 @@ export function CalculadoraGanhos({
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Consumo (KM/L)</label>
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {isCalcVehicleElectric ? 'Consumo (KM/kWh)' : 'Consumo (KM/L)'}
+                  </label>
                   <Input
                     type="text"
                     inputMode="decimal"
@@ -491,7 +528,9 @@ export function CalculadoraGanhos({
                       <span className="font-semibold">{Math.round(calculatorResults.totalKm).toLocaleString('pt-BR')} KM</span>
                     </div>
                     <div className="flex justify-between text-sm">
-                      <span className="text-gray-500">Custo Combustível / {calcMode === 'weekly' ? 'Semana' : 'Mês'}</span>
+                      <span className="text-gray-500">
+                        {isCalcVehicleElectric ? 'Custo Energia' : 'Custo Combustível'} / {calcMode === 'weekly' ? 'Semana' : 'Mês'}
+                      </span>
                       <span className="font-semibold text-red-500">R$ {calculatorResults.fuelCost.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>
                     {!calculatorResults.isRented && (
@@ -506,7 +545,9 @@ export function CalculadoraGanhos({
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-500">Consumo Médio</span>
-                      <span className="font-semibold text-gray-700 dark:text-gray-300">{Number(calcConsumption.replace(',', '.')).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} KM/L</span>
+                      <span className="font-semibold text-gray-700 dark:text-gray-300">
+                        {Number(calcConsumption.replace(',', '.')).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {isCalcVehicleElectric ? 'KM/kWh' : 'KM/L'}
+                      </span>
                     </div>
                     <div className="pt-3 flex justify-between text-base font-bold border-t border-dashed border-gray-300 dark:border-gray-600">
                       <span className="text-gray-900 dark:text-white">Receita Necessária / {calcMode === 'weekly' ? 'Semana' : 'Mês'}</span>
@@ -718,7 +759,7 @@ export function CalculadoraGanhos({
               const realOtherExpenses = periodTransactions.filter(l => {
                 if (l.tipo !== 'despesa') return false;
                 const catName = l.categorias?.nome?.toLowerCase() || '';
-                return !(catName.includes('combust') || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
+                return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
               }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
               const realTotalCost = realFuelCost + realMaintCost + periodFixedCost + realOtherExpenses;
@@ -997,7 +1038,7 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
   const realOtherExpenses = periodTransactions.filter(l => {
     if (l.tipo !== 'despesa') return false;
     const catName = l.categorias?.nome?.toLowerCase() || '';
-    return !(catName.includes('combust') || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
+    return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
   }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
   const realTotalCost = (realKM * fuelCostPerKm) + (realKM * maintReservePerKm) + periodFixedCost + realOtherExpenses;
