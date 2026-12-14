@@ -4,6 +4,7 @@ import { auth, googleProvider } from '@/lib/firebase';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Clock, Car, Wrench, FileText, BarChart3, ShieldCheck, ArrowRight, Gift, Sparkles } from 'lucide-react';
+import { InstallPWAButton } from '@/components/InstallPWAButton';
 
 export function Auth() {
   const [loading, setLoading] = useState(false);
@@ -240,6 +241,8 @@ export function Auth() {
               </div>
             </CardContent>
           </Card>
+
+          <InstallPWAButton variant="compact" />
         </div>
       </div>
     </div>

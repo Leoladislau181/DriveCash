@@ -20,6 +20,7 @@ import { format, isWithinInterval, startOfMonth, endOfMonth, startOfWeek, endOfW
 import { ptBR } from 'date-fns/locale';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
+import { InstallPWAButton } from '@/components/InstallPWAButton';
 
 interface ConfiguracoesProps {
   categorias: Categoria[];
@@ -321,6 +322,8 @@ export function Configuracoes({
             </Button>
           </div>
         </Card>
+
+        <InstallPWAButton variant="menu" />
 
         {/* Botão de Sair Grande e Vermelho  */}
         <div className="pt-4">

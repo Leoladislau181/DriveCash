@@ -1,56 +1,31 @@
-import { useState, useEffect } from 'react';
+import { useSyncExternalStore } from 'react';
+import {
+  dismissIOSInstallGuide,
+  getPwaSnapshot,
+  subscribePwaState,
+  triggerPwaInstall,
+} from '@/lib/pwaPromptStore';
 
 /**
- * Hook to manage PWA installation prompt
+ * Hook to manage PWA installation prompt across Android/Desktop and iOS Safari
  */
 export function usePWA() {
-  const [installPrompt, setInstallPrompt] = useState<any>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const snapshot = useSyncExternalStore(
+    subscribePwaState,
+    getPwaSnapshot,
+    getPwaSnapshot,
+  );
 
-  useEffect(() => {
-    // Check if app is already installed
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-      setIsInstalled(true);
-    }
-
-    const handler = (e: any) => {
-      // Prevent the mini-infobar from appearing on mobile
-      e.preventDefault();
-      // Stash the event so it can be triggered later.
-      setInstallPrompt(e);
-    };
-
-    const appInstalledHandler = () => {
-      setIsInstalled(true);
-      setInstallPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handler);
-    window.addEventListener('appinstalled', appInstalledHandler);
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handler);
-      window.removeEventListener('appinstalled', appInstalledHandler);
-    };
-  }, []);
-
-  const handleInstall = async () => {
-    if (!installPrompt) return;
-
-    // Show the install prompt
-    installPrompt.prompt();
-
-    // Wait for the user to respond to the prompt
-    const { outcome } = await installPrompt.userChoice;
-    
-    if (outcome === 'accepted') {
-      setInstallPrompt(null);
-    }
-  };
+  const isInstallable = Boolean(snapshot.deferredPrompt) && !snapshot.isInstalled;
+  const isIOSInstallable = snapshot.isIOS && !snapshot.isInstalled && !snapshot.isIOSDismissed;
 
   return {
-    isInstallable: !!installPrompt && !isInstalled,
-    install: handleInstall,
-    isInstalled
+    isInstallable,
+    isIOSInstallable,
+    canInstall: isInstallable || isIOSInstallable,
+    isInstalled: snapshot.isInstalled,
+    isIOS: snapshot.isIOS,
+    install: triggerPwaInstall,
+    dismissIOS: dismissIOSInstallGuide,
   };
 }
