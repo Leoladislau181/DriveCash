@@ -211,3 +211,60 @@ export function isHistoryLockedForFreeUser(
 
   return { locked: false, featureName: '', message: '' };
 }
+
+export function countActiveReportFilters(
+  period: ReportPeriodState,
+  selectedVehicleId: string,
+  now: Date = new Date(),
+): number {
+  let count = 0;
+  if (period.filterType !== 'month' || !isSelectedMonthCurrent(period.selectedMonth, now)) {
+    count += 1;
+  }
+  if (selectedVehicleId && selectedVehicleId !== 'all') {
+    count += 1;
+  }
+  return count;
+}
+
+export function formatCompactPeriodLabel(
+  period: ReportPeriodState,
+  fallback: Date = new Date(),
+): string {
+  if (period.filterType === 'month') {
+    const base = parseMonthString(period.selectedMonth, fallback);
+    const shortMonth = format(base, 'MMM', { locale: ptBR }).replace('.', '');
+    return `${capitalizeFirst(shortMonth)}/${format(base, 'yyyy')}`;
+  }
+
+  if (period.filterType === 'year') {
+    const parsedYear = Number(period.selectedYear);
+    const safeYear =
+      Number.isFinite(parsedYear) && parsedYear >= 1970 && parsedYear <= 2100
+        ? parsedYear
+        : fallback.getFullYear();
+    return String(safeYear);
+  }
+
+  const { start, end } = getReportDateRange(period, fallback);
+  if (start.getFullYear() === end.getFullYear()) {
+    return `${format(start, 'dd/MM')} – ${format(end, 'dd/MM/yy')}`;
+  }
+  return `${format(start, 'dd/MM/yy')} – ${format(end, 'dd/MM/yy')}`;
+}
+
+export function formatCompactCurrencyAxisTick(value: number): string {
+  const numeric = Number(value) || 0;
+  const abs = Math.abs(numeric);
+  const sign = numeric < 0 ? '-' : '';
+  if (abs >= 1000) {
+    const thousands = abs / 1000;
+    const formatted =
+      thousands % 1 === 0
+        ? thousands.toFixed(0)
+        : thousands.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    return `${sign}R$ ${formatted}k`;
+  }
+  return `${sign}R$ ${Math.round(abs)}`;
+}
+

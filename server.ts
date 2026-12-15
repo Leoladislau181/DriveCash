@@ -22,8 +22,37 @@ async function startServer() {
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: "spa",
+      plugins: [
+        {
+          name: "disable-hmr-websocket",
+          enforce: "post",
+          transform(code, id) {
+            if (
+              id.endsWith("/vite/dist/client/client.mjs") ||
+              id.endsWith("\\vite\\dist\\client\\client.mjs")
+            ) {
+              return {
+                code: code
+                  .replaceAll(
+                    "await wsTransport.connect(handlers);",
+                    "/* HMR WebSocket disabled */"
+                  )
+                  .replace(
+                    "await wsTransport.disconnect();",
+                    "/* HMR WebSocket disabled */"
+                  )
+                  .replace(
+                    "wsTransport.send(data);",
+                    "/* HMR WebSocket disabled */"
+                  ),
+                map: null,
+              };
+            }
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {

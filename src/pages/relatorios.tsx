@@ -37,6 +37,7 @@ import {
   ReportFilterType,
   ReportPeriodState,
   ReportTabId,
+  formatCompactCurrencyAxisTick,
   getHeatmapMonthDate,
   getReportDateRange,
   getVisibleReportTabs,
@@ -101,7 +102,7 @@ function ReportKpiDelta({
   return (
     <p
       title={previousTitle}
-      className="mt-1.5 flex items-center gap-1 text-[11px] leading-tight tabular-nums min-w-0"
+      className="mt-1.5 hidden sm:flex items-center gap-1 text-[11px] leading-tight tabular-nums min-w-0"
     >
       <span className={`inline-flex items-center gap-0.5 font-semibold shrink-0 ${toneClass}`}>
         {direction === 'up' && <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />}
@@ -134,6 +135,9 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   const [exportLoading, setExportLoading] = useState(false);
   const [whatsAppCopied, setWhatsAppCopied] = useState(false);
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<{ date: Date; profit: number; revenue: number; expenses: number } | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
 
   const selectedDayDetail = useMemo(
     () =>
@@ -212,6 +216,12 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     if (window.innerWidth < 768) {
       setChartMonthsFilter(3);
     }
+    const handleResize = () => {
+      setIsMobileViewport(window.innerWidth < 640);
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
   }, []);
 
   const filteredLancamentos = useMemo(() => {
@@ -1572,7 +1582,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 >
                   {formatCurrency(stats.saldoAcumulado)}
                 </div>
-                <p className="mt-1.5 text-[11px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
+                <p className="mt-1.5 hidden sm:block text-[11px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
                   Até {format(periodRange.end, 'dd/MM/yyyy')}
                 </p>
               </CardContent>
@@ -1580,11 +1590,11 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           </div>
 
           <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
-            <div className="px-5 py-3 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <div className="px-4 sm:px-5 py-3 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
               <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
                 Eficiência e Indicadores por KM
               </h2>
-              <span className="text-xs text-gray-400 dark:text-gray-500 tabular-nums">
+              <span className="hidden sm:inline text-xs text-gray-400 dark:text-gray-500 tabular-nums">
                 Comparativo com {previousRange.label}
               </span>
             </div>
@@ -1736,18 +1746,34 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 )}
               </div>
             </CardHeader>
-            <CardContent className="pt-6">
-              <div className="h-[300px] w-full bg-white dark:bg-gray-900 rounded-lg" ref={chartRef}>
+            <CardContent className="pt-4 sm:pt-6 px-3 sm:px-6">
+              <div className="h-[220px] sm:h-[300px] w-full bg-white dark:bg-gray-900 rounded-lg" ref={chartRef}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} margin={{ top: 16, right: 24, left: 12, bottom: 5 }}>
+                  <BarChart
+                    data={chartData}
+                    margin={
+                      isMobileViewport
+                        ? { top: 10, right: 6, left: -12, bottom: 0 }
+                        : { top: 16, right: 24, left: 12, bottom: 5 }
+                    }
+                  >
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
-                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 12 }} dy={10} />
-                    <YAxis
+                    <XAxis
+                      dataKey="name"
                       axisLine={false}
                       tickLine={false}
-                      tickFormatter={(value) => formatCurrency(value)}
-                      tick={{ fill: '#6b7280', fontSize: 12 }}
-                      dx={-8}
+                      tick={{ fill: '#6b7280', fontSize: isMobileViewport ? 11 : 12 }}
+                      dy={8}
+                    />
+                    <YAxis
+                      width={isMobileViewport ? 56 : 76}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(value) =>
+                        isMobileViewport ? formatCompactCurrencyAxisTick(value) : formatCurrency(value)
+                      }
+                      tick={{ fill: '#6b7280', fontSize: isMobileViewport ? 11 : 12 }}
+                      dx={isMobileViewport ? -2 : -8}
                     />
                     <Tooltip
                       formatter={(value: number) => formatCurrency(value)}
@@ -1762,7 +1788,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                       itemStyle={{ color: '#111827' }}
                       labelStyle={{ color: '#111827', fontWeight: 'bold', marginBottom: '6px' }}
                     />
-                    <Legend iconType="circle" wrapperStyle={{ paddingTop: '16px' }} />
+                    <Legend iconType="circle" wrapperStyle={{ paddingTop: isMobileViewport ? '10px' : '16px', fontSize: isMobileViewport ? '12px' : '13px' }} />
                     <Bar dataKey="Receitas" fill="#059568" radius={[6, 6, 0, 0]} maxBarSize={50} />
                     <Bar dataKey="Despesas" fill="#EF4444" radius={[6, 6, 0, 0]} maxBarSize={50} />
                   </BarChart>
@@ -1793,23 +1819,23 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="pt-5">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+              <CardContent className="pt-4 sm:pt-5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+                  <div className="p-3.5 sm:p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Total Quilômetros</p>
-                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                    <p className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
                       {Math.round(stats.pessoalKmTotal).toLocaleString('pt-BR')} km
                     </p>
                   </div>
-                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                  <div className="p-3.5 sm:p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Custo Total</p>
-                    <p className="text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+                    <p className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
                       {formatCurrency(stats.pessoalTotal)}
                     </p>
                   </div>
-                  <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
+                  <div className="col-span-2 sm:col-span-1 p-3.5 sm:p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Média por KM</p>
-                    <p className="text-xl font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                    <p className="text-lg sm:text-xl font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
                       {stats.pessoalKmTotal > 0
                         ? formatCurrency(stats.pessoalTotal / stats.pessoalKmTotal)
                         : 'R$ 0,00'}
@@ -2025,7 +2051,92 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               </CardContent>
             ) : (
               <CardContent className="p-0">
-                <div className="overflow-x-auto">
+                {/* Mobile Stacked Cards */}
+                <div className="sm:hidden divide-y divide-gray-100 dark:divide-gray-800">
+                  {vehicleRows.map((v) => {
+                    const metaParts = [
+                      v.placa || null,
+                      v.realKmPerLiter
+                        ? `${v.realKmPerLiter.toLocaleString('pt-BR', {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 2,
+                          })} ${getEnergyLabels(v.isElectric).efficiencyUnit}`
+                        : null,
+                    ].filter(Boolean);
+
+                    return (
+                      <div
+                        key={`mobile-${v.vehicleId}`}
+                        className={`p-4 space-y-3 ${
+                          v.isMostProfitable ? 'bg-emerald-50/40 dark:bg-emerald-950/15' : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                                {v.nome}
+                              </span>
+                              {v.isMostProfitable && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100/80 dark:bg-emerald-900/50 text-[11px] font-semibold text-[#059568] dark:text-[#10B981]">
+                                  <Award className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>Mais rentável</span>
+                                </span>
+                              )}
+                            </div>
+                            {metaParts.length > 0 && (
+                              <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5">
+                                {metaParts.join(' · ')}
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-[11px] text-gray-400 dark:text-gray-500">Saldo</p>
+                            <p
+                              className={`text-sm font-bold tabular-nums ${
+                                v.saldo >= 0
+                                  ? 'text-[#059568] dark:text-[#10B981]'
+                                  : 'text-[#EF4444] dark:text-[#F87171]'
+                              }`}
+                            >
+                              {formatCurrency(v.saldo)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-xs tabular-nums">
+                          <div>
+                            <p className="text-[11px] text-gray-400 dark:text-gray-500">Receitas</p>
+                            <p className="font-semibold text-[#059568] dark:text-[#10B981]">
+                              {formatCurrency(v.receitas)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-gray-400 dark:text-gray-500">Despesas</p>
+                            <p className="font-semibold text-[#EF4444] dark:text-[#F87171]">
+                              {formatCurrency(v.despesas)}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-[11px] text-gray-400 dark:text-gray-500">
+                              {v.totalMinutes > 0 ? 'Lucro/Hora' : 'KM Rodados'}
+                            </p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">
+                              {v.totalMinutes > 0
+                                ? `${formatCurrency(v.lucroPorHora)}/h`
+                                : v.kmRodados > 0
+                                  ? `${Math.round(v.kmRodados).toLocaleString('pt-BR')} km`
+                                  : '—'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Full Table */}
+                <div className="hidden sm:block overflow-x-auto">
                   <table className="w-full text-left text-sm text-gray-600 dark:text-gray-300">
                     <thead className="bg-gray-50/80 dark:bg-gray-800/50 text-[11px] uppercase tracking-wider font-semibold text-gray-500 dark:text-gray-400">
                       <tr>

@@ -185,4 +185,46 @@ describe('Relatorios custom period filter', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Personalizado' }));
     expect(screen.getByText(/Período Personalizado/i)).toBeTruthy();
   });
+
+  it('opens mobile filter bottom sheet, applies period and vehicle filters, updates badge count, and resets cleanly', () => {
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={lancamentos}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={workShifts}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    const openFiltersBtn = screen.getByRole('button', { name: 'Abrir filtros' });
+    fireEvent.click(openFiltersBtn);
+
+    const dialog = screen.getByRole('dialog', { name: 'Filtrar relatórios' });
+    expect(dialog).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ano inteiro' }));
+    const vehicleSelect = screen.getByLabelText('Veículo') as HTMLSelectElement;
+    fireEvent.change(vehicleSelect, { target: { value: 'v1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar filtros' }));
+
+    expect(screen.queryByRole('dialog', { name: 'Filtrar relatórios' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Abrir filtros (2 ativos)' })).toBeTruthy();
+
+    // Expand & collapse accountant breakdown on mobile
+    const detailsToggle = screen.getByRole('button', { name: /Ver detalhamento por categoria/i });
+    expect(detailsToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(detailsToggle);
+    expect(
+      screen.getByRole('button', { name: /Ocultar detalhamento por categoria/i }).getAttribute('aria-expanded'),
+    ).toBe('true');
+
+    // Reopen sheet and reset filters
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir filtros (2 ativos)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Limpar' }));
+    expect(screen.getByRole('button', { name: 'Abrir filtros' })).toBeTruthy();
+  });
 });

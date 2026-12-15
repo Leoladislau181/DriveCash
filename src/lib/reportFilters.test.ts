@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { format } from 'date-fns';
 import {
+  countActiveReportFilters,
+  formatCompactCurrencyAxisTick,
+  formatCompactPeriodLabel,
   getHeatmapMonthDate,
   getReportDateRange,
   getVisibleReportTabs,
@@ -145,5 +148,33 @@ describe('reportFilters', () => {
     expect(isHistoryLockedForFreeUser(year, false, refNow).locked).toBe(true);
     expect(isHistoryLockedForFreeUser(custom, false, refNow).locked).toBe(true);
     expect(isHistoryLockedForFreeUser(year, true, refNow).locked).toBe(false);
+  });
+
+  it('counts active mobile filters and formats compact labels and chart ticks', () => {
+    const defaultPeriod = {
+      filterType: 'month' as const,
+      selectedMonth: '2026-12',
+      selectedYear: '2026',
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+    };
+    expect(countActiveReportFilters(defaultPeriod, 'all', refNow)).toBe(0);
+    expect(countActiveReportFilters(defaultPeriod, 'v1', refNow)).toBe(1);
+    expect(countActiveReportFilters({ ...defaultPeriod, selectedMonth: '2026-11' }, 'v1', refNow)).toBe(2);
+    expect(countActiveReportFilters({ ...defaultPeriod, filterType: 'year' }, 'all', refNow)).toBe(1);
+
+    expect(formatCompactPeriodLabel(defaultPeriod, refNow)).toBe('Dez/2026');
+    expect(formatCompactPeriodLabel({ ...defaultPeriod, filterType: 'year', selectedYear: '2025' }, refNow)).toBe('2025');
+    expect(
+      formatCompactPeriodLabel(
+        { ...defaultPeriod, filterType: 'custom', startDate: '2026-10-01', endDate: '2026-10-15' },
+        refNow,
+      ),
+    ).toBe('01/10 – 15/10/26');
+
+    expect(formatCompactCurrencyAxisTick(0)).toBe('R$ 0');
+    expect(formatCompactCurrencyAxisTick(500)).toBe('R$ 500');
+    expect(formatCompactCurrencyAxisTick(2000)).toBe('R$ 2k');
+    expect(formatCompactCurrencyAxisTick(1500)).toBe('R$ 1,5k');
   });
 });
