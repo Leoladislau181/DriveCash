@@ -2,6 +2,7 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import dotenv from "dotenv";
+import { getPwaManifest, isIOSUserAgent } from "./src/lib/pwaManifest";
 
 dotenv.config();
 
@@ -12,6 +13,17 @@ async function startServer() {
 
   // Middleware to parse JSON bodies
   app.use(express.json({ limit: "10mb" }));
+
+  // Dynamic Web App Manifest: keep standalone for Android/Desktop, use browser mode on iOS
+  // so Home Screen shortcuts open in Safari and preserve Firebase Auth sessionStorage.
+  app.get("/manifest.webmanifest", (req, res) => {
+    const userAgent = req.headers["user-agent"] || "";
+    const displayMode = isIOSUserAgent(userAgent) ? "browser" : "standalone";
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Vary", "User-Agent");
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json(getPwaManifest(displayMode));
+  });
 
   // API Routes
   app.get("/api/health", (req, res) => {

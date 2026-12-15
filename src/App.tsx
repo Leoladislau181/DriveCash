@@ -16,6 +16,7 @@ import { ShieldAlert, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AnnouncementBanner } from '@/components/announcement-banner';
 import { useAppSettings } from '@/hooks/useAppSettings';
+import { safeSessionStorageGet, safeSessionStorageRemove } from '@/lib/safeStorage';
 import {
   APP_SETTINGS_DOC_ID,
   BANNER_DISMISS_STORAGE_KEY,
@@ -63,10 +64,10 @@ export default function App() {
       }
 
       try {
-        const refCode = sessionStorage.getItem('drivecash_referred_by');
+        const refCode = safeSessionStorageGet('drivecash_referred_by');
         const profile = await ensureUserProfile(firebaseUser, refCode);
         if (refCode) {
-          sessionStorage.removeItem('drivecash_referred_by');
+          safeSessionStorageRemove('drivecash_referred_by');
         }
 
         // Check and redeem any newly eligible referral rewards using configured bonus days

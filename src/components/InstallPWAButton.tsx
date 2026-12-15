@@ -92,7 +92,9 @@ export function InstallPWAButton({ variant = 'banner' }: InstallPWAButtonProps) 
                 Instalar no aparelho
               </p>
               <p className="text-xs text-gray-600 dark:text-gray-400">
-                Acesso direto pela tela inicial, sem abrir o navegador.
+                {isInstallable
+                  ? 'Acesso direto pela tela inicial, sem abrir o navegador.'
+                  : 'Adicione um atalho na tela inicial para abrir rápido com 1 toque.'}
               </p>
             </div>
           </div>
@@ -160,6 +162,10 @@ export function InstallPWAButton({ variant = 'banner' }: InstallPWAButtonProps) 
               </div>
             </div>
           </div>
+
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            O atalho abrirá pelo Safari para garantir compatibilidade total com o login Google no iOS.
+          </p>
 
           <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
             <Button
