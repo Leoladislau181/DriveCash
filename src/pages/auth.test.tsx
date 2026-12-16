@@ -5,9 +5,19 @@ import { Auth } from './auth';
 import { resetPwaStoreForTests } from '@/lib/pwaPromptStore';
 
 const signInWithPopupMock = vi.fn();
+const signInWithEmailAndPasswordMock = vi.fn();
+const createUserWithEmailAndPasswordMock = vi.fn();
+const sendEmailVerificationMock = vi.fn();
+const sendPasswordResetEmailMock = vi.fn();
+const updateProfileMock = vi.fn();
 
 vi.mock('firebase/auth', () => ({
   signInWithPopup: (...args: unknown[]) => signInWithPopupMock(...args),
+  signInWithEmailAndPassword: (...args: unknown[]) => signInWithEmailAndPasswordMock(...args),
+  createUserWithEmailAndPassword: (...args: unknown[]) => createUserWithEmailAndPasswordMock(...args),
+  sendEmailVerification: (...args: unknown[]) => sendEmailVerificationMock(...args),
+  sendPasswordResetEmail: (...args: unknown[]) => sendPasswordResetEmailMock(...args),
+  updateProfile: (...args: unknown[]) => updateProfileMock(...args),
 }));
 
 vi.mock('@/lib/firebase', () => ({
@@ -31,9 +41,14 @@ function mockMatchMedia(standalone: boolean) {
   });
 }
 
-describe('Auth page iOS & sessionStorage protection', () => {
+describe('Auth page iOS, Google & Email/Password flows', () => {
   beforeEach(() => {
     signInWithPopupMock.mockReset();
+    signInWithEmailAndPasswordMock.mockReset();
+    createUserWithEmailAndPasswordMock.mockReset();
+    sendEmailVerificationMock.mockReset();
+    sendPasswordResetEmailMock.mockReset();
+    updateProfileMock.mockReset();
     resetPwaStoreForTests();
     mockMatchMedia(false);
     Object.defineProperty(window.navigator, 'userAgent', {
@@ -117,5 +132,71 @@ describe('Auth page iOS & sessionStorage protection', () => {
     expect(screen.getByText('JOAO1234')).toBeTruthy();
     const safariLink = screen.getByRole('link', { name: /Abrir no Safari para entrar/i }) as HTMLAnchorElement;
     expect(safariLink.getAttribute('href')).toContain('/?ref=JOAO1234');
+  });
+
+  it('validates signup password mismatch before calling Firebase', async () => {
+    render(<Auth />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }));
+    fireEvent.change(screen.getByLabelText('Nome completo'), { target: { value: 'João Motorista' } });
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'joao@example.com' } });
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: '123456' } });
+    fireEvent.change(screen.getByLabelText('Confirmar senha'), { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar conta com e-mail' }));
+
+    expect(screen.getByText('As senhas não coincidem.')).toBeTruthy();
+    expect(createUserWithEmailAndPasswordMock).not.toHaveBeenCalled();
+  });
+
+  it('creates account with email/password, saves displayName, and sends verification email', async () => {
+    const fakeUser = { uid: 'u-email-1', email: 'joao@example.com' };
+    createUserWithEmailAndPasswordMock.mockResolvedValueOnce({ user: fakeUser });
+    updateProfileMock.mockResolvedValueOnce(undefined);
+    sendEmailVerificationMock.mockResolvedValueOnce(undefined);
+
+    render(<Auth />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }));
+    fireEvent.change(screen.getByLabelText('Nome completo'), { target: { value: 'João Motorista' } });
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: ' joao@example.com ' } });
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'segredo123' } });
+    fireEvent.change(screen.getByLabelText('Confirmar senha'), { target: { value: 'segredo123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar conta com e-mail' }));
+
+    await waitFor(() => {
+      expect(createUserWithEmailAndPasswordMock).toHaveBeenCalledWith({}, 'joao@example.com', 'segredo123');
+      expect(updateProfileMock).toHaveBeenCalledWith(fakeUser, { displayName: 'João Motorista' });
+      expect(sendEmailVerificationMock).toHaveBeenCalledWith(fakeUser);
+    });
+  });
+
+  it('signs in with email/password and shows clear guidance if provider is disabled in Firebase Console', async () => {
+    signInWithEmailAndPasswordMock.mockRejectedValueOnce({ code: 'auth/operation-not-allowed' });
+
+    render(<Auth />);
+
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'teste@example.com' } });
+    fireEvent.change(screen.getByLabelText('Senha'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar com e-mail' }));
+
+    await waitFor(() => {
+      expect(signInWithEmailAndPasswordMock).toHaveBeenCalledWith({}, 'teste@example.com', '123456');
+      expect(screen.getByText(/ainda não está ativado no Console do Firebase/i)).toBeTruthy();
+    });
+  });
+
+  it('sends password reset email when user requests recovery', async () => {
+    sendPasswordResetEmailMock.mockResolvedValueOnce(undefined);
+
+    render(<Auth />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Esqueci minha senha' }));
+    fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: 'recuperar@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar link de recuperação' }));
+
+    await waitFor(() => {
+      expect(sendPasswordResetEmailMock).toHaveBeenCalledWith({}, 'recuperar@example.com');
+      expect(screen.getByText(/Enviamos um link para redefinir sua senha/i)).toBeTruthy();
+    });
   });
 });

@@ -1,7 +1,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
+} from 'firebase/auth';
 import { auth, googleProvider } from '@/lib/firebase';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import {
   Clock,
@@ -17,6 +25,12 @@ import {
   Copy,
   Check,
   AlertTriangle,
+  Mail,
+  Lock,
+  Eye,
+  EyeOff,
+  User as UserIcon,
+  CheckCircle2,
 } from 'lucide-react';
 import { InstallPWAButton } from '@/components/InstallPWAButton';
 import { detectIOSDevice, detectStandaloneMode } from '@/lib/pwaPromptStore';
@@ -27,10 +41,19 @@ import {
   safeSessionStorageSet,
 } from '@/lib/safeStorage';
 import { buildReferralUrl } from '@/lib/referralShare';
+import { EmailAuthMode, translateFirebaseAuthError, validateEmailPasswordForm } from '@/lib/authErrors';
 
 export function Auth() {
   const [loading, setLoading] = useState(false);
+  const [emailLoading, setEmailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<EmailAuthMode>('signin');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [referredBy, setReferredBy] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -120,31 +143,71 @@ export function Auth() {
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setError(null);
+    setSuccessMsg(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err: any) {
-      const code = err?.code || '';
-      const messageLower = String(err?.message || '').toLowerCase();
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setError('Login cancelado. Clique novamente para continuar.');
-      } else if (code === 'auth/popup-blocked') {
-        setError('O navegador bloqueou a janela de login. Permita pop-ups e tente novamente.');
-      } else if (
-        code === 'auth/web-storage-unsupported' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        messageLower.includes('sessionstorage') ||
-        messageLower.includes('initial state')
-      ) {
-        setError(
-          'Não foi possível salvar os dados temporários de login neste navegador (sessionStorage bloqueado). No iPhone/iPad, abra o DriveCash diretamente no Safari em modo normal.',
-        );
-      } else if (code === 'auth/unauthorized-domain') {
-        setError('Domínio ainda não autorizado no Firebase Authentication. Adicione este domínio em Domínios Autorizados no Console do Firebase.');
-      } else {
-        setError(err?.message || 'Erro ao autenticar com o Google. Tente novamente.');
-      }
+      setError(translateFirebaseAuthError(err));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleModeSwitch = (nextMode: EmailAuthMode) => {
+    setAuthMode(nextMode);
+    setError(null);
+    setSuccessMsg(null);
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+
+    const check = validateEmailPasswordForm({
+      mode: authMode,
+      name: fullName,
+      email,
+      password,
+      confirmPassword,
+    });
+    if ('error' in check) {
+      setError(check.error);
+      return;
+    }
+
+    const cleanEmail = email.trim();
+    setEmailLoading(true);
+    try {
+      if (authMode === 'reset') {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        setSuccessMsg('Enviamos um link para redefinir sua senha. Confira sua caixa de entrada e a pasta de spam.');
+        return;
+      }
+
+      if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        const cleanName = fullName.trim().slice(0, 120);
+        if (cleanName) {
+          try {
+            await updateProfile(cred.user, { displayName: cleanName });
+          } catch {
+            // Non-blocking profile display name update
+          }
+        }
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // User can resend from EmailVerificationScreen
+        }
+        return;
+      }
+
+      await signInWithEmailAndPassword(auth, cleanEmail, password);
+    } catch (err) {
+      setError(translateFirebaseAuthError(err));
+    } finally {
+      setEmailLoading(false);
     }
   };
 
@@ -231,7 +294,7 @@ export function Auth() {
               Acesse sua conta
             </h2>
             <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-              Entre com segurança usando sua conta Google para gerenciar suas finanças e veículos.
+              Entre ou crie sua conta com e-mail e senha ou usando sua conta Google.
             </p>
           </div>
 
@@ -260,13 +323,175 @@ export function Auth() {
           )}
 
           <Card className="border border-gray-100 dark:border-gray-800 shadow-xl bg-white dark:bg-gray-900 rounded-2xl overflow-hidden">
-            <CardContent className="p-6 sm:p-8 space-y-6">
+            <CardContent className="p-6 sm:p-8 space-y-5">
+              {/* Mode Toggle */}
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-gray-100 dark:bg-gray-800">
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('signin')}
+                  className={`py-2 text-sm font-semibold rounded-lg transition-all ${
+                    authMode !== 'signup'
+                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-sm'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  }`}
+                >
+                  Entrar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('signup')}
+                  className={`py-2 text-sm font-semibold rounded-lg transition-all ${
+                    authMode === 'signup'
+                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-white shadow-sm'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  }`}
+                >
+                  Criar conta
+                </button>
+              </div>
+
               {error && (
-                <div className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 text-sm text-red-600 dark:text-red-400 border border-red-100 dark:border-red-800 flex items-center gap-3">
-                  <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+                <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-900/20 text-xs sm:text-sm text-red-600 dark:text-red-400 border border-red-100 dark:border-red-800 flex items-start gap-2.5">
+                  <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse shrink-0 mt-1.5" />
                   <span>{error}</span>
                 </div>
               )}
+
+              {successMsg && (
+                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-xs sm:text-sm text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-start gap-2.5">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{successMsg}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleEmailAuthSubmit} className="space-y-3.5">
+                {authMode === 'signup' && (
+                  <div className="space-y-1">
+                    <label htmlFor="auth-name" className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Nome completo
+                    </label>
+                    <div className="relative">
+                      <UserIcon className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        id="auth-name"
+                        type="text"
+                        autoComplete="name"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Como quer ser chamado"
+                        className="pl-9 h-11"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label htmlFor="auth-email" className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                    E-mail
+                  </label>
+                  <div className="relative">
+                    <Mail className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Input
+                      id="auth-email"
+                      type="email"
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="seu@email.com"
+                      className="pl-9 h-11"
+                    />
+                  </div>
+                </div>
+
+                {authMode !== 'reset' && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="auth-password" className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                        Senha
+                      </label>
+                      {authMode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => handleModeSwitch('reset')}
+                          className="text-xs font-medium text-amber-600 hover:text-amber-700 dark:text-amber-400"
+                        >
+                          Esqueci minha senha
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Lock className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        id="auth-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Mínimo 6 caracteres"
+                        className="pl-9 pr-10 h-11"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {authMode === 'signup' && (
+                  <div className="space-y-1">
+                    <label htmlFor="auth-confirm-password" className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Confirmar senha
+                    </label>
+                    <div className="relative">
+                      <Lock className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        id="auth-confirm-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repita a senha"
+                        className="pl-9 h-11"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={emailLoading || loading}
+                  className="w-full h-11 text-sm font-bold bg-gray-900 hover:bg-gray-800 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-xl"
+                >
+                  {emailLoading
+                    ? 'Aguarde...'
+                    : authMode === 'signup'
+                      ? 'Criar conta com e-mail'
+                      : authMode === 'reset'
+                        ? 'Enviar link de recuperação'
+                        : 'Entrar com e-mail'}
+                </Button>
+
+                {authMode === 'reset' && (
+                  <button
+                    type="button"
+                    onClick={() => handleModeSwitch('signin')}
+                    className="w-full text-center text-xs font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400"
+                  >
+                    Voltar para o login
+                  </button>
+                )}
+              </form>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-gray-200 dark:border-gray-800" />
+                <span className="shrink mx-3 text-xs font-medium uppercase text-gray-400">ou</span>
+                <div className="flex-grow border-t border-gray-200 dark:border-gray-800" />
+              </div>
 
               {iosEnvironment.isIOSStandalone || iosEnvironment.isIOSInApp ? (
                 <div className="space-y-4">

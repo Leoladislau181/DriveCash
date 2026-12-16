@@ -1,11 +1,12 @@
 import React, { useState, useEffect, Suspense, useCallback } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { docToProfile, ensureUserProfile, redeemEligibleReferrals } from '@/lib/firestoreHelpers';
 import { User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
 import { Auth } from '@/pages/auth';
+import { EmailVerificationScreen } from '@/components/email-verification-screen';
 import { Layout } from '@/components/layout';
 import { useFinanceData } from '@/hooks/useFinanceData';
 import { ThemeProvider } from '@/components/theme-provider';
@@ -53,44 +54,58 @@ const TurnosPage = React.lazy(() => import('@/pages/turnos_page').then((m) => ({
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
+  const [unverifiedUser, setUnverifiedUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  const completeUserLogin = useCallback(async (firebaseUser: FirebaseUser) => {
+    const refCode = safeSessionStorageGet('drivecash_referred_by');
+    const profile = await ensureUserProfile(firebaseUser, refCode);
+    if (refCode) {
+      safeSessionStorageRemove('drivecash_referred_by');
+    }
+
+    // Check and redeem any newly eligible referral rewards using configured bonus days
+    try {
+      let bonusDays = 30;
+      try {
+        const settingsSnap = await getDoc(doc(db, 'app_settings', APP_SETTINGS_DOC_ID));
+        if (settingsSnap.exists()) {
+          bonusDays = docToAppSettings(settingsSnap.data()).referral_bonus_days;
+        }
+      } catch {
+        // Fallback to default 30 days
+      }
+      const rewardRes = await redeemEligibleReferrals(profile, bonusDays);
+      if (rewardRes.redeemedCount > 0 && rewardRes.updatedPremiumUntil) {
+        profile.premium_until = rewardRes.updatedPremiumUntil;
+      }
+    } catch {
+      // Non-blocking on login
+    }
+
+    setUnverifiedUser(null);
+    setUser(profile);
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!firebaseUser) {
+        setUnverifiedUser(null);
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!firebaseUser.emailVerified) {
+        setUnverifiedUser(firebaseUser);
         setUser(null);
         setAuthReady(true);
         return;
       }
 
       try {
-        const refCode = safeSessionStorageGet('drivecash_referred_by');
-        const profile = await ensureUserProfile(firebaseUser, refCode);
-        if (refCode) {
-          safeSessionStorageRemove('drivecash_referred_by');
-        }
-
-        // Check and redeem any newly eligible referral rewards using configured bonus days
-        try {
-          let bonusDays = 30;
-          try {
-            const settingsSnap = await getDoc(doc(db, 'app_settings', APP_SETTINGS_DOC_ID));
-            if (settingsSnap.exists()) {
-              bonusDays = docToAppSettings(settingsSnap.data()).referral_bonus_days;
-            }
-          } catch {
-            // Fallback to default 30 days
-          }
-          const rewardRes = await redeemEligibleReferrals(profile, bonusDays);
-          if (rewardRes.redeemedCount > 0 && rewardRes.updatedPremiumUntil) {
-            profile.premium_until = rewardRes.updatedPremiumUntil;
-          }
-        } catch {
-          // Non-blocking on login
-        }
-
-        setUser(profile);
+        await completeUserLogin(firebaseUser);
       } catch (err) {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       } finally {
@@ -99,7 +114,7 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [completeUserLogin]);
 
   useEffect(() => {
     if (user?.foto_url) {
@@ -120,6 +135,21 @@ export default function App() {
       <div className="flex min-h-screen items-center justify-center bg-[#F9FAFB] dark:bg-gray-950">
         <div className="h-10 w-10 animate-spin rounded-full border-4 border-amber-500/20 border-t-amber-500" />
       </div>
+    );
+  }
+
+  if (unverifiedUser) {
+    return (
+      <EmailVerificationScreen
+        firebaseUser={unverifiedUser}
+        onVerified={async (refreshed) => {
+          try {
+            await completeUserLogin(refreshed);
+          } catch (err) {
+            setFatalError(err instanceof Error ? err : new Error(String(err)));
+          }
+        }}
+      />
     );
   }
 
