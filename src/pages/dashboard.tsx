@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, getMostUsedVehicleId, cn } from '@/lib/utils';
-import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal, WorkShift } from '@/types';
+import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal, WorkShift, TipoLancamento } from '@/types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfDay, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -15,7 +15,7 @@ import { Select } from '@/components/ui/select';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
-import { docToCalculatorGoal, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import { docToCalculatorGoal, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
 import { PremiumModal } from '@/components/premium-modal';
 import { OnboardingGuide } from '@/components/onboarding-guide';
 import { ShiftTimerCard } from '@/components/shift-timer-card';
@@ -100,6 +100,11 @@ export function Dashboard({
   const [performValueStr, setPerformValueStr] = useState('');
   const [performObs, setPerformObs] = useState('');
   const [performLoading, setPerformLoading] = useState(false);
+  const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
+  const [quickCategoryName, setQuickCategoryName] = useState('');
+  const [quickCategoryType, setQuickCategoryType] = useState<TipoLancamento | ''>('');
+  const [quickCategoryLoading, setQuickCategoryLoading] = useState(false);
+  const [quickCategoryError, setQuickCategoryError] = useState('');
   const [referralCopied, setReferralCopied] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -649,6 +654,45 @@ export function Dashboard({
     }
   };
 
+  const handleQuickCategorySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = truncateString(quickCategoryName, 80);
+    if (!trimmed) {
+      setQuickCategoryError('Informe o nome da categoria.');
+      return;
+    }
+    if (!quickCategoryType) {
+      setQuickCategoryError('Por favor, selecione se a categoria é de Despesa ou Receita.');
+      return;
+    }
+
+    setQuickCategoryLoading(true);
+    setQuickCategoryError('');
+    try {
+      try {
+        await addDoc(collection(db, 'categorias'), {
+          user_id: user.id,
+          nome: trimmed,
+          tipo: quickCategoryType,
+          is_system_default: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, 'categorias');
+      }
+
+      setQuickCategoryName('');
+      setQuickCategoryType('');
+      setQuickCategoryOpen(false);
+      refetch();
+    } catch {
+      setQuickCategoryError('Erro ao criar categoria.');
+    } finally {
+      setQuickCategoryLoading(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {daysUntilPremiumExpires !== null && daysUntilPremiumExpires <= 1 && daysUntilPremiumExpires >= 0 && (
@@ -712,7 +756,12 @@ export function Dashboard({
           step="category"
           title="Crie suas categorias"
           description="Organize suas finanças! Crie categorias personalizadas como 'Alimentação' ou 'Impostos'."
-          onClick={() => onNavigateToNewCategory ? onNavigateToNewCategory() : (onNavigate && onNavigate('categorias'))}
+          onClick={() => {
+            setQuickCategoryName('');
+            setQuickCategoryType('');
+            setQuickCategoryError('');
+            setQuickCategoryOpen(true);
+          }}
           buttonText="Criar Categoria"
         />
       ) : !hasTransactions ? (
@@ -1613,6 +1662,90 @@ export function Dashboard({
             </Button>
             <Button type="submit" disabled={performLoading} className="w-full sm:w-auto bg-[#059568] hover:bg-[#047857] text-white">
               {performLoading ? 'Salvando...' : 'Confirmar e Lançar'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        isOpen={quickCategoryOpen}
+        onClose={() => {
+          setQuickCategoryOpen(false);
+          setQuickCategoryError('');
+        }}
+        title="Adicionar Categoria"
+        className="max-w-md"
+      >
+        <form onSubmit={handleQuickCategorySubmit} className="space-y-6">
+          {quickCategoryError && (
+            <div className="p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm rounded-lg border border-red-100 dark:border-red-800/50">
+              {quickCategoryError}
+            </div>
+          )}
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <label htmlFor="quick-category-name" className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                Nome da Categoria
+              </label>
+              <Input
+                id="quick-category-name"
+                type="text"
+                value={quickCategoryName}
+                onChange={(e) => setQuickCategoryName(e.target.value)}
+                placeholder="Ex: Uber, 99, Alimentação..."
+                className="h-12 text-base rounded-xl border-gray-200 dark:border-gray-800"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="space-y-2">
+              <span className="text-sm font-semibold text-gray-700 dark:text-gray-300 block">Tipo da Categoria</span>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setQuickCategoryType('despesa')}
+                  className={cn(
+                    'flex flex-col items-center justify-center p-4 rounded-2xl border-2 transition-all gap-2 cursor-pointer',
+                    quickCategoryType === 'despesa'
+                      ? 'border-[#EF4444] bg-red-50 dark:bg-red-900/20 text-[#EF4444]'
+                      : 'border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-500 hover:border-red-200 dark:hover:border-red-900/40',
+                  )}
+                >
+                  <Tag className="h-6 w-6" />
+                  <span className="font-bold text-sm">Despesa</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickCategoryType('receita')}
+                  className={cn(
+                    'flex flex-col items-center justify-center p-4 rounded-2xl border-2 transition-all gap-2 cursor-pointer',
+                    quickCategoryType === 'receita'
+                      ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-900/20 text-[#10B981]'
+                      : 'border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-500 hover:border-emerald-200 dark:hover:border-emerald-900/40',
+                  )}
+                >
+                  <Tag className="h-6 w-6" />
+                  <span className="font-bold text-sm">Receita</span>
+                </button>
+              </div>
+              {!quickCategoryType && <p className="text-[10px] text-red-500 mt-1">* Seleção obrigatória</p>}
+            </div>
+          </div>
+          <div className="flex gap-3 pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setQuickCategoryOpen(false)}
+              className="flex-1 h-12 rounded-xl text-gray-500"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              disabled={quickCategoryLoading || !quickCategoryType}
+              className="flex-1 h-12 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-white font-bold"
+            >
+              {quickCategoryLoading ? 'Salvando...' : 'Criar Categoria'}
             </Button>
           </div>
         </form>

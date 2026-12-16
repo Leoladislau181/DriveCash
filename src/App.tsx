@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { AnnouncementBanner } from '@/components/announcement-banner';
 import { useAppSettings } from '@/hooks/useAppSettings';
 import { safeSessionStorageGet, safeSessionStorageRemove } from '@/lib/safeStorage';
+import { shouldShowWelcomeWizard } from '@/lib/onboarding';
 import {
   APP_SETTINGS_DOC_ID,
   BANNER_DISMISS_STORAGE_KEY,
@@ -199,25 +200,30 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
 
   useEffect(() => {
     if (!loading && user) {
-      const needsName = !user.nome || user.nome === '';
-      const needsVehicle = vehicles.length === 0;
-      const needsCategory = categorias.length === 0;
-
-      const wizardDismissed =
+      const wizardDismissed = Boolean(
         localStorage.getItem(`drivecash_wizard_completed_${user.id}`) ||
-        localStorage.getItem(`atlas_wizard_completed_${user.id}`);
+        localStorage.getItem(`atlas_wizard_completed_${user.id}`),
+      );
 
-      if ((needsName || needsVehicle || needsCategory) && !wizardDismissed) {
+      const shouldOpen = shouldShowWelcomeWizard({
+        user,
+        vehicles,
+        categorias,
+        wizardDismissed,
+      });
+
+      if (shouldOpen) {
         setIsWizardOpen(true);
       } else if (isWizardOpen) {
         setIsWizardOpen(false);
       }
     }
-  }, [loading, user?.nome, vehicles.length, categorias.length, user?.id, isWizardOpen]);
+  }, [loading, user?.nome, user?.telefone, vehicles, categorias, user?.id, isWizardOpen]);
 
   const handleWizardComplete = () => {
     localStorage.setItem(`drivecash_wizard_completed_${user.id}`, 'true');
     setIsWizardOpen(false);
+    setActiveTab('inicio');
     void refetchAll();
   };
 

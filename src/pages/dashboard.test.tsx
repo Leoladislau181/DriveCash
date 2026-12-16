@@ -208,4 +208,32 @@ describe('Dashboard Indicar WhatsApp referral button', () => {
       expect(screen.getByText('Link de indicação copiado!')).toBeTruthy();
     });
   });
+
+  it('opens an inline category modal from OnboardingGuide when user has no custom categories instead of navigating away', () => {
+    const onNavigateToNewCategory = vi.fn();
+    const onlySystemCategories: Categoria[] = [
+      { id: 'sys1', user_id: 'u1', nome: 'Combustível', tipo: 'despesa', is_system_default: true, created_at: '2026-01-01T00:00:00Z' },
+    ];
+
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={vehicles}
+          categorias={onlySystemCategories}
+          lancamentos={lancamentos}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+          onNavigateToNewCategory={onNavigateToNewCategory}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar Categoria' }));
+    expect(screen.getByText('Adicionar Categoria')).toBeTruthy();
+    expect(screen.getByLabelText('Nome da Categoria')).toBeTruthy();
+    expect(onNavigateToNewCategory).not.toHaveBeenCalled();
+  });
 });
