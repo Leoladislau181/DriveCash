@@ -476,6 +476,7 @@ export async function syncReferralLancamentosCount(userId: string, currentCount:
     if (!snap.exists()) return;
     const data = snap.data();
     if (data.referred_id !== userId) return;
+    if (data.rewarded === true) return;
     const prevCount = Number(data.lancamentos_count || 0);
     if (currentCount > prevCount) {
       const cappedIncrement = Math.min(currentCount, prevCount + 100);

@@ -103,4 +103,19 @@ describe('Auth page iOS & sessionStorage protection', () => {
     expect(screen.getByText('Abra no Safari para entrar')).toBeTruthy();
     expect(screen.getByText(/WhatsApp ou Instagram/i)).toBeTruthy();
   });
+
+  it('preserves ?ref=CODE inside the Safari launch link when opened from an iOS in-app browser', () => {
+    window.history.replaceState({}, '', '/?ref=joao1234');
+    Object.defineProperty(window.navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) Mobile/15E148 WhatsApp/24.5',
+    });
+
+    render(<Auth />);
+
+    expect(screen.getByText('Convite especial ativado!')).toBeTruthy();
+    expect(screen.getByText('JOAO1234')).toBeTruthy();
+    const safariLink = screen.getByRole('link', { name: /Abrir no Safari para entrar/i }) as HTMLAnchorElement;
+    expect(safariLink.getAttribute('href')).toContain('/?ref=JOAO1234');
+  });
 });

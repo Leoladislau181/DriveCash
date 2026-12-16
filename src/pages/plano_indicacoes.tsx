@@ -20,7 +20,7 @@ interface PlanoIndicacoesPageProps {
 export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: PlanoIndicacoesPageProps) {
   const [activeSubTab, setActiveSubTab] = useState<'plano' | 'indicacoes'>('plano');
   const [referredUsers, setReferredUsers] = useState<{ id: string; nome: string; lancamentos_count: number; rewarded: boolean }[]>([]);
-  const [referralStats, setReferralStats] = useState({ totalActive: 0, totalDaysEarned: 0 });
+  const [referralStats, setReferralStats] = useState({ totalReferred: 0, totalRewarded: 0 });
   const [loading, setLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const { settings } = useAppSettings(true);
@@ -38,26 +38,30 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
           handleFirestoreError(err, OperationType.LIST, 'referrals');
         }
 
-        const activeReferrals = (snap?.docs || [])
+        const loadedReferrals = (snap?.docs || [])
           .map((d) => {
             const data = d.data();
             return {
               id: d.id,
               nome: String(data.referred_name || 'Motorista'),
-              lancamentos_count: Number(data.lancamentos_count || 0),
+              lancamentos_count: Math.max(0, Number(data.lancamentos_count || 0)),
               rewarded: Boolean(data.rewarded),
             };
           })
-          .filter((r) => r.lancamentos_count >= 10);
+          .sort((a, b) => {
+            if (a.rewarded !== b.rewarded) return a.rewarded ? -1 : 1;
+            return b.lancamentos_count - a.lancamentos_count;
+          });
 
-        setReferredUsers(activeReferrals);
+        const rewardedCount = loadedReferrals.filter((r) => r.rewarded).length;
+        setReferredUsers(loadedReferrals);
         setReferralStats({
-          totalActive: activeReferrals.length,
-          totalDaysEarned: activeReferrals.length * 30,
+          totalReferred: loadedReferrals.length,
+          totalRewarded: rewardedCount,
         });
       } catch {
         setReferredUsers([]);
-        setReferralStats({ totalActive: 0, totalDaysEarned: 0 });
+        setReferralStats({ totalReferred: 0, totalRewarded: 0 });
       } finally {
         setLoading(false);
       }
@@ -202,8 +206,8 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                   <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-gray-500">Compartilhar meu link</label>
                   <div className="flex gap-2">
                     <div className="flex-1 bg-gray-50 dark:bg-gray-800 border-2 border-dashed border-gray-200 dark:border-gray-700 rounded-2xl px-4 py-4 flex items-center justify-between group overflow-hidden">
-                      <code className="text-xs font-mono text-emerald-600 dark:text-emerald-400 truncate mr-2 font-bold uppercase">
-                        {`${window.location.origin.replace(/^https?:\/\//, '')}/?ref=${user.referral_code || ''}`}
+                      <code className="text-xs font-mono text-emerald-600 dark:text-emerald-400 truncate mr-2 font-bold">
+                        {buildReferralUrl(window.location.origin, user.referral_code).replace(/^https?:\/\//, '')}
                       </code>
                       <Button 
                         variant="ghost" 
@@ -239,10 +243,10 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
               <div className="space-y-4 pt-4 border-t border-gray-100 dark:border-gray-800">
                 <div className="flex items-center justify-between px-1">
                   <h5 className="text-sm font-black text-gray-900 dark:text-gray-100 flex items-center gap-2 uppercase tracking-tight">
-                     <Users className="h-4 w-4 text-amber-500" /> Indicados Ativos
+                     <Users className="h-4 w-4 text-amber-500" /> Indicados ({referralStats.totalReferred})
                   </h5>
-                  <div className="px-3 py-1 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 text-[10px] font-black rounded-full uppercase tracking-widest">
-                    +{referralStats.totalActive * settings.referral_bonus_days} DIAS GANHOS
+                  <div className="px-3 py-1 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 text-[10px] font-black rounded-full uppercase tracking-widest tabular-nums">
+                    +{referralStats.totalRewarded * settings.referral_bonus_days} DIAS GANHOS
                   </div>
                 </div>
 
@@ -263,11 +267,13 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                       const displayName = refUser.nome
                         ? refUser.nome.split(' ')[0]
                         : 'Motorista';
-                      
+                      const clampedCount = Math.min(refUser.lancamentos_count, 10);
+                      const isEligible = refUser.lancamentos_count >= 10;
+
                       return (
-                        <div key={refUser.id} className="flex items-center justify-between p-4 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm transition-all hover:bg-gray-50 dark:hover:bg-gray-800/80">
-                          <div className="flex items-center gap-3">
-                            <div className="h-10 w-10 rounded-2xl bg-amber-50 dark:bg-amber-900/20 flex items-center justify-center text-amber-600 font-black text-sm shadow-inner uppercase">
+                        <div key={refUser.id} className="flex items-center justify-between gap-3 p-4 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm transition-all hover:bg-gray-50 dark:hover:bg-gray-800/80">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="h-10 w-10 rounded-2xl bg-amber-50 dark:bg-amber-900/20 flex items-center justify-center text-amber-600 font-black text-sm shadow-inner uppercase shrink-0">
                               {displayName.substring(0, 1)}
                             </div>
                             <div className="min-w-0">
@@ -275,15 +281,39 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                                 {displayName}
                               </p>
                               <div className="flex items-center gap-1.5 mt-0.5">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
-                                  Cadastro Confirmado
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                    refUser.rewarded
+                                      ? 'bg-emerald-500'
+                                      : isEligible
+                                        ? 'bg-blue-500'
+                                        : 'bg-amber-500'
+                                  }`}
+                                />
+                                <p className="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider tabular-nums">
+                                  {refUser.rewarded
+                                    ? `Bônus liberado (+${settings.referral_bonus_days}d)`
+                                    : isEligible
+                                      ? 'Meta atingida (10/10) — será creditado ao entrar'
+                                      : `Em andamento (${clampedCount}/10 lançamentos)`}
                                 </p>
                               </div>
                             </div>
                           </div>
-                          <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 flex items-center justify-center border border-emerald-100 dark:border-emerald-800-50">
-                            <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                          <div
+                            className={`h-10 px-2.5 rounded-xl flex items-center justify-center border shrink-0 text-xs font-bold tabular-nums ${
+                              refUser.rewarded
+                                ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-100 dark:border-emerald-800/50 text-emerald-600 dark:text-emerald-400'
+                                : isEligible
+                                  ? 'bg-blue-50 dark:bg-blue-900/20 border-blue-100 dark:border-blue-800/50 text-blue-600 dark:text-blue-400'
+                                  : 'bg-amber-50 dark:bg-amber-900/20 border-amber-100 dark:border-amber-800/50 text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {refUser.rewarded ? (
+                              <CheckCircle className="h-5 w-5" />
+                            ) : (
+                              <span>{clampedCount}/10</span>
+                            )}
                           </div>
                         </div>
                       );

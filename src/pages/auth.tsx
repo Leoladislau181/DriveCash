@@ -26,6 +26,7 @@ import {
   safeSessionStorageGet,
   safeSessionStorageSet,
 } from '@/lib/safeStorage';
+import { buildReferralUrl } from '@/lib/referralShare';
 
 export function Auth() {
   const [loading, setLoading] = useState(false);
@@ -60,8 +61,10 @@ export function Auth() {
     const ref = params.get('ref');
     if (ref) {
       const cleanRef = ref.trim().toUpperCase();
-      setReferredBy(cleanRef);
-      safeSessionStorageSet('drivecash_referred_by', cleanRef);
+      if (/^[A-Z0-9_-]{4,16}$/.test(cleanRef)) {
+        setReferredBy(cleanRef);
+        safeSessionStorageSet('drivecash_referred_by', cleanRef);
+      }
       window.history.replaceState({}, document.title, window.location.pathname);
     } else {
       const savedRef = safeSessionStorageGet('drivecash_referred_by');
@@ -70,6 +73,11 @@ export function Auth() {
       }
     }
   }, []);
+
+  const safariLaunchUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '/';
+    return buildReferralUrl(window.location.origin, referredBy || undefined);
+  }, [referredBy]);
 
   const features = [
     {
@@ -101,7 +109,7 @@ export function Auth() {
 
   const handleCopySafariLink = async () => {
     try {
-      await navigator.clipboard?.writeText(iosEnvironment.safariUrl);
+      await navigator.clipboard?.writeText(safariLaunchUrl);
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2500);
     } catch {
@@ -275,7 +283,7 @@ export function Auth() {
                   </div>
 
                   <a
-                    href={iosEnvironment.safariUrl}
+                    href={safariLaunchUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="w-full h-13 text-base font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-lg shadow-amber-500/20 transition-all active:scale-[0.98] flex items-center justify-center gap-2 rounded-xl"
