@@ -33,6 +33,7 @@ interface UserDetailsModalProps {
   user: User | null;
   currentAdminId: string;
   isUpdating?: boolean;
+  errorMsg?: string;
   onToggleStatus: (userId: string, currentStatus: string) => void;
   onAdjustPremiumDays: (userId: string, deltaDays: number) => void;
   onSetExactPremiumDate: (userId: string, dateInput: string) => void;
@@ -49,6 +50,7 @@ export function UserDetailsModal({
   user,
   currentAdminId,
   isUpdating = false,
+  errorMsg = '',
   onToggleStatus,
   onAdjustPremiumDays,
   onSetExactPremiumDate,
@@ -85,6 +87,15 @@ export function UserDetailsModal({
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Detalhes do Usuário" className="max-w-lg">
       <div className="space-y-5 max-h-[78vh] overflow-y-auto pr-1">
+        {errorMsg && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl border bg-red-50 border-red-200 text-red-700 dark:bg-red-900/20 dark:border-red-800/50 dark:text-red-300 flex items-start gap-2 text-xs font-medium break-words"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span className="whitespace-pre-wrap">{errorMsg}</span>
+          </div>
+        )}
         <div className="flex items-center gap-4">
           <div className="h-16 w-16 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center overflow-hidden border border-gray-200 dark:border-gray-700 shrink-0">
             {user.foto_url ? (

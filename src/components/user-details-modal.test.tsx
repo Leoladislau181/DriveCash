@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { User } from '@/types';
+import { UserDetailsModal } from './user-details-modal';
+
+const targetUser: User = {
+  id: 'u_driver_1',
+  email: 'motorista@example.com',
+  nome: 'Carlos Motorista',
+  role: 'user',
+  status: 'active',
+  premium_status: 'none',
+  created_at: '2026-06-01T12:00:00.000Z',
+};
+
+describe('UserDetailsModal', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders errorMsg visibly inside the modal alert when an action fails', () => {
+    render(
+      <UserDetailsModal
+        isOpen={true}
+        onClose={() => {}}
+        user={targetUser}
+        currentAdminId="admin_1"
+        errorMsg="Permissão negada ao excluir usuário."
+        onToggleStatus={() => {}}
+        onAdjustPremiumDays={() => {}}
+        onSetExactPremiumDate={() => {}}
+        onRemovePremium={() => {}}
+        onToggleAdminRole={() => {}}
+        onDeleteUser={() => {}}
+      />,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Permissão negada ao excluir usuário.');
+  });
+
+  it('triggers onDeleteUser on click and disables actions while updating', () => {
+    const onDeleteUser = vi.fn();
+    const { rerender } = render(
+      <UserDetailsModal
+        isOpen={true}
+        onClose={() => {}}
+        user={targetUser}
+        currentAdminId="admin_1"
+        isUpdating={false}
+        onToggleStatus={() => {}}
+        onAdjustPremiumDays={() => {}}
+        onSetExactPremiumDate={() => {}}
+        onRemovePremium={() => {}}
+        onToggleAdminRole={() => {}}
+        onDeleteUser={onDeleteUser}
+      />,
+    );
+
+    const deleteBtn = screen.getByRole('button', { name: 'Excluir Usuário' });
+    fireEvent.click(deleteBtn);
+    expect(onDeleteUser).toHaveBeenCalledWith('u_driver_1');
+
+    rerender(
+      <UserDetailsModal
+        isOpen={true}
+        onClose={() => {}}
+        user={targetUser}
+        currentAdminId="admin_1"
+        isUpdating={true}
+        onToggleStatus={() => {}}
+        onAdjustPremiumDays={() => {}}
+        onSetExactPremiumDate={() => {}}
+        onRemovePremium={() => {}}
+        onToggleAdminRole={() => {}}
+        onDeleteUser={onDeleteUser}
+      />,
+    );
+
+    expect((screen.getByRole('button', { name: 'Excluir Usuário' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});

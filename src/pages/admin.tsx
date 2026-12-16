@@ -13,6 +13,7 @@ import { AdminReferralsTab } from '@/components/admin-referrals-tab';
 import { AdminSettingsTab } from '@/components/admin-settings-tab';
 import { useAppSettings } from '@/hooks/useAppSettings';
 import { APP_SETTINGS_DOC_ID, docToAdminAuditLog, recordAdminAuditLog } from '@/lib/appSettings';
+import { deleteUserAndData } from '@/lib/adminUserDeletion';
 import { PlatformTotals, extractLastLancamentoIso } from '@/lib/adminEngagement';
 import { EnrichedReferral, REFERRAL_GOAL_LANCAMENTOS } from '@/lib/adminReferrals';
 import { MAX_REJECTION_REASON_LENGTH, formatCurrencyBRL } from '@/lib/adminPayments';
@@ -227,6 +228,7 @@ export function Admin({ user, onBack }: AdminProps) {
   };
 
   const openUserDetails = (u: User) => {
+    setErrorMsg('');
     setSelectedUser(u);
     setIsDetailsModalOpen(true);
   };
@@ -562,34 +564,48 @@ export function Admin({ user, onBack }: AdminProps) {
   };
 
   const deleteUser = (userId: string) => {
+    const targetUser = adminUsers.find((u) => u.id === userId) || selectedUser;
+    if (!targetUser) {
+      setErrorMsg('Usuário não encontrado para exclusão.');
+      return;
+    }
+
+    const roleGuard = canManageAdminRole(user, targetUser);
+    if (!roleGuard.allowed) {
+      setErrorMsg(roleGuard.reason || 'Ação não permitida para este usuário.');
+      return;
+    }
+
     requestConfirm(
       'Confirmar Exclusão',
-      'Tem certeza que deseja excluir este usuário?',
+      `Tem certeza que deseja excluir ${targetUser.nome || targetUser.email || 'este usuário'}?\n\nTodos os dados do usuário no aplicativo (lançamentos, veículos, turnos, categorias, indicações, comprovantes e chamados) serão apagados permanentemente.\n\nObs.: Para impedir que a pessoa volte a acessar usando a mesma conta Google, use "Bloquear Conta".`,
       async () => {
         setIsUpdatingUser(true);
+        setErrorMsg('');
+        setSuccessMsg('');
         try {
-          const targetUser = adminUsers.find((u) => u.id === userId);
-          const batch = writeBatch(db);
-          batch.delete(doc(db, 'profiles', userId));
-          if (targetUser?.referral_code) {
-            batch.delete(doc(db, 'referral_codes', targetUser.referral_code));
-          }
-          const adminSnap = await getDoc(doc(db, 'admins', userId));
-          if (adminSnap.exists()) {
-            batch.delete(doc(db, 'admins', userId));
-          }
-          await batch.commit();
+          const result = await deleteUserAndData({
+            db,
+            actorId: user.id,
+            userId,
+            targetEmail: targetUser.email,
+            targetReferralCode: targetUser.referral_code,
+          });
+
+          setAdminUsers((prev) => prev.filter((u) => u.id !== userId));
+          setSelectedUser(null);
+          setIsDetailsModalOpen(false);
+          setConfirmModalOpen(false);
 
           await recordAdminAuditLog({
             action: 'user_deleted',
             actorId: user.id,
             actorEmail: user.email || user.id,
             targetUserId: userId,
-            targetLabel: targetUser?.nome || targetUser?.email || userId,
-            details: `Conta excluída (${targetUser?.email || userId}).`,
+            targetLabel: targetUser.nome || targetUser.email || userId,
+            details: `Conta excluída (${targetUser.email || userId}; ${result.deletedChildDocs} registros vinculados removidos).`,
           });
-          setSuccessMsg('Usuário excluído com sucesso!');
-          setIsDetailsModalOpen(false);
+          setSuccessMsg('Usuário e dados vinculados excluídos com sucesso!');
           await fetchAdminData();
         } catch (error: any) {
           try {
@@ -601,7 +617,7 @@ export function Admin({ user, onBack }: AdminProps) {
           setIsUpdatingUser(false);
           setConfirmModalOpen(false);
         }
-      }
+      },
     );
   };
 
@@ -1694,10 +1710,16 @@ export function Admin({ user, onBack }: AdminProps) {
 
       <UserDetailsModal
         isOpen={isDetailsModalOpen}
-        onClose={() => setIsDetailsModalOpen(false)}
+        onClose={() => {
+          if (!isUpdatingUser) {
+            setIsDetailsModalOpen(false);
+            setErrorMsg('');
+          }
+        }}
         user={selectedUser}
         currentAdminId={user.id}
         isUpdating={isUpdatingUser}
+        errorMsg={errorMsg}
         onToggleStatus={toggleUserStatus}
         onAdjustPremiumDays={handleAdjustPremiumDays}
         onSetExactPremiumDate={handleSetExactPremiumDate}
@@ -1718,18 +1740,28 @@ export function Admin({ user, onBack }: AdminProps) {
 
       <Modal
         isOpen={confirmModalOpen}
-        onClose={() => setConfirmModalOpen(false)}
+        onClose={() => !isUpdatingUser && setConfirmModalOpen(false)}
         title={confirmTitle}
       >
         <p className="mb-6 text-sm text-gray-600 dark:text-gray-400 whitespace-pre-line">
           {confirmMessage}
         </p>
         <div className="flex flex-col sm:flex-row justify-end gap-2">
-          <Button variant="outline" onClick={() => setConfirmModalOpen(false)} className="w-full sm:w-auto">
+          <Button
+            variant="outline"
+            disabled={isUpdatingUser}
+            onClick={() => setConfirmModalOpen(false)}
+            className="w-full sm:w-auto"
+          >
             Cancelar
           </Button>
-          <Button variant="destructive" onClick={() => confirmAction && confirmAction()} className="w-full sm:w-auto">
-            Confirmar
+          <Button
+            variant="destructive"
+            disabled={isUpdatingUser}
+            onClick={() => !isUpdatingUser && confirmAction && confirmAction()}
+            className="w-full sm:w-auto"
+          >
+            {isUpdatingUser ? 'Processando...' : 'Confirmar'}
           </Button>
         </div>
       </Modal>

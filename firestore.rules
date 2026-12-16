@@ -358,7 +358,7 @@ service cloud.firestore {
       allow delete: if isAdmin()
         && isValidId(userId)
         && userId != request.auth.uid
-        && existing().email != 'leoladislau181@gmail.com'
+        && (!('email' in existing()) || existing().email != 'leoladislau181@gmail.com')
         && (
           !existsAfter(/databases/$(database)/documents/profiles/$(userId))
           || getAfter(/databases/$(database)/documents/profiles/$(userId)).data.role == 'user'
@@ -414,7 +414,10 @@ service cloud.firestore {
             isAdmin()
             && (
               incoming().role == existing().role
-              || (userId != request.auth.uid && existing().email != 'leoladislau181@gmail.com')
+              || (
+                userId != request.auth.uid
+                && (!('email' in existing()) || existing().email != 'leoladislau181@gmail.com')
+              )
             )
           )
           || (
@@ -455,7 +458,7 @@ service cloud.firestore {
       allow delete: if isAdmin()
         && isValidId(userId)
         && userId != request.auth.uid
-        && existing().email != 'leoladislau181@gmail.com';
+        && (!('email' in existing()) || existing().email != 'leoladislau181@gmail.com');
     }
 
     match /referral_codes/{code} {

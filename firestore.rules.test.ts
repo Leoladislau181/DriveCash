@@ -118,4 +118,8 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(rulesText).toContain("'home_energy_rate'");
     expect(rulesText).toContain('data.home_energy_rate is number && data.home_energy_rate >= 0');
   });
+
+  it('guards optional existing().email accesses in admin delete/update rules', () => {
+    expect(rulesText).toContain("!('email' in existing()) || existing().email != 'leoladislau181@gmail.com'");
+  });
 });
