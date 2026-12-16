@@ -8,7 +8,7 @@ import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfD
 import { ptBR } from 'date-fns/locale';
 import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
 
-import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp } from 'lucide-react';
+import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp, MessageCircle } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -22,6 +22,7 @@ import { ShiftTimerCard } from '@/components/shift-timer-card';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { InstallPWAButton } from '@/components/InstallPWAButton';
 import { getVehicleCurrentOdometer } from '@/lib/workShifts';
+import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -99,6 +100,25 @@ export function Dashboard({
   const [performValueStr, setPerformValueStr] = useState('');
   const [performObs, setPerformObs] = useState('');
   const [performLoading, setPerformLoading] = useState(false);
+  const [referralCopied, setReferralCopied] = useState(false);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const referralUrl = buildReferralUrl(origin, user.referral_code);
+  const whatsappReferralUrl = buildWhatsAppReferralUrl(origin, user.referral_code);
+
+  const handleIndicateClick = () => {
+    void copyReferralLink(referralUrl).then((copied) => {
+      if (copied) {
+        setReferralCopied(true);
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (!referralCopied) return;
+    const timer = window.setTimeout(() => setReferralCopied(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [referralCopied]);
 
   const hasVehicles = vehicles.length > 0;
   const hasCategories = categorias.some(c => !c.is_system_default);
@@ -1175,7 +1195,7 @@ export function Dashboard({
       )}
 
       {(isPremium(user) || !hasVehicles) && (
-        <div className="flex flex-col sm:flex-row gap-4 pt-4 sm:pt-6 pb-[20px]">
+        <div className="flex flex-col sm:flex-row gap-4 pt-4 sm:pt-6">
           <Button 
             onClick={onNavigateToNewVehicle}
             className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-6 rounded-2xl transition-all"
@@ -1192,6 +1212,25 @@ export function Dashboard({
           </Button>
         </div>
       )}
+
+      <div className="pt-2 pb-[20px] space-y-2">
+        <a
+          href={whatsappReferralUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={handleIndicateClick}
+          data-testid="dashboard-indicar-button"
+          className="w-full flex items-center justify-center gap-2 bg-[#25D366] hover:bg-[#128C7E] text-white font-semibold py-4 sm:py-5 px-4 rounded-2xl shadow-sm transition-all active:scale-[0.98]"
+        >
+          <MessageCircle className="h-5 w-5" />
+          <span>Indicar</span>
+        </a>
+        {referralCopied && (
+          <p className="text-xs font-semibold text-center text-emerald-600 dark:text-emerald-400">
+            Link de indicação copiado!
+          </p>
+        )}
+      </div>
 
       <Modal
         isOpen={quickEntryOpen}

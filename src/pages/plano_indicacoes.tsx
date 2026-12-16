@@ -9,6 +9,7 @@ import { Shield, ChevronLeft, Star, Gift, Copy, MessageCircle, Users, CheckCircl
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useAppSettings } from '@/hooks/useAppSettings';
+import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
 
 interface PlanoIndicacoesPageProps {
   user: User;
@@ -209,10 +210,13 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                         size="sm" 
                         className="h-10 w-10 p-0 shrink-0 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-xl"
                         onClick={() => {
-                          const link = `${window.location.origin}/?ref=${user.referral_code || ''}`;
-                          navigator.clipboard.writeText(link);
-                          setSuccessMsg('Link de convite copiado!');
-                          setTimeout(() => setSuccessMsg(''), 3000);
+                          const link = buildReferralUrl(window.location.origin, user.referral_code);
+                          void copyReferralLink(link).then((copied) => {
+                            if (copied) {
+                              setSuccessMsg('Link de convite copiado!');
+                              setTimeout(() => setSuccessMsg(''), 3000);
+                            }
+                          });
                         }}
                       >
                         <Copy className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
@@ -222,7 +226,7 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                 </div>
 
                 <a
-                  href={`https://wa.me/?text=${encodeURIComponent(`Fala parceiro! Estou usando o DriveCash para controlar meus ganhos e ele é fera! No link abaixo você já ganha 15 dias de Acesso Premium grátis: ${window.location.origin}/?ref=${user.referral_code || ''}`)}`}
+                  href={buildWhatsAppReferralUrl(window.location.origin, user.referral_code)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full bg-[#25D366] hover:bg-[#128C7E] text-white flex items-center justify-center gap-3 h-14 rounded-2xl transition-all active:scale-[0.98] font-black shadow-lg shadow-emerald-500/20"
