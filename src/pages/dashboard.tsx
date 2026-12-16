@@ -742,23 +742,14 @@ export function Dashboard({
         </div>
       )}
 
-      {preferences.modulo_turnos && (
-        <ShiftTimerCard
-          user={user}
-          vehicles={vehicles}
-          workShifts={workShifts}
-          lancamentos={lancamentos}
-          calculatorGoals={resolvedCalculatorGoals}
-          refetch={refetch}
-          onNavigateToTurnos={() => onNavigate && onNavigate('turnos')}
-          onNavigateToNewVehicle={onNavigateToNewVehicle}
-        />
-      )}
-
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
+      <div
+        data-testid="dashboard-summary-grid"
+        className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6"
+      >
         <Card 
+          data-testid="dashboard-card-saldo"
           onClick={() => onNavigate && onNavigate('lancamentos')}
-          className="col-span-2 lg:col-span-1 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 relative cursor-pointer active:scale-[0.98] group overflow-hidden"
+          className="col-span-2 lg:col-span-1 order-1 lg:order-1 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 relative cursor-pointer active:scale-[0.98] group overflow-hidden"
         >
           <div className="flex items-center justify-center sm:block p-4 sm:p-0">
             {/* Mobile-only larger arrow */}
@@ -790,7 +781,28 @@ export function Dashboard({
           </div>
         </Card>
 
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-3 sm:py-4">
+        {preferences.modulo_turnos && (
+          <div
+            data-testid="dashboard-shift-timer-section"
+            className="col-span-2 lg:col-span-3 order-2 lg:order-4"
+          >
+            <ShiftTimerCard
+              user={user}
+              vehicles={vehicles}
+              workShifts={workShifts}
+              lancamentos={lancamentos}
+              calculatorGoals={resolvedCalculatorGoals}
+              refetch={refetch}
+              onNavigateToTurnos={() => onNavigate && onNavigate('turnos')}
+              onNavigateToNewVehicle={onNavigateToNewVehicle}
+            />
+          </div>
+        )}
+
+        <Card
+          data-testid="dashboard-card-ganhos"
+          className="order-3 lg:order-2 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-3 sm:py-4"
+        >
           <CardHeader className="flex flex-row items-center justify-center gap-2 space-y-0 pb-1 sm:pb-2">
             <ArrowUpCircle className="h-5 w-5 sm:h-6 sm:w-6 text-[#059568] dark:text-[#10B981]" />
             <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Ganhos</CardTitle>
@@ -802,7 +814,10 @@ export function Dashboard({
           </CardContent>
         </Card>
 
-        <Card className="border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-3 sm:py-4">
+        <Card
+          data-testid="dashboard-card-gastos"
+          className="order-4 lg:order-3 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 text-center py-3 sm:py-4"
+        >
           <CardHeader className="flex flex-row items-center justify-center gap-2 space-y-0 pb-1 sm:pb-2">
             <ArrowDownCircle className="h-5 w-5 sm:h-6 sm:w-6 text-[#EF4444] dark:text-[#F87171]" />
             <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Gastos</CardTitle>
