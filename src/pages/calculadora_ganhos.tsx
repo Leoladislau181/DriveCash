@@ -19,6 +19,7 @@ import {
   isEnergyExpenseCategoryName,
 } from '@/lib/vehicleEnergy';
 import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
+import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
 
 interface CalculadoraGanhosProps {
   user: User;
@@ -54,6 +55,8 @@ export function CalculadoraGanhos({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [expandedSection, setExpandedSection] = useState<string | null>('calculator');
+  const [goalToDelete, setGoalToDelete] = useState<CalculatorGoal | null>(null);
+  const [deletingGoal, setDeletingGoal] = useState(false);
 
   const toggleCalculator = () => {
     setExpandedSection(prev => prev === 'calculator' ? null : 'calculator');
@@ -151,17 +154,28 @@ export function CalculadoraGanhos({
     }
   };
 
-  const handleDeleteGoal = async (id: string) => {
+  const handleConfirmDeleteGoal = async () => {
+    if (!goalToDelete || deletingGoal) return;
+    setDeletingGoal(true);
+    setErrorMsg('');
     try {
       try {
-        await deleteDoc(doc(db, 'calculator_goals', id));
+        await deleteDoc(doc(db, 'calculator_goals', goalToDelete.id));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `calculator_goals/${id}`);
+        handleFirestoreError(err, OperationType.DELETE, `calculator_goals/${goalToDelete.id}`);
       }
-      setGoals((prev) => prev.filter((g) => g.id !== id));
+      setGoals((prev) => prev.filter((g) => g.id !== goalToDelete.id));
+      if (expandedSection === goalToDelete.id) {
+        setExpandedSection('calculator');
+      }
+      setGoalToDelete(null);
+      setSuccessMsg('Meta excluída com sucesso.');
       if (onGoalsChange) void onGoalsChange();
+      setTimeout(() => setSuccessMsg(''), 3000);
     } catch {
       setErrorMsg('Erro ao excluir meta.');
+    } finally {
+      setDeletingGoal(false);
     }
   };
 
@@ -744,31 +758,13 @@ export function CalculadoraGanhos({
               const metaRevKm = goal.min_price_per_km;
               const metaCost = metaGross - goal.profit_goal;
 
-              // Progress logic explicitly requested:
-              // Start 100% red (costs). As revenue matches costs, red goes 0.
-              // Once profit starts, starts from 0 to 100% yellow/green.
-              
-              let barColor = "bg-red-500";
-              let barWidth = 0;
-              let barLabelPercent = "0";
+              const { barColor, barWidth, barLabelPercent } = calculateGoalProgressStatus({
+                realGross,
+                realTotalCost,
+                profitGoal: goal.profit_goal,
+                hasActivity: periodTransactions.length > 0,
+              });
 
-              if (realGross < realTotalCost) {
-                // Phase 1: Zone Red (Paying off costs)
-                // If revenue is 0, we still need to pay 100% of costs (bar is 100% red).
-                // If revenue == cost, bar is 0% red.
-                const remainingCost = realTotalCost > 0 ? ((realTotalCost - realGross) / realTotalCost) * 100 : 0;
-                barWidth = Math.min(100, Math.max(0, remainingCost));
-                barColor = "bg-red-500";
-                barLabelPercent = `-${barWidth.toFixed(0)}`;
-              } else {
-                // Phase 2: Zone Yellow/Green (Building profit)
-                const visibleProfit = realGross - realTotalCost; // same as realProfit
-                const profitProgressRaw = goal.profit_goal > 0 ? (visibleProfit / goal.profit_goal) * 100 : 0;
-                barWidth = Math.min(100, Math.max(0, profitProgressRaw));
-                barColor = visibleProfit >= goal.profit_goal ? "bg-emerald-500" : "bg-amber-500";
-                barLabelPercent = `${profitProgressRaw.toFixed(0)}`;
-              }
-              
               const realProfit = realGross - realTotalCost;
 
               const isMinimized = expandedSection !== goal.id; // Minimized if not the currently expanded section
@@ -816,11 +812,13 @@ export function CalculadoraGanhos({
                             {isMinimized ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
                           </Button>
                           <Button 
+                            type="button"
                             variant="ghost" 
                             size="icon" 
+                            aria-label={`Excluir meta ${vehicle?.name || ''}`.trim()}
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleDeleteGoal(goal.id);
+                              setGoalToDelete(goal);
                             }}
                             className="h-8 w-8 text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors ml-1"
                           >
@@ -965,7 +963,7 @@ export function CalculadoraGanhos({
                 key={goal.id} 
                 goal={goal} 
                 lancamentos={lancamentos} 
-                onDelete={handleDeleteGoal} 
+                onDelete={() => setGoalToDelete(goal)} 
                 isExpanded={expandedSection === goal.id}
                 onToggle={() => toggleGoalMinimized(goal.id)}
               />
@@ -973,11 +971,47 @@ export function CalculadoraGanhos({
           </div>
         )}
       </div>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(goalToDelete)}
+        onClose={() => {
+          if (!deletingGoal) setGoalToDelete(null);
+        }}
+        title="Excluir Meta"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Tem certeza que deseja excluir esta meta
+            {goalToDelete?.vehicles?.name ? ` (${goalToDelete.vehicles.name})` : ''}? Esta ação não poderá ser desfeita.
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={deletingGoal}
+              onClick={() => setGoalToDelete(null)}
+              className="w-full sm:w-auto"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deletingGoal}
+              onClick={handleConfirmDeleteGoal}
+              className="w-full sm:w-auto rounded-xl font-bold"
+            >
+              {deletingGoal ? 'Excluindo...' : 'Excluir Meta'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
 
-function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle }: { goal: CalculatorGoal; lancamentos: Lancamento[]; onDelete: (id: string) => void; isExpanded: boolean; onToggle: () => void }) {
+function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle }: { goal: CalculatorGoal; lancamentos: Lancamento[]; onDelete: () => void; isExpanded: boolean; onToggle: () => void }) {
   // Same logic as Active Goals but for History display
   if (!goal.start_date || !goal.end_date) return null;
 
@@ -1022,24 +1056,12 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
   const metaRevKm = goal.min_price_per_km;
   const metaCost = metaGross - goal.profit_goal;
 
-  const profitProgress = Math.min(100, Math.max(0, ((realGross - realTotalCost) / (goal.profit_goal || 1)) * 100));
-
-  let barColor = "bg-red-500";
-  let barWidth = 0;
-  let barLabelPercent = "0";
-
-  if (realGross < realTotalCost) {
-    const remainingCost = realTotalCost > 0 ? ((realTotalCost - realGross) / realTotalCost) * 100 : 0;
-    barWidth = Math.min(100, Math.max(0, remainingCost));
-    barColor = "bg-red-500";
-    barLabelPercent = `-${barWidth.toFixed(0)}`;
-  } else {
-    const visibleProfit = realGross - realTotalCost; 
-    const profitProgressRaw = goal.profit_goal > 0 ? (visibleProfit / goal.profit_goal) * 100 : 0;
-    barWidth = Math.min(100, Math.max(0, profitProgressRaw));
-    barColor = visibleProfit >= goal.profit_goal ? "bg-emerald-500" : "bg-amber-500";
-    barLabelPercent = `${profitProgressRaw.toFixed(0)}`;
-  }
+  const { barColor, barWidth, barLabelPercent } = calculateGoalProgressStatus({
+    realGross,
+    realTotalCost,
+    profitGoal: goal.profit_goal,
+    hasActivity: periodTransactions.length > 0,
+  });
 
   const realProfit = realGross - realTotalCost;
   const isMinimized = !isExpanded; 
@@ -1083,11 +1105,13 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
                 {isMinimized ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
               </Button>
               <Button 
+                type="button"
                 variant="ghost" 
                 size="icon" 
+                aria-label={`Excluir meta ${vehicle?.name || ''}`.trim()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDelete(goal.id);
+                  onDelete();
                 }}
                 className="h-8 w-8 text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors ml-1"
               >

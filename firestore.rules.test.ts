@@ -122,4 +122,12 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
   it('guards optional existing().email accesses in admin delete/update rules', () => {
     expect(rulesText).toContain("!('email' in existing()) || existing().email != 'leoladislau181@gmail.com'");
   });
+
+  it('validates optional observacao (<= 500) on work_shifts in both rules and blueprint', () => {
+    expect(blueprint.entities.WorkShift.properties.observacao).toEqual({
+      type: 'string',
+      maxLength: 500,
+    });
+    expect(rulesText).toContain("isOptionalString(data, 'observacao', 500)");
+  });
 });

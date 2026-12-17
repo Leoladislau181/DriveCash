@@ -68,7 +68,15 @@ export function ReportWeekdayChart({
                       <span className="text-base font-bold text-gray-900 dark:text-gray-100">
                         {summary.bestDay.fullLabel}
                       </span>
-                      <span className="text-sm font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          summary.bestDay.avgProfit < 0
+                            ? 'text-[#EF4444] dark:text-[#F87171]'
+                            : summary.bestDay.avgProfit > 0
+                              ? 'text-[#059568] dark:text-[#10B981]'
+                              : 'text-gray-700 dark:text-gray-300'
+                        }`}
+                      >
                         {formatCurrency(summary.bestDay.avgProfit)}
                       </span>
                     </div>

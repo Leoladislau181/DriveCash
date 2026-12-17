@@ -25,6 +25,7 @@ import { getVehicleCurrentOdometer } from '@/lib/workShifts';
 import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
 import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
 import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
+import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -1067,27 +1068,15 @@ export function Dashboard({
               const metaProfit = goal.profit_goal / daysInMode;
               const realProfit = realGross - realCost;
 
-              // Progress based on costs vs revenue logic requested by user
-              let barColor = "bg-red-500";
-              let barWidth = 0;
-              let barLabelPercent = "0";
-
-              if (realGross < realCost) {
-                // Phase 1: Zone Red (Paying off costs)
-                // If revenue is 0, we still need to pay 100% of costs (bar is 100% red).
-                // If revenue == cost, bar is 0% red.
-                const remainingCost = realCost > 0 ? ((realCost - realGross) / realCost) * 100 : 0;
-                barWidth = Math.min(100, Math.max(0, remainingCost));
-                barColor = "bg-red-500";
-                barLabelPercent = `-${barWidth.toFixed(0)}`;
-              } else {
-                // Phase 2: Zone Yellow/Green (Building profit)
-                const visibleProfit = realGross - realCost; 
-                const profitProgressRaw = metaProfit > 0 ? (visibleProfit / metaProfit) * 100 : 0;
-                barWidth = Math.min(100, Math.max(0, profitProgressRaw));
-                barColor = visibleProfit >= metaProfit ? "bg-emerald-500" : "bg-amber-500";
-                barLabelPercent = `${profitProgressRaw.toFixed(0)}`;
-              }
+              const hasTodayActivity = vehicleLancamentosToday.some(
+                (l) => !l.vehicle_id || l.vehicle_id === goal.vehicle_id,
+              );
+              const { barColor, barWidth, barLabelPercent } = calculateGoalProgressStatus({
+                realGross,
+                realTotalCost: realCost,
+                profitGoal: metaProfit,
+                hasActivity: hasTodayActivity,
+              });
 
               const isExpanded = expandedGoalId === goal.id;
               const isCollapsed = !isExpanded;

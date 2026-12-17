@@ -242,5 +242,9 @@ describe('TurnosPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Adicionar/i }));
     expect((screen.getByLabelText(/Meta R\$/i) as HTMLInputElement).value).toBe('270');
+    const obsInput = screen.getByLabelText(/Observação \(opcional\)/i) as HTMLInputElement;
+    expect(obsInput).toBeTruthy();
+    fireEvent.change(obsInput, { target: { value: 'Região central' } });
+    expect(obsInput.value).toBe('Região central');
   });
 });

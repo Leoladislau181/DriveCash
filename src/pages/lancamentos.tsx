@@ -1563,8 +1563,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 capitalize">
               {format(selectedDate, 'MMMM yyyy', { locale: ptBR })}
             </h2>
-            <p className="text-[10px] sm:text-xs text-gray-500 dark:text-gray-400">
-              {filteredLancamentos.length} lançamentos
+            <p className="text-[10px] sm:text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+              {filteredLancamentos.length}{' '}
+              {filteredLancamentos.length === 1 ? 'lançamento' : 'lançamentos'}
             </p>
           </div>
 

@@ -166,7 +166,9 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
                   </div>
                   <div>
                     <p className="text-sm font-bold text-gray-900 dark:text-gray-100">Tema do Aplicativo</p>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-black tracking-tighter">Atualmente: {theme === 'dark' ? 'MODO ESCURO' : 'MODO CLARO'}</p>
+                    <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-black tracking-wide">
+                      Atualmente: {theme === 'dark' ? 'MODO ESCURO' : 'MODO CLARO'}
+                    </p>
                   </div>
                 </div>
                 <div className="h-6 w-11 bg-gray-200 dark:bg-gray-700 rounded-full relative p-1 transition-colors group-hover:bg-amber-400/20">

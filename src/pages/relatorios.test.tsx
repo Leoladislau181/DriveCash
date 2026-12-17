@@ -466,4 +466,57 @@ describe('Relatorios custom period filter', () => {
     fireEvent.click(mobileExportBtn);
     expect(screen.getByText('Exportar Relatório')).toBeTruthy();
   });
+
+  it('colors negative Melhor dia red in Calendário tab', () => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const d = `${yyyy}-${mm}-10`;
+
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={[
+            {
+              id: 'cal-rev',
+              user_id: 'u1',
+              tipo: 'receita',
+              categoria_id: 'c1',
+              categorias: categorias[0],
+              vehicle_id: 'v1',
+              vehicles: vehicles[0],
+              valor: 500,
+              data: d,
+              observacao: '',
+              created_at: `${d}T10:00:00Z`,
+            },
+            {
+              id: 'cal-exp',
+              user_id: 'u1',
+              tipo: 'despesa',
+              categoria_id: 'c2',
+              categorias: categorias[1],
+              vehicle_id: 'v1',
+              vehicles: vehicles[0],
+              valor: 543,
+              data: d,
+              observacao: '',
+              created_at: `${d}T12:00:00Z`,
+            },
+          ]}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={[]}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Calendário' }));
+    const bestDayCard = screen.getByText('Melhor dia').parentElement as HTMLElement;
+    const bestDayValue = within(bestDayCard).getByText(/-R\$\s*43,00/);
+    expect(bestDayValue.className).toContain('text-[#EF4444]');
+    expect(bestDayValue.className).not.toContain('text-[#059568]');
+  });
 });

@@ -188,7 +188,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'user_id', 'vehicle_id', 'type', 'date', 'start_time', 'end_time',
           'odometer', 'start_odometer', 'end_odometer', 'status', 'paused_at',
-          'pause_duration_minutes', 'goal', 'group_id', 'createdAt', 'updatedAt'
+          'pause_duration_minutes', 'goal', 'observacao', 'group_id', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.user_id)
         && isValidId(data.vehicle_id)
@@ -203,6 +203,7 @@ service cloud.firestore {
         && isOptionalString(data, 'paused_at', 40)
         && isOptionalNumber(data, 'pause_duration_minutes')
         && isOptionalNumber(data, 'goal')
+        && isOptionalString(data, 'observacao', 500)
         && isOptionalString(data, 'group_id', 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -651,7 +652,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'vehicle_id', 'type', 'date', 'start_time', 'end_time',
               'odometer', 'start_odometer', 'end_odometer', 'status',
-              'paused_at', 'pause_duration_minutes', 'goal', 'group_id', 'updatedAt'
+              'paused_at', 'pause_duration_minutes', 'goal', 'observacao', 'group_id', 'updatedAt'
             ])
             && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
           )

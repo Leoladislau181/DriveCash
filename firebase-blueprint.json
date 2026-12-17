@@ -155,6 +155,7 @@
         "paused_at": { "type": "string", "maxLength": 40 },
         "pause_duration_minutes": { "type": "number" },
         "goal": { "type": "number" },
+        "observacao": { "type": "string", "maxLength": 500 },
         "group_id": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

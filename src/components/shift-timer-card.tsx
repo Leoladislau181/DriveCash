@@ -70,6 +70,7 @@ export function ShiftTimerCard({
   const [isStartOdometerEdited, setIsStartOdometerEdited] = useState(false);
   const [startGoal, setStartGoal] = useState('');
   const [isStartGoalEdited, setIsStartGoalEdited] = useState(false);
+  const [startObservacao, setStartObservacao] = useState('');
 
   // Finish modal state
   const [finishModalOpen, setFinishModalOpen] = useState(false);
@@ -78,6 +79,7 @@ export function ShiftTimerCard({
   const [finishEndOdometer, setFinishEndOdometer] = useState('');
   const [finishKm, setFinishKm] = useState('');
   const [finishGoal, setFinishGoal] = useState('');
+  const [finishObservacao, setFinishObservacao] = useState('');
   const [discardConfirm, setDiscardConfirm] = useState(false);
 
   const todayStr = format(new Date(nowMs), 'yyyy-MM-dd');
@@ -226,6 +228,7 @@ export function ShiftTimerCard({
     setIsStartGoalEdited(false);
     setStartOdometer(getVehiclePrefillOdometer(defaultVehId));
     setStartGoal(formatGoalInputValue(goal));
+    setStartObservacao('');
     setStartModalOpen(true);
   };
 
@@ -306,6 +309,10 @@ export function ShiftTimerCard({
       if (parsedGoal !== null && parsedGoal > 0) {
         payload.goal = parsedGoal;
       }
+      const trimmedStartObs = startObservacao.trim().slice(0, 500);
+      if (trimmedStartObs) {
+        payload.observacao = trimmedStartObs;
+      }
 
       try {
         await addDoc(collection(db, 'work_shifts'), payload);
@@ -385,6 +392,7 @@ export function ShiftTimerCard({
         ? String(activeShift.goal)
         : formatGoalInputValue(activeFinishGoal),
     );
+    setFinishObservacao(activeShift.observacao || '');
     setDiscardConfirm(false);
     setFinishModalOpen(true);
   };
@@ -407,12 +415,14 @@ export function ShiftTimerCard({
       return;
     }
 
+    const trimmedFinishObs = finishObservacao.trim().slice(0, 500);
     const updatePayload: Record<string, unknown> = {
       status: 'closed',
       end_time: finishEndTime,
       paused_at: null,
       pause_duration_minutes: parsedPause,
       goal: parsedGoal && parsedGoal > 0 ? parsedGoal : null,
+      observacao: trimmedFinishObs || null,
       updatedAt: serverTimestamp(),
     };
 
@@ -571,6 +581,12 @@ export function ShiftTimerCard({
                     </span>
                   )}
                 </div>
+
+                {activeShift.observacao && (
+                  <p className="text-xs text-gray-500 dark:text-gray-400 italic break-words">
+                    "{activeShift.observacao}"
+                  </p>
+                )}
 
                 {activeGoal > 0 && activeShift.type === 'work' && (
                   <div className="pt-1 max-w-sm space-y-1">
@@ -789,6 +805,21 @@ export function ShiftTimerCard({
                 )}
               </div>
 
+              <div className="space-y-1.5">
+                <label htmlFor="timer-start-observacao" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
+                  Observação (opcional)
+                </label>
+                <Input
+                  id="timer-start-observacao"
+                  type="text"
+                  maxLength={500}
+                  value={startObservacao}
+                  onChange={(e) => setStartObservacao(e.target.value)}
+                  placeholder="Ex: Região centro, horário de pico..."
+                  className="rounded-xl"
+                />
+              </div>
+
               <p className="text-xs text-gray-500 dark:text-gray-400">
                 As receitas lançadas hoje para este veículo serão vinculadas automaticamente a este turno.
               </p>
@@ -940,6 +971,21 @@ export function ShiftTimerCard({
                 />
               </div>
             )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="timer-finish-observacao" className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase ml-1">
+              Observação (opcional)
+            </label>
+            <Input
+              id="timer-finish-observacao"
+              type="text"
+              maxLength={500}
+              value={finishObservacao}
+              onChange={(e) => setFinishObservacao(e.target.value)}
+              placeholder="Ex: Movimento fraco à tarde, chuva..."
+              className="rounded-xl"
+            />
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2 pt-2">

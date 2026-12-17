@@ -229,6 +229,7 @@ export function docToWorkShift(id: string, data: Record<string, unknown>): WorkS
         ? Number(data.pause_duration_minutes)
         : undefined,
     goal: data.goal !== undefined && data.goal !== null ? Number(data.goal) : undefined,
+    observacao: typeof data.observacao === 'string' && data.observacao.trim().length > 0 ? data.observacao : undefined,
     group_id: (data.group_id as string | undefined) || undefined,
     created_at: tsToIso(data.createdAt),
   };

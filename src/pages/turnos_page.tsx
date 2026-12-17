@@ -77,6 +77,7 @@ export function TurnosPage({
   const [shiftGoal, setShiftGoal] = useState('');
   const [isShiftGoalEdited, setIsShiftGoalEdited] = useState(false);
   const [editingHadGoal, setEditingHadGoal] = useState(false);
+  const [shiftObservacao, setShiftObservacao] = useState('');
   const [shiftVehicleId, setShiftVehicleId] = useState('');
   const [shiftType, setShiftType] = useState<'work' | 'personal'>('work');
   const [shiftLoading, setShiftLoading] = useState(false);
@@ -333,6 +334,7 @@ export function TurnosPage({
     setIsShiftGoalEdited(false);
     setEditingHadGoal(false);
     setShiftGoal(formatGoalInputValue(goal));
+    setShiftObservacao('');
     setShiftVehicleId(defaultVehId);
     setShiftType('work');
     setShiftModalOpen(true);
@@ -373,6 +375,7 @@ export function TurnosPage({
           ? String(source.goal)
           : '',
     );
+    setShiftObservacao(source.observacao || '');
     setShiftVehicleId(targetVehId);
     setShiftType(targetType);
     setShiftModalOpen(true);
@@ -428,6 +431,7 @@ export function TurnosPage({
         ? String(shift.goal)
         : formatGoalInputValue(activeEditGoal),
     );
+    setShiftObservacao(shift.observacao || '');
     setShiftVehicleId(shift.vehicle_id || '');
     setShiftType(shift.type || 'work');
     setShiftModalOpen(true);
@@ -540,6 +544,7 @@ export function TurnosPage({
 
     setShiftLoading(true);
     try {
+      const trimmedObservacao = shiftObservacao.trim().slice(0, 500);
       const payload: Record<string, unknown> = {
         date: shiftDate,
         start_time: shiftStartTime,
@@ -547,6 +552,7 @@ export function TurnosPage({
         pause_duration_minutes: parsedPause > 0 ? parsedPause : 0,
         odometer: finalOdometer,
         goal: parsedGoal && parsedGoal > 0 ? parsedGoal : null,
+        observacao: trimmedObservacao || null,
         vehicle_id: shiftVehicleId,
         type: shiftType,
         status: shiftEndTime ? ('closed' as const) : ('open' as const),
@@ -932,6 +938,12 @@ export function TurnosPage({
                                             </span>
                                           </div>
                                         )}
+
+                                        {shift.observacao && (
+                                          <p className="text-xs text-gray-500 dark:text-gray-400 italic pt-0.5 break-words">
+                                            "{shift.observacao}"
+                                          </p>
+                                        )}
                                       </div>
 
                                       <div className="flex items-center gap-1 shrink-0">
@@ -1310,6 +1322,21 @@ export function TurnosPage({
               />
             </div>
           )}
+
+          <div className="space-y-1.5">
+            <label htmlFor="shift-observacao-input" className="text-xs font-bold text-gray-500 uppercase ml-1">
+              Observação (opcional)
+            </label>
+            <Input
+              id="shift-observacao-input"
+              type="text"
+              maxLength={500}
+              value={shiftObservacao}
+              onChange={(e) => setShiftObservacao(e.target.value)}
+              placeholder="Ex: Região centro, movimento forte..."
+              className="rounded-xl"
+            />
+          </div>
 
           <div className="flex flex-col sm:flex-row justify-end pt-2 gap-2">
             <Button type="button" variant="ghost" onClick={() => setShiftModalOpen(false)} className="w-full sm:w-auto text-gray-500 font-bold">
