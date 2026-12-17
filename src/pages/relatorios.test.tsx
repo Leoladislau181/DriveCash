@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, within } from '@testing-library/react';
 import { Relatorios } from './relatorios';
 import { FeatureProvider } from '@/contexts/FeatureContext';
 import { Categoria, Lancamento, User, Vehicle, WorkShift } from '@/types';
@@ -431,5 +431,39 @@ describe('Relatorios custom period filter', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Turnos' }));
     const lucroValue = screen.getByText(/-R\$\s*10,00\/h/);
     expect(lucroValue.className).toContain('text-[#EF4444]');
+  });
+
+  it('keeps WhatsApp/Importar/Exportar in desktop top bar and renders only Importar/Exportar at bottom on mobile', () => {
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={lancamentos}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={workShifts}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    const desktopActions = screen.getByTestId('desktop-report-actions');
+    expect(desktopActions.className).toContain('hidden');
+    expect(desktopActions.className).toContain('md:flex');
+    expect(within(desktopActions).getByRole('button', { name: 'Copiar resumo para WhatsApp' })).toBeTruthy();
+    expect(within(desktopActions).getByRole('button', { name: 'Importar' })).toBeTruthy();
+    expect(within(desktopActions).getByRole('button', { name: 'Exportar' })).toBeTruthy();
+
+    const mobileActions = screen.getByTestId('mobile-report-actions');
+    expect(mobileActions.className).toContain('md:hidden');
+    expect(within(mobileActions).queryByRole('button', { name: /WhatsApp/i })).toBeNull();
+    const mobileImportBtn = within(mobileActions).getByRole('button', { name: 'Importar' });
+    const mobileExportBtn = within(mobileActions).getByRole('button', { name: 'Exportar' });
+    expect(mobileImportBtn).toBeTruthy();
+    expect(mobileExportBtn).toBeTruthy();
+
+    // Clicking mobile Exportar opens the export modal
+    fireEvent.click(mobileExportBtn);
+    expect(screen.getByText('Exportar Relatório')).toBeTruthy();
   });
 });

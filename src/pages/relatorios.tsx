@@ -22,7 +22,7 @@ import {
   formatVehicleCategoryLabel,
   formatVehicleTypeLabel,
 } from '@/lib/reportExport';
-import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, AlertCircle, CheckCircle2, Clock, Car, Calendar, ArrowUpRight, ArrowDownRight, Minus, Award } from 'lucide-react';
+import { Filter, TrendingUp, TrendingDown, DollarSign, Wallet, ChevronLeft, ChevronRight, FileText, FileSpreadsheet, FileJson, MessageSquare, Upload, Download, Lock, AlertCircle, CheckCircle2, Clock, Car, Calendar, ArrowUpRight, ArrowDownRight, Minus, Award } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { PremiumModal } from '@/components/premium-modal';
 import { ReportToolbar } from '@/components/report-toolbar';
@@ -1215,6 +1215,24 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     }
   };
 
+  const handleOpenExportModal = () => {
+    if (!userIsPremium) {
+      setPremiumFeatureName('Exportação de Relatórios');
+      setIsPremiumModalOpen(true);
+      return;
+    }
+    setIsExportModalOpen(true);
+  };
+
+  const handleOpenImportModal = () => {
+    if (!userIsPremium) {
+      setPremiumFeatureName('Importação de Relatórios');
+      setIsPremiumModalOpen(true);
+      return;
+    }
+    setIsImportModalOpen(true);
+  };
+
   return (
     <div className="space-y-6">
       <ReportToolbar
@@ -1230,22 +1248,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         onPeriodChange={handlePeriodChange}
         onVehicleChange={setSelectedVehicleId}
         onTabChange={setActiveTab}
-        onOpenExport={() => {
-          if (!userIsPremium) {
-            setPremiumFeatureName('Exportação de Relatórios');
-            setIsPremiumModalOpen(true);
-            return;
-          }
-          setIsExportModalOpen(true);
-        }}
-        onOpenImport={() => {
-          if (!userIsPremium) {
-            setPremiumFeatureName('Importação de Relatórios');
-            setIsPremiumModalOpen(true);
-            return;
-          }
-          setIsImportModalOpen(true);
-        }}
+        onOpenExport={handleOpenExportModal}
+        onOpenImport={handleOpenImportModal}
         onCopyWhatsApp={handleCopyWhatsApp}
         whatsAppCopied={whatsAppCopied}
         onUnlockFeature={(featureName) => {
@@ -2667,6 +2671,34 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           </PremiumLockedOverlay>
         </div>
       )}
+
+      {/* Mobile-only Import/Export actions placed at the end of Relatórios */}
+      <div
+        data-testid="mobile-report-actions"
+        className="md:hidden pt-3 border-t border-gray-200/80 dark:border-gray-800 flex items-center gap-2.5"
+      >
+        {Boolean(preferences.modulo_importacao) && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleOpenImportModal}
+            className="h-11 flex-1 px-3 text-sm font-medium border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 whitespace-nowrap gap-2 justify-center"
+          >
+            {!userIsPremium && <Lock className="h-3.5 w-3.5 text-amber-500" />}
+            <Upload className="h-4 w-4" />
+            <span>Importar</span>
+          </Button>
+        )}
+        <Button
+          type="button"
+          onClick={handleOpenExportModal}
+          className="h-11 flex-1 px-4 text-sm font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-white whitespace-nowrap gap-2 justify-center"
+        >
+          {!userIsPremium && <Lock className="h-3.5 w-3.5" />}
+          <Download className="h-4 w-4" />
+          <span>Exportar</span>
+        </Button>
+      </div>
 
       <Modal
         isOpen={Boolean(selectedDayDetail)}

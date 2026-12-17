@@ -258,8 +258,11 @@ export function ReportToolbar({
           )}
         </div>
 
-        {/* Action Buttons: Compact single-row on mobile, full labels on desktop */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Action Buttons: Desktop header only (mobile removes WhatsApp and moves Importar/Exportar to page bottom) */}
+        <div
+          data-testid="desktop-report-actions"
+          className="hidden md:flex items-center gap-2 shrink-0"
+        >
           <Button
             type="button"
             variant="outline"
