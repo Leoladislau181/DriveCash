@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   collection,
   doc,
@@ -49,16 +49,27 @@ export function useFinanceData(overrideUserId?: string) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+  const hasLoadedRef = useRef(false);
+  const loadedUserRef = useRef<string | undefined>(undefined);
 
   const userId = overrideUserId || auth.currentUser?.uid;
 
   const fetchData = useCallback(async () => {
     if (!userId) {
+      hasLoadedRef.current = false;
+      loadedUserRef.current = undefined;
       setLoading(false);
       return;
     }
 
-    setLoading(true);
+    if (loadedUserRef.current !== userId) {
+      hasLoadedRef.current = false;
+      loadedUserRef.current = userId;
+    }
+
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     setError(null);
 
     try {
@@ -176,6 +187,7 @@ export function useFinanceData(overrideUserId?: string) {
       if (lanList.length > 0) {
         void syncReferralLancamentosCount(userId, lanList.length);
       }
+      hasLoadedRef.current = true;
     } catch (err) {
       const errorObj = err instanceof Error ? err : new Error(String(err));
       setError(errorObj.message || 'Erro ao carregar dados do banco de dados.');

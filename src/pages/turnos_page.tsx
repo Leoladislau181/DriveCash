@@ -1177,7 +1177,7 @@ export function TurnosPage({
                         : "bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700"
                     )}
                   >
-                    {mins === 0 ? 'Sem pausa' : mins >= 60 ? `${mins / 60}h${mins % 60 ? mins % 60 : ''}` : `${mins}m`}
+                    {mins === 0 ? 'Sem pausa' : mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? mins % 60 : ''}` : `${mins}m`}
                   </button>
                 );
               })}

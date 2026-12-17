@@ -178,6 +178,8 @@ describe('TurnosPage', () => {
 
     // Open New Shift modal and verify overnight shift is previewed cleanly without error
     fireEvent.click(screen.getByRole('button', { name: /Adicionar/i }));
+    expect(screen.getByRole('button', { name: '1h30' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '1.5h30' })).toBeNull();
     const startInput = screen.getByLabelText('Horário Início') as HTMLInputElement;
     const endInput = screen.getByLabelText('Horário Fim') as HTMLInputElement;
 

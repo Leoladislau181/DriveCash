@@ -14,9 +14,10 @@ interface CustomSelectProps {
   placeholder?: string;
   className?: string;
   disabled?: boolean;
+  inline?: boolean;
 }
 
-export function CustomSelect({ value, onChange, options, placeholder = "Selecione...", className, disabled }: CustomSelectProps) {
+export function CustomSelect({ value, onChange, options, placeholder = "Selecione...", className, disabled, inline = false }: CustomSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -50,7 +51,13 @@ export function CustomSelect({ value, onChange, options, placeholder = "Selecion
       </button>
 
       {isOpen && (
-        <div className="absolute z-50 mt-1 max-h-60 w-full overflow-auto rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none sm:text-sm animate-in fade-in zoom-in-95 duration-100">
+        <div
+          className={cn(
+            inline
+              ? "mt-1.5 max-h-48 w-full overflow-auto rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 py-1 text-base shadow-sm sm:text-sm"
+              : "absolute z-50 mt-1 max-h-60 w-full overflow-auto rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none sm:text-sm animate-in fade-in zoom-in-95 duration-100",
+          )}
+        >
           {options.map((option) => (
             <button
               key={option.value}

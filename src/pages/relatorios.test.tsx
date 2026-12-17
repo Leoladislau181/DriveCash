@@ -362,9 +362,74 @@ describe('Relatorios custom period filter', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Turnos' }));
     expect(screen.getByText(/consumo real de 12,0 km\/L \(tanque cheio\)/i)).toBeTruthy();
     expect(screen.queryByText(/estimativa padrão de 10 km\/L/i)).toBeNull();
+    expect(screen.getByText(/Receitas dos turnos − despesas nos dias\/veículos com turno/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Veículos e Combustível' }));
     expect(screen.getByText('Requer 2 cargas 100%')).toBeTruthy();
     expect(screen.queryByText('Sem carga 100%')).toBeNull();
+  });
+
+  it('colors negative Lucro por Hora red in Turnos tab', () => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const d = `${yyyy}-${mm}-10`;
+
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={[
+            {
+              id: 'neg-rev',
+              user_id: 'u1',
+              tipo: 'receita',
+              categoria_id: 'c1',
+              categorias: categorias[0],
+              vehicle_id: 'v1',
+              vehicles: vehicles[0],
+              valor: 200,
+              data: d,
+              observacao: '',
+              created_at: `${d}T10:00:00Z`,
+            },
+            {
+              id: 'neg-exp',
+              user_id: 'u1',
+              tipo: 'despesa',
+              categoria_id: 'c2',
+              categorias: categorias[1],
+              vehicle_id: 'v1',
+              vehicles: vehicles[0],
+              valor: 280,
+              data: d,
+              observacao: '',
+              created_at: `${d}T12:00:00Z`,
+            },
+          ]}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={[
+            {
+              id: 'neg-s1',
+              user_id: 'u1',
+              vehicle_id: 'v1',
+              type: 'work',
+              date: d,
+              start_time: '08:00',
+              end_time: '16:00',
+              start_odometer: 10000,
+              end_odometer: 10100,
+              created_at: `${d}T08:00:00Z`,
+            },
+          ]}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Turnos' }));
+    const lucroValue = screen.getByText(/-R\$\s*10,00\/h/);
+    expect(lucroValue.className).toContain('text-[#EF4444]');
   });
 });

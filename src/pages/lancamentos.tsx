@@ -2092,6 +2092,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                           onChange={(val) => updateItem(index, 'categoriaId', val)}
                           options={filteredCategorias.map(c => ({ value: c.id, label: c.nome }))}
                           placeholder="Selecione..."
+                          inline
                         />
                       </div>
                       <div className="space-y-2">

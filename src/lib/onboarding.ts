@@ -58,7 +58,7 @@ export function shouldShowWelcomeWizard({
   return !user.nome?.trim() || !isValidPhoneBR(user.telefone || '') || !hasVehicles || !hasCustomCategory;
 }
 
-export const FIRST_CATEGORY_SUGGESTIONS = ['Uber', '99', 'Indrive'] as const;
+export const FIRST_CATEGORY_SUGGESTIONS = ['Uber', '99', 'Indrive', 'iFood'] as const;
 
 export function getFirstTimeCategorySuggestions(
   categorias: Pick<Categoria, 'nome' | 'is_system_default'>[],

@@ -113,9 +113,9 @@ describe('onboarding helpers', () => {
     ).toBe(false);
   });
 
-  it('suggests Uber, 99, and Indrive only when creating custom categories for the first time', () => {
-    expect(getFirstTimeCategorySuggestions([])).toEqual(['Uber', '99', 'Indrive']);
-    expect(getFirstTimeCategorySuggestions([defaultCat])).toEqual(['Uber', '99', 'Indrive']);
+  it('suggests Uber, 99, Indrive, and iFood only when creating custom categories for the first time', () => {
+    expect(getFirstTimeCategorySuggestions([])).toEqual(['Uber', '99', 'Indrive', 'iFood']);
+    expect(getFirstTimeCategorySuggestions([defaultCat])).toEqual(['Uber', '99', 'Indrive', 'iFood']);
     expect(getFirstTimeCategorySuggestions([defaultCat, customCat])).toEqual([]);
   });
 });

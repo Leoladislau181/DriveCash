@@ -84,6 +84,7 @@ export function Dashboard({
   const [quickChargeLocation, setQuickChargeLocation] = useState<'street' | 'home'>('street');
   const [quickIsFreeCharge, setQuickIsFreeCharge] = useState(false);
   const [quickEvKwhStr, setQuickEvKwhStr] = useState('');
+  const [quickObservacao, setQuickObservacao] = useState('');
   const [quickLoading, setQuickLoading] = useState(false);
 
   // Income Entry States
@@ -485,13 +486,13 @@ export function Dashboard({
             fuel_liters: fuelLiters ?? undefined,
             fuel_type: isEv ? 'eletrico' : (quickFuelType || undefined),
             is_full_tank: quickIsFullTank,
-            observacao: isEv
+            observacao: quickObservacao.trim() || (isEv
               ? quickChargeLocation === 'home'
                 ? 'Recarga em casa'
                 : isFreeEvStreetCharge
                   ? 'Recarga gratuita (eletroposto)'
                   : 'Recarga (eletroposto)'
-              : 'Abastecimento',
+              : 'Abastecimento'),
           }),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -508,6 +509,7 @@ export function Dashboard({
       setQuickChargeLocation('street');
       setQuickIsFreeCharge(false);
       setQuickEvKwhStr('');
+      setQuickObservacao('');
       setQuickEntryOpen(false);
       refetch();
     } catch {
@@ -761,6 +763,7 @@ export function Dashboard({
               setQuickValueStr('');
               setQuickPricePerLiterStr('');
               setQuickKM('');
+              setQuickObservacao('');
             }}
             className="bg-[#F59E0B] hover:bg-[#D97706] text-white shadow-sm gap-2"
           >
@@ -1316,6 +1319,7 @@ export function Dashboard({
           setQuickChargeLocation('street');
           setQuickIsFreeCharge(false);
           setQuickEvKwhStr('');
+          setQuickObservacao('');
           setErrorMsg('');
         }}
         title={isQuickVehicleElectric ? 'Registrar Recarga' : 'Registrar Abastecimento'}
@@ -1636,7 +1640,20 @@ export function Dashboard({
             </>
           )}
 
-          <div className="pt-4">
+          <div className="space-y-2">
+            <label htmlFor="quick-observacao" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+              Observação (opcional)
+            </label>
+            <Input
+              id="quick-observacao"
+              type="text"
+              value={quickObservacao}
+              onChange={(e) => setQuickObservacao(e.target.value)}
+              placeholder={isQuickVehicleElectric ? 'Ex: Eletroposto shopping...' : 'Ex: Posto Shell centro...'}
+            />
+          </div>
+
+          <div className="pt-2">
             <Button 
               type="submit" 
               disabled={quickLoading}

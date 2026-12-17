@@ -190,7 +190,7 @@ export function CategoriasPage({
         </div>
         <div className="max-w-md mx-auto">
           <p className="text-gray-600 dark:text-gray-400 text-sm leading-relaxed">
-            Crie categorias para organizar seu controle financeiro. Exemplos: <span className="font-medium text-gray-900 dark:text-gray-100">"Hamburgueria"</span>, <span className="font-medium text-gray-900 dark:text-gray-100">"Uber"</span>, <span className="font-medium text-gray-900 dark:text-gray-100">"Supermercado"</span> ou <span className="font-medium text-gray-900 dark:text-gray-100">"Lazer"</span>.
+            Crie categorias para organizar seu controle financeiro. Exemplos: <span className="font-medium text-gray-900 dark:text-gray-100">"Uber"</span>, <span className="font-medium text-gray-900 dark:text-gray-100">"99"</span>, <span className="font-medium text-gray-900 dark:text-gray-100">"iFood"</span>, <span className="font-medium text-gray-900 dark:text-gray-100">"Indrive"</span>, <span className="font-medium text-gray-900 dark:text-gray-100">"Supermercado"</span> ou <span className="font-medium text-gray-900 dark:text-gray-100">"Lazer"</span>.
           </p>
         </div>
         <Button 

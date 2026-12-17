@@ -1870,8 +1870,18 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   </div>
                   <div className="p-4 bg-gray-50/80 dark:bg-gray-800/40 rounded-xl border border-gray-200/60 dark:border-gray-800">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">Lucro por Hora</p>
-                    <p className="text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
+                    <p
+                      className={cn(
+                        'text-xl font-bold tabular-nums',
+                        shiftStats.lucroPorHora >= 0
+                          ? 'text-[#059568] dark:text-[#10B981]'
+                          : 'text-[#EF4444] dark:text-[#F87171]',
+                      )}
+                    >
                       {formatCurrency(shiftStats.lucroPorHora)}/h
+                    </p>
+                    <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1 leading-snug">
+                      Receitas dos turnos − despesas nos dias/veículos com turno
                     </p>
                   </div>
                 </div>

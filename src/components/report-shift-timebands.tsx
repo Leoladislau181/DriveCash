@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { Award, Clock } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
+import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
 import {
   buildShiftTimeBandBreakdown,
   formatMinutesDuration,
@@ -81,9 +82,10 @@ export function ReportShiftTimeBands({
                   <YAxis
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(value) => `${formatCurrency(value)}/h`}
+                    width={76}
+                    tickFormatter={(value) => `${formatCompactCurrencyAxisTick(value)}/h`}
                     tick={{ fill: '#6b7280', fontSize: 12 }}
-                    dx={-6}
+                    dx={0}
                   />
                   <Tooltip
                     cursor={{ fill: '#f3f4f6', opacity: 0.45 }}
