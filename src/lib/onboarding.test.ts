@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractPhoneDigits,
   formatPhoneBR,
+  getFirstTimeCategorySuggestions,
   getInitialOnboardingStep,
   isValidPhoneBR,
   shouldShowWelcomeWizard,
@@ -110,5 +111,11 @@ describe('onboarding helpers', () => {
         wizardDismissed: true,
       }),
     ).toBe(false);
+  });
+
+  it('suggests Uber, 99, and Indrive only when creating custom categories for the first time', () => {
+    expect(getFirstTimeCategorySuggestions([])).toEqual(['Uber', '99', 'Indrive']);
+    expect(getFirstTimeCategorySuggestions([defaultCat])).toEqual(['Uber', '99', 'Indrive']);
+    expect(getFirstTimeCategorySuggestions([defaultCat, customCat])).toEqual([]);
   });
 });

@@ -18,6 +18,7 @@ import {
   isElectricVehicle,
   isEnergyExpenseCategoryName,
 } from '@/lib/vehicleEnergy';
+import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
 
 interface CalculadoraGanhosProps {
   user: User;
@@ -254,36 +255,9 @@ export function CalculadoraGanhos({
       }
 
       // Average consumption calculation
-      let mediaKmL = '0.0';
-      const fullTanks = sortedFuelEntries.filter(l => l.is_full_tank);
-      
-      if (fullTanks.length >= 2) {
-        const recentFullTanks = fullTanks.slice(-4);
-        const startFullTank = recentFullTanks[0];
-        const endFullTank = recentFullTanks[recentFullTanks.length - 1];
-        const distance = endFullTank.odometer! - startFullTank.odometer!;
-        const entriesInCycle = sortedFuelEntries.filter(l => l.odometer! > startFullTank.odometer! && l.odometer! <= endFullTank.odometer!);
-        const litersInCycle = entriesInCycle.reduce((acc, l) => acc + (l.fuel_liters || 0), 0);
-        
-        if (litersInCycle > 0 && distance > 0) {
-          mediaKmL = (distance / litersInCycle).toFixed(2);
-        }
-      } else {
-        // Fallback to simple average
-        let totalLitros = 0;
-        let kmRodadoCombustivel = 0;
-        sortedFuelEntries.forEach((entry, index) => {
-          totalLitros += Number(entry.fuel_liters);
-          const prevOdometer = index > 0 ? sortedFuelEntries[index - 1].odometer! : (vehicle.initial_odometer || 0);
-          const distance = entry.odometer! - prevOdometer;
-          if (distance > 0) kmRodadoCombustivel += distance;
-        });
-        if (totalLitros > 0 && kmRodadoCombustivel > 0) {
-          mediaKmL = (kmRodadoCombustivel / totalLitros).toFixed(2);
-        }
-      }
+      const { mediaKmL } = calculateVehicleConsumption(vehicle, vLancamentos);
 
-      if (mediaKmL !== '0.0') {
+      if (Number(mediaKmL) > 0) {
         setCalcConsumption(mediaKmL.replace('.', ','));
         resolvedConsumptionApplied = true;
       }

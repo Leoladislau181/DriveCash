@@ -43,7 +43,7 @@ export function ReportShiftTimeBands({
               Desempenho por Faixa Horária
             </CardTitle>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 tabular-nums">
-              {periodLabel} · comparativo de ganho por hora entre Manhã, Tarde, Noite e Madrugada
+              {periodLabel} · rateio proporcional hora a hora entre Manhã, Tarde, Noite e Madrugada
             </p>
           </div>
         </div>

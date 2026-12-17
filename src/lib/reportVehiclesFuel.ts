@@ -2,7 +2,13 @@ import { isWithinInterval } from 'date-fns';
 import { FuelType, Lancamento, Vehicle, WorkShift } from '@/types';
 import { parseLocalDate } from '@/lib/utils';
 import { formatFuelTypeLabel } from '@/lib/reportExport';
-import { getEnergyLabels, isElectricFuel, isElectricVehicle } from '@/lib/vehicleEnergy';
+import {
+  DEFAULT_EV_EFFICIENCY_KM_PER_KWH,
+  DEFAULT_EV_ENERGY_RATE,
+  getEnergyLabels,
+  isElectricFuel,
+  isElectricVehicle,
+} from '@/lib/vehicleEnergy';
 import {
   calculateWorkShiftDistance,
   calculateWorkShiftMinutes,
@@ -179,7 +185,7 @@ export function calculateRealFuelConsumption(params: {
       if (litersInCycle <= 0) continue;
 
       const fuelTypes = new Set(
-        entriesInCycle.map((entry) => entry.fuel_type || 'Não especificado'),
+        [prevFull, ...entriesInCycle].map((entry) => entry.fuel_type || 'Não especificado'),
       );
       const consistentFuelType =
         fuelTypes.size === 1 ? Array.from(fuelTypes)[0] : null;
@@ -511,4 +517,220 @@ export function buildVehicleReportRows(params: {
   }
 
   return sorted;
+}
+
+export interface ShiftFuelEstimateResult {
+  estimatedFuelCost: number;
+  averageFuelPrice: number;
+  effectiveKmL: number;
+  isRealConsumption: boolean;
+  isElectricContext: boolean;
+  isMixedFleet: boolean;
+  fuelCostPerKm: number;
+}
+
+interface PriceAcc {
+  liters: number;
+  cost: number;
+}
+
+function addPriceAcc(map: Record<string, PriceAcc>, key: string, liters: number, cost: number) {
+  if (!map[key]) {
+    map[key] = { liters: 0, cost: 0 };
+  }
+  map[key].liters += liters;
+  map[key].cost += cost;
+}
+
+function getAvgFromAcc(acc?: PriceAcc): number | null {
+  if (!acc || acc.liters <= 0) return null;
+  return acc.cost / acc.liters;
+}
+
+export function calculateShiftFuelEstimate(params: {
+  allocations: Array<{ shift: Pick<WorkShift, 'vehicle_id'>; distanceKm: number }>;
+  lancamentos: Lancamento[];
+  vehicles: Vehicle[];
+  start: Date;
+  end: Date;
+  selectedVehicleId: string;
+  energyScope: EnergyFleetScope;
+}): ShiftFuelEstimateResult {
+  const {
+    allocations,
+    lancamentos,
+    vehicles,
+    start,
+    end,
+    selectedVehicleId,
+    energyScope,
+  } = params;
+
+  const vehicleLookup = new Map<string, Vehicle>();
+  vehicles.forEach((v) => vehicleLookup.set(v.id, v));
+
+  const selectedVehicleObj =
+    selectedVehicleId !== 'all' ? vehicleLookup.get(selectedVehicleId) || null : null;
+
+  const consumption = calculateRealFuelConsumption({
+    lancamentos,
+    start,
+    end,
+    selectedVehicleId,
+  });
+
+  const periodPriceByVehicle: Record<string, PriceAcc> = {};
+  const historyPriceByVehicle: Record<string, PriceAcc> = {};
+  const periodPriceByEnergy: Record<'electric' | 'combustion', PriceAcc> = {
+    electric: { liters: 0, cost: 0 },
+    combustion: { liters: 0, cost: 0 },
+  };
+  const historyPriceByEnergy: Record<'electric' | 'combustion', PriceAcc> = {
+    electric: { liters: 0, cost: 0 },
+    combustion: { liters: 0, cost: 0 },
+  };
+
+  lancamentos.forEach((l) => {
+    if (l.tipo !== 'despesa') return;
+    if (selectedVehicleId !== 'all' && l.vehicle_id !== selectedVehicleId) return;
+    const liters = Number(l.fuel_liters) || 0;
+    if (liters <= 0) return;
+    const cost = Number(l.valor);
+    if (!Number.isFinite(cost) || cost < 0) return;
+    const d = parseLocalDate(l.data);
+    if (d > end) return;
+
+    const vehicle = l.vehicle_id ? vehicleLookup.get(l.vehicle_id) || l.vehicles : l.vehicles;
+    const isEvEntry = isElectricFuel(l.fuel_type) || isElectricVehicle(vehicle);
+    const energyKey: 'electric' | 'combustion' = isEvEntry ? 'electric' : 'combustion';
+    const inPeriod = isWithinInterval(d, { start, end });
+
+    addPriceAcc(historyPriceByEnergy, energyKey, liters, cost);
+    if (inPeriod) {
+      addPriceAcc(periodPriceByEnergy, energyKey, liters, cost);
+    }
+    if (l.vehicle_id) {
+      addPriceAcc(historyPriceByVehicle, l.vehicle_id, liters, cost);
+      if (inPeriod) {
+        addPriceAcc(periodPriceByVehicle, l.vehicle_id, liters, cost);
+      }
+    }
+  });
+
+  const distanceByVehicle = new Map<string, number>();
+  allocations.forEach((alloc) => {
+    const key = alloc.shift.vehicle_id || '__unassigned__';
+    distanceByVehicle.set(key, (distanceByVehicle.get(key) || 0) + (alloc.distanceKm || 0));
+  });
+
+  const withDistance = Array.from(distanceByVehicle.entries()).filter(([, km]) => km > 0);
+  const targetEntries: Array<[string, number]> =
+    withDistance.length > 0
+      ? withDistance
+      : distanceByVehicle.size > 0
+        ? Array.from(distanceByVehicle.keys()).map((id) => [id, 0])
+        : [[selectedVehicleId !== 'all' ? selectedVehicleId : '__unassigned__', 0]];
+
+  const evaluated = targetEntries.map(([vehicleId, distanceKm]) => {
+    const vehicle =
+      vehicleId !== '__unassigned__' ? vehicleLookup.get(vehicleId) || null : selectedVehicleObj;
+    const isEv = vehicle
+      ? isElectricVehicle(vehicle)
+      : selectedVehicleObj
+        ? isElectricVehicle(selectedVehicleObj)
+        : energyScope === 'electric';
+
+    const realMetric =
+      vehicleId !== '__unassigned__'
+        ? consumption.byVehicle[vehicleId]
+        : energyScope !== 'mixed'
+          ? consumption.overall
+          : undefined;
+
+    const isReal = Boolean(realMetric?.realKmPerLiter && realMetric.realKmPerLiter > 0);
+    const fallbackEfficiency = isEv ? DEFAULT_EV_EFFICIENCY_KM_PER_KWH : 10;
+    const effectiveKmL = isReal ? realMetric!.realKmPerLiter! : fallbackEfficiency;
+
+    const energyKey: 'electric' | 'combustion' = isEv ? 'electric' : 'combustion';
+    const fallbackPrice = isEv
+      ? vehicle?.home_energy_rate && vehicle.home_energy_rate > 0
+        ? vehicle.home_energy_rate
+        : DEFAULT_EV_ENERGY_RATE
+      : 5.5;
+
+    const avgPrice =
+      (vehicleId !== '__unassigned__'
+        ? getAvgFromAcc(periodPriceByVehicle[vehicleId]) ??
+          getAvgFromAcc(historyPriceByVehicle[vehicleId])
+        : null) ??
+      getAvgFromAcc(periodPriceByEnergy[energyKey]) ??
+      getAvgFromAcc(historyPriceByEnergy[energyKey]) ??
+      fallbackPrice;
+
+    const impliedUnits = distanceKm > 0 && effectiveKmL > 0 ? distanceKm / effectiveKmL : 0;
+    const cost = impliedUnits * avgPrice;
+
+    return {
+      isEv,
+      isReal,
+      distanceKm,
+      effectiveKmL,
+      avgPrice,
+      impliedUnits,
+      cost,
+    };
+  });
+
+  const hasComb = evaluated.some((e) => !e.isEv);
+  const hasEv = evaluated.some((e) => e.isEv);
+  const isMixedFleet = hasComb && hasEv;
+  const isElectricContext = !isMixedFleet && hasEv;
+
+  const totalDistance = evaluated.reduce((s, e) => s + e.distanceKm, 0);
+  const estimatedFuelCost = evaluated.reduce((s, e) => s + e.cost, 0);
+  const totalUnits = evaluated.reduce((s, e) => s + e.impliedUnits, 0);
+
+  const fuelCostPerKm =
+    totalDistance > 0
+      ? estimatedFuelCost / totalDistance
+      : evaluated.length === 1 && evaluated[0].effectiveKmL > 0
+        ? evaluated[0].avgPrice / evaluated[0].effectiveKmL
+        : 0;
+
+  if (isMixedFleet) {
+    return {
+      estimatedFuelCost,
+      averageFuelPrice: 0,
+      effectiveKmL: 0,
+      isRealConsumption: evaluated.every((e) => e.isReal),
+      isElectricContext: false,
+      isMixedFleet: true,
+      fuelCostPerKm,
+    };
+  }
+
+  const single = evaluated.length === 1 ? evaluated[0] : null;
+  const effectiveKmL =
+    single !== null
+      ? single.effectiveKmL
+      : totalDistance > 0 && totalUnits > 0
+        ? totalDistance / totalUnits
+        : evaluated[0]?.effectiveKmL ?? (isElectricContext ? DEFAULT_EV_EFFICIENCY_KM_PER_KWH : 10);
+
+  const averageFuelPrice =
+    single !== null
+      ? single.avgPrice
+      : totalUnits > 0
+        ? estimatedFuelCost / totalUnits
+        : evaluated[0]?.avgPrice ?? (isElectricContext ? DEFAULT_EV_ENERGY_RATE : 5.5);
+
+  return {
+    estimatedFuelCost,
+    averageFuelPrice,
+    effectiveKmL,
+    isRealConsumption: evaluated.length > 0 && evaluated.every((e) => e.isReal),
+    isElectricContext,
+    isMixedFleet: false,
+    fuelCostPerKm,
+  };
 }

@@ -6,7 +6,12 @@ import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { truncateString } from '@/lib/firestoreHelpers';
-import { formatPhoneBR, getInitialOnboardingStep, isValidPhoneBR } from '@/lib/onboarding';
+import {
+  formatPhoneBR,
+  getFirstTimeCategorySuggestions,
+  getInitialOnboardingStep,
+  isValidPhoneBR,
+} from '@/lib/onboarding';
 import { Car, Bike, Truck, Tag, User as UserIcon, Phone, ChevronRight, Info, ArrowRight, Zap } from 'lucide-react';
 import { cn, formatCurrencyInput, parseCurrency } from '@/lib/utils';
 
@@ -20,7 +25,8 @@ interface WelcomeWizardProps {
   onComplete: () => void;
 }
 
-export function WelcomeWizard({ user, vehicles, refetch, onUserUpdate, isOpen, onComplete }: WelcomeWizardProps) {
+export function WelcomeWizard({ user, vehicles, categorias, refetch, onUserUpdate, isOpen, onComplete }: WelcomeWizardProps) {
+  const firstCategorySuggestions = getFirstTimeCategorySuggestions(categorias);
   const [step, setStep] = useState<1 | 2 | 3>(() => getInitialOnboardingStep({ user, vehicles }));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -490,6 +496,35 @@ export function WelcomeWizard({ user, vehicles, refetch, onUserUpdate, isOpen, o
                     required
                     autoFocus
                   />
+                  {firstCategorySuggestions.length > 0 && (
+                    <div className="pt-1 space-y-1.5">
+                      <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block">
+                        Sugestões rápidas (Receita):
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {firstCategorySuggestions.map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => {
+                              setCategoryName(suggestion);
+                              setCategoryType('receita');
+                              if (error) setError(null);
+                            }}
+                            className={cn(
+                              'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer',
+                              categoryName.trim().toLowerCase() === suggestion.toLowerCase() &&
+                                categoryType === 'receita'
+                                ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-900/30 text-[#059568] dark:text-[#10B981]'
+                                : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 text-gray-700 dark:text-gray-200 hover:border-emerald-300 dark:hover:border-emerald-700',
+                            )}
+                          >
+                            {suggestion}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2">

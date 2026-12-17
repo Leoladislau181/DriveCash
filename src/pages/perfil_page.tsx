@@ -4,9 +4,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { User } from '@/types';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { db, auth, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { getAccountSecuritySummary } from '@/lib/authErrors';
 import { truncateString } from '@/lib/firestoreHelpers';
-import { Shield, ChevronLeft, X, Moon, Sun, ShieldCheck } from 'lucide-react';
+import { ChevronLeft, X, Moon, Sun, ShieldCheck } from 'lucide-react';
 import { ProfilePhotoUpload } from '@/components/profile-photo-upload';
 import { useTheme } from '@/components/theme-provider';
 import { cn } from '@/lib/utils';
@@ -27,6 +28,8 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
   const [successMsg, setSuccessMsg] = useState('');
   
   const { theme, setTheme } = useTheme();
+  const providerIds = auth?.currentUser?.providerData?.map((provider) => provider?.providerId) || [];
+  const securitySummary = getAccountSecuritySummary(providerIds);
 
   useEffect(() => {
     setProfileNome(user.nome || '');
@@ -182,9 +185,9 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
                   <ShieldCheck className="h-5 w-5" />
                 </div>
                 <div className="text-left">
-                  <p className="text-sm font-bold text-gray-900 dark:text-gray-100">Conta Protegida pelo Google</p>
+                  <p className="text-sm font-bold text-gray-900 dark:text-gray-100">{securitySummary.title}</p>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Seu acesso e autenticação são gerenciados com segurança diretamente pela sua conta Google.
+                    {securitySummary.description}
                   </p>
                 </div>
               </div>

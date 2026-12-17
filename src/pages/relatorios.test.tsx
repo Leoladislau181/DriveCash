@@ -227,4 +227,144 @@ describe('Relatorios custom period filter', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Limpar' }));
     expect(screen.getByRole('button', { name: 'Abrir filtros' })).toBeTruthy();
   });
+
+  it('uses combustion vehicle real 12 km/L in Turnos when fleet has an EV recharge and shows Requer 2 cargas 100% for single EV charge', () => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const d1 = `${yyyy}-${mm}-05`;
+    const d2 = `${yyyy}-${mm}-10`;
+    const d3 = `${yyyy}-${mm}-12`;
+
+    const mixedVehicles: Vehicle[] = [
+      {
+        id: 'v-onix',
+        user_id: 'u1',
+        name: 'Onix TESTE',
+        plate: 'ONX-0001',
+        type: 'own',
+        vehicle_category: 'car',
+        fuel_type: 'flex',
+        status: 'active',
+        initial_odometer: 50000,
+        created_at: `${d1}T08:00:00Z`,
+      },
+      {
+        id: 'v-ev',
+        user_id: 'u1',
+        name: 'Dolphin Mini',
+        plate: 'EVX-0002',
+        type: 'own',
+        vehicle_category: 'car',
+        fuel_type: 'eletrico',
+        home_energy_rate: 0.9,
+        status: 'active',
+        initial_odometer: 1000,
+        created_at: `${d1}T08:00:00Z`,
+      },
+    ];
+
+    const mixedLancamentos: Lancamento[] = [
+      {
+        id: 'mix-rev',
+        user_id: 'u1',
+        tipo: 'receita',
+        categoria_id: 'c1',
+        categorias: categorias[0],
+        vehicle_id: 'v-onix',
+        vehicles: mixedVehicles[0],
+        valor: 500,
+        data: d2,
+        observacao: 'Uber + 99',
+        created_at: `${d2}T18:00:00Z`,
+      },
+      {
+        id: 'mix-f1',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c2',
+        categorias: categorias[1],
+        vehicle_id: 'v-onix',
+        vehicles: mixedVehicles[0],
+        valor: 240,
+        data: d1,
+        observacao: 'Tanque 1',
+        fuel_liters: 40,
+        fuel_type: 'gasolina',
+        odometer: 50000,
+        is_full_tank: true,
+        created_at: `${d1}T10:00:00Z`,
+      },
+      {
+        id: 'mix-f2',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c2',
+        categorias: categorias[1],
+        vehicle_id: 'v-onix',
+        vehicles: mixedVehicles[0],
+        valor: 240,
+        data: d2,
+        observacao: 'Tanque 2',
+        fuel_liters: 40,
+        fuel_type: 'gasolina',
+        odometer: 50480,
+        is_full_tank: true,
+        created_at: `${d2}T10:00:00Z`,
+      },
+      {
+        id: 'mix-ev1',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c2',
+        categorias: categorias[1],
+        vehicle_id: 'v-ev',
+        vehicles: mixedVehicles[1],
+        valor: 13,
+        data: d3,
+        observacao: 'Recarga EV',
+        fuel_liters: 15,
+        fuel_type: 'eletrico',
+        odometer: 1200,
+        is_full_tank: true,
+        created_at: `${d3}T14:00:00Z`,
+      },
+    ];
+
+    const mixedShifts: WorkShift[] = [
+      {
+        id: 'mix-s1',
+        user_id: 'u1',
+        vehicle_id: 'v-onix',
+        type: 'work',
+        date: d2,
+        start_time: '08:00',
+        end_time: '16:00',
+        start_odometer: 50480,
+        end_odometer: 50680,
+        created_at: `${d2}T08:00:00Z`,
+      },
+    ];
+
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={mixedLancamentos}
+          vehicles={mixedVehicles}
+          categorias={categorias}
+          workShifts={mixedShifts}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Turnos' }));
+    expect(screen.getByText(/consumo real de 12,0 km\/L \(tanque cheio\)/i)).toBeTruthy();
+    expect(screen.queryByText(/estimativa padrão de 10 km\/L/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Veículos e Combustível' }));
+    expect(screen.getByText('Requer 2 cargas 100%')).toBeTruthy();
+    expect(screen.queryByText('Sem carga 100%')).toBeNull();
+  });
 });

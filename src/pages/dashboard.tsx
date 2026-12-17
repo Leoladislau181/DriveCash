@@ -22,7 +22,9 @@ import { ShiftTimerCard } from '@/components/shift-timer-card';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { InstallPWAButton } from '@/components/InstallPWAButton';
 import { getVehicleCurrentOdometer } from '@/lib/workShifts';
+import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
 import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
+import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -47,12 +49,14 @@ interface DashboardProps {
   onNavigateToNewCategory?: () => void;
 }
 
+const EMPTY_WORK_SHIFTS: WorkShift[] = [];
+
 export function Dashboard({ 
   lancamentos, 
   categorias, 
   vehicles, 
   manutencoes, 
-  workShifts = [],
+  workShifts = EMPTY_WORK_SHIFTS,
   calculatorGoals,
   refetch, 
   user, 
@@ -127,6 +131,7 @@ export function Dashboard({
 
   const hasVehicles = vehicles.length > 0;
   const hasCategories = categorias.some(c => !c.is_system_default);
+  const firstCategorySuggestions = getFirstTimeCategorySuggestions(categorias);
   const hasTransactions = lancamentos.length > 0;
 
   const daysUntilPremiumExpires = useMemo(() => {
@@ -206,6 +211,11 @@ export function Dashboard({
       ? (quickParsedKwh > 0 ? quickParsedKwh : null)
       : null;
 
+  const quickCurrentOdometer = useMemo(() => {
+    if (!quickSelectedVehicle) return 0;
+    return getVehicleCurrentOdometer(quickSelectedVehicle, lancamentos, workShifts);
+  }, [quickSelectedVehicle, lancamentos, workShifts]);
+
   const {
     suggestedPricePerLiter: quickSuggestedPricePerLiter,
     suggestedOdometer: quickSuggestedOdometer,
@@ -215,6 +225,7 @@ export function Dashboard({
     fuelType: quickFuelType,
     lancamentos,
     vehicles,
+    workShifts,
     isActive: quickEntryOpen && quickVehicleId !== '',
     valorStr: quickValueStr,
     pricePerLiterStr: quickPricePerLiterStr,
@@ -229,10 +240,13 @@ export function Dashboard({
   }, [quickSuggestedPricePerLiter, isQuickVehicleElectric, quickIsFreeCharge]);
 
   useEffect(() => {
-    if (quickSuggestedOdometer !== null) {
+    if (!quickEntryOpen || isQuickOdometerManuallyEdited) return;
+    if (quickSuggestedOdometer !== null && quickSuggestedOdometer !== '') {
       setQuickKM(quickSuggestedOdometer);
+    } else if (quickCurrentOdometer > 0) {
+      setQuickKM(String(quickCurrentOdometer));
     }
-  }, [quickSuggestedOdometer]);
+  }, [quickEntryOpen, isQuickOdometerManuallyEdited, quickSuggestedOdometer, quickCurrentOdometer]);
 
   const handleQuickVehicleChange = (newVehicleId: string) => {
     setQuickVehicleId(newVehicleId);
@@ -424,6 +438,17 @@ export function Dashboard({
 
     if (!selectedVehicle) {
       setErrorMsg('Selecione um veículo.');
+      return;
+    }
+
+    const parsedQuickKm = Number(quickKM);
+    if (!Number.isFinite(parsedQuickKm) || parsedQuickKm < 0) {
+      setErrorMsg('Informe um odômetro válido.');
+      return;
+    }
+
+    if (quickCurrentOdometer > 0 && parsedQuickKm < quickCurrentOdometer) {
+      setErrorMsg(`O odômetro atual (${parsedQuickKm}) não pode ser menor que o último registrado (${quickCurrentOdometer}).`);
       return;
     }
 
@@ -726,6 +751,7 @@ export function Dashboard({
         <div className="flex items-center gap-2">
           <Button 
             onClick={() => {
+              setErrorMsg('');
               setQuickEntryOpen(true);
               setIsQuickOdometerManuallyEdited(false);
               setLastQuickAutoFillTrigger('');
@@ -734,6 +760,7 @@ export function Dashboard({
               setQuickEvKwhStr('');
               setQuickValueStr('');
               setQuickPricePerLiterStr('');
+              setQuickKM('');
             }}
             className="bg-[#F59E0B] hover:bg-[#D97706] text-white shadow-sm gap-2"
           >
@@ -935,19 +962,20 @@ export function Dashboard({
             )}
           </div>
         </CardHeader>
-        <CardContent className="pl-0 pr-2">
+        <CardContent className="pl-2 pr-3 sm:pl-4 sm:pr-4">
           <div className="h-[280px] sm:h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 20, right: 10, left: -20, bottom: 5 }}>
+              <BarChart data={chartData} margin={{ top: 20, right: 12, left: 0, bottom: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" className="text-gray-200 dark:text-gray-800" />
                 <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: 'currentColor', fontSize: 10 }} className="text-gray-500 dark:text-gray-400" dy={10} />
                 <YAxis
+                  width={56}
                   axisLine={false}
                   tickLine={false}
-                  tickFormatter={(value) => `v.${(value/1000).toFixed(0)}k`}
-                  tick={{ fill: 'currentColor', fontSize: 10 }}
+                  tickFormatter={formatCompactCurrencyAxisTick}
+                  tick={{ fill: 'currentColor', fontSize: 11 }}
                   className="text-gray-500 dark:text-gray-400"
-                  dx={0}
+                  dx={-2}
                 />
                 <Tooltip
                   formatter={(value: number) => formatCurrency(value)}
@@ -1414,8 +1442,16 @@ export function Dashboard({
                   )}
 
                   <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="quick-km-ev-street" className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                      {quickCurrentOdometer > 0 && (
+                        <span className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                          Atual: {quickCurrentOdometer.toLocaleString('pt-BR')} km
+                        </span>
+                      )}
+                    </div>
                     <Input
+                      id="quick-km-ev-street"
                       type="number"
                       inputMode="numeric"
                       value={quickKM}
@@ -1423,7 +1459,7 @@ export function Dashboard({
                         setQuickKM(e.target.value);
                         setIsQuickOdometerManuallyEdited(true);
                       }}
-                      placeholder="0"
+                      placeholder={quickCurrentOdometer > 0 ? String(quickCurrentOdometer) : 'Ex: 50000'}
                       required
                     />
                   </div>
@@ -1471,8 +1507,16 @@ export function Dashboard({
                       </p>
                     </div>
                     <div className="space-y-2">
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="quick-km-ev-home" className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                        {quickCurrentOdometer > 0 && (
+                          <span className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                            Atual: {quickCurrentOdometer.toLocaleString('pt-BR')} km
+                          </span>
+                        )}
+                      </div>
                       <Input
+                        id="quick-km-ev-home"
                         type="number"
                         inputMode="numeric"
                         value={quickKM}
@@ -1480,7 +1524,7 @@ export function Dashboard({
                           setQuickKM(e.target.value);
                           setIsQuickOdometerManuallyEdited(true);
                         }}
-                        placeholder="0"
+                        placeholder={quickCurrentOdometer > 0 ? String(quickCurrentOdometer) : 'Ex: 50000'}
                         required
                       />
                     </div>
@@ -1552,8 +1596,16 @@ export function Dashboard({
                 )}
 
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="quick-km-fuel" className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Atual</label>
+                    {quickCurrentOdometer > 0 && (
+                      <span className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                        Atual: {quickCurrentOdometer.toLocaleString('pt-BR')} km
+                      </span>
+                    )}
+                  </div>
                   <Input
+                    id="quick-km-fuel"
                     type="number"
                     inputMode="numeric"
                     value={quickKM}
@@ -1561,7 +1613,7 @@ export function Dashboard({
                       setQuickKM(e.target.value);
                       setIsQuickOdometerManuallyEdited(true);
                     }}
-                    placeholder="0"
+                    placeholder={quickCurrentOdometer > 0 ? String(quickCurrentOdometer) : 'Ex: 50000'}
                     required
                   />
                 </div>
@@ -1697,6 +1749,35 @@ export function Dashboard({
                 required
                 autoFocus
               />
+              {firstCategorySuggestions.length > 0 && (
+                <div className="pt-1 space-y-1.5">
+                  <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block">
+                    Sugestões rápidas (Receita):
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {firstCategorySuggestions.map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        onClick={() => {
+                          setQuickCategoryName(suggestion);
+                          setQuickCategoryType('receita');
+                          setQuickCategoryError('');
+                        }}
+                        className={cn(
+                          'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer',
+                          quickCategoryName.trim().toLowerCase() === suggestion.toLowerCase() &&
+                            quickCategoryType === 'receita'
+                            ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-900/30 text-[#059568] dark:text-[#10B981]'
+                            : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 text-gray-700 dark:text-gray-200 hover:border-emerald-300 dark:hover:border-emerald-700',
+                        )}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="space-y-2">
               <span className="text-sm font-semibold text-gray-700 dark:text-gray-300 block">Tipo da Categoria</span>

@@ -166,4 +166,61 @@ describe('useFuelAutoFill', () => {
     expect(result.current.suggestedPricePerLiter).toContain('0,95');
     expect(result.current.suggestedOdometer).toBe('2390');
   });
+
+  it('pre-fills suggestedOdometer with highest vehicle odometer including workShifts before value/price are typed', () => {
+    const workShifts = [
+      {
+        id: 's1',
+        user_id: 'u1',
+        vehicle_id: 'v1',
+        type: 'work' as const,
+        date: '2023-10-02',
+        start_time: '08:00',
+        end_time: '16:00',
+        start_odometer: 10200,
+        end_odometer: 10450,
+        created_at: new Date().toISOString(),
+      },
+    ];
+    const { result } = renderHook(() =>
+      useFuelAutoFill({
+        vehicleId: 'v1',
+        fuelType: 'gasolina',
+        lancamentos: mockLancamentos,
+        vehicles: mockVehicles,
+        workShifts,
+        isActive: true,
+        valorStr: '',
+        pricePerLiterStr: '',
+        isOdometerManuallyEdited: false,
+      }),
+    );
+
+    expect(result.current.lastFuelData?.lastOdometer).toBe(10450);
+    expect(result.current.suggestedOdometer).toBe('10450');
+  });
+
+  it('keeps initial_odometer pre-filled when vehicle has no prior fuel history even after entering value and price', () => {
+    const noHistoryVehicles = [
+      {
+        ...mockVehicles[0],
+        initial_odometer: 50000,
+      },
+    ];
+    const { result } = renderHook(() =>
+      useFuelAutoFill({
+        vehicleId: 'v1',
+        fuelType: 'gasolina',
+        lancamentos: [],
+        vehicles: noHistoryVehicles,
+        isActive: true,
+        valorStr: 'R$ 240,00',
+        pricePerLiterStr: 'R$ 6,00',
+        isOdometerManuallyEdited: false,
+      }),
+    );
+
+    expect(result.current.lastFuelData?.lastOdometer).toBe(50000);
+    expect(result.current.suggestedOdometer).toBe('50000');
+  });
 });

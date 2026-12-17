@@ -94,3 +94,43 @@ export function translateFirebaseAuthError(err: unknown): string {
 
   return errorObj?.message || 'Erro ao autenticar. Tente novamente.';
 }
+
+export interface AccountSecuritySummary {
+  provider: 'google' | 'password' | 'both';
+  title: string;
+  description: string;
+}
+
+export function getAccountSecuritySummary(
+  providerIds?: Array<string | null | undefined> | null,
+): AccountSecuritySummary {
+  const normalized = new Set((providerIds || []).filter((id): id is string => Boolean(id)));
+  const hasGoogle = normalized.has('google.com');
+  const hasPassword = normalized.has('password');
+
+  if (hasGoogle && hasPassword) {
+    return {
+      provider: 'both',
+      title: 'Conta Protegida (Google e E-mail/Senha)',
+      description:
+        'Seu acesso é autenticado com segurança tanto pela sua conta Google quanto por e-mail e senha.',
+    };
+  }
+
+  if (hasGoogle) {
+    return {
+      provider: 'google',
+      title: 'Conta Protegida pelo Google',
+      description:
+        'Seu acesso e autenticação são gerenciados com segurança diretamente pela sua conta Google.',
+    };
+  }
+
+  return {
+    provider: 'password',
+    title: 'Conta Protegida por E-mail e Senha',
+    description:
+      'Seu acesso e autenticação são protegidos por senha criptografada e verificação do seu e-mail.',
+  };
+}
+

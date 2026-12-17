@@ -1,13 +1,17 @@
 import { useState, useEffect } from 'react';
-import { Lancamento, Vehicle, FuelType } from '@/types';
+import { Lancamento, Vehicle, FuelType, WorkShift } from '@/types';
 import { formatCurrency, parseCurrency, parseLocalDate } from '@/lib/utils';
 import { isElectricVehicle } from '@/lib/vehicleEnergy';
+import { getVehicleCurrentOdometer } from '@/lib/workShifts';
+
+const EMPTY_SHIFTS: WorkShift[] = [];
 
 interface UseFuelAutoFillProps {
   vehicleId: string;
   fuelType: FuelType | null;
   lancamentos: Lancamento[];
   vehicles: Vehicle[];
+  workShifts?: WorkShift[];
   isActive: boolean; // e.g., is expense and is fuel category and not editing
   valorStr: string;
   pricePerLiterStr: string;
@@ -22,6 +26,7 @@ export function useFuelAutoFill({
   fuelType,
   lancamentos,
   vehicles,
+  workShifts = EMPTY_SHIFTS,
   isActive,
   valorStr,
   pricePerLiterStr,
@@ -51,6 +56,12 @@ export function useFuelAutoFill({
          if (selectedDate && parseLocalDate(l.data).getTime() > targetTime) return false;
          return true;
       });
+
+      const vShifts = workShifts.filter(s => {
+         if (s.vehicle_id !== vehicleId) return false;
+         if (selectedDate && parseLocalDate(s.date).getTime() > targetTime) return false;
+         return true;
+      });
       
       const fuelEntries = vLancamentos
         .filter(l => l.fuel_price_per_liter && l.fuel_liters && l.odometer && (!fuelType || l.fuel_type === fuelType))
@@ -64,11 +75,8 @@ export function useFuelAutoFill({
           ? vehicle.home_energy_rate
           : null);
       
-      const odoEntries = vLancamentos
-        .filter(l => l.odometer)
-        .sort((a, b) => parseLocalDate(b.data).getTime() - parseLocalDate(a.data).getTime());
-      
-      const lastOdo = odoEntries.length > 0 ? odoEntries[0].odometer! : (vehicle?.initial_odometer || null);
+      const currentOdo = vehicle ? getVehicleCurrentOdometer(vehicle, vLancamentos, vShifts) : 0;
+      const lastOdo = currentOdo > 0 ? currentOdo : (vehicle?.initial_odometer || null);
 
       let totalLitros = 0;
       let kmRodadoCombustivel = 0;
@@ -93,26 +101,35 @@ export function useFuelAutoFill({
 
       const avgConsumption = totalLitros > 0 ? (kmRodadoCombustivel / totalLitros) : null;
 
-      setLastFuelData({
-        pricePerLiter: lastPrice,
-        lastOdometer: lastOdo,
-        avgConsumption: avgConsumption
+      setLastFuelData((prev) => {
+        if (
+          prev &&
+          prev.pricePerLiter === lastPrice &&
+          prev.lastOdometer === lastOdo &&
+          prev.avgConsumption === avgConsumption
+        ) {
+          return prev;
+        }
+        return {
+          pricePerLiter: lastPrice,
+          lastOdometer: lastOdo,
+          avgConsumption: avgConsumption
+        };
       });
 
       if (triggerKey !== lastAutoFillTrigger) {
-        if (lastPrice) {
-          setSuggestedPricePerLiter(formatCurrency(lastPrice));
-        } else {
-          setSuggestedPricePerLiter(null);
-        }
+        const nextSuggestedPrice = lastPrice ? formatCurrency(lastPrice) : null;
+        setSuggestedPricePerLiter((prev) => (prev === nextSuggestedPrice ? prev : nextSuggestedPrice));
         setLastAutoFillTrigger(triggerKey);
       }
     } else if (!isActive || !vehicleId) {
-      setLastFuelData(null);
-      setLastAutoFillTrigger(triggerKey);
-      setSuggestedPricePerLiter(null);
+      setLastFuelData((prev) => (prev === null ? prev : null));
+      if (triggerKey !== lastAutoFillTrigger) {
+        setLastAutoFillTrigger(triggerKey);
+      }
+      setSuggestedPricePerLiter((prev) => (prev === null ? prev : null));
     }
-  }, [vehicleId, fuelType, lancamentos, vehicles, isActive, lastAutoFillTrigger, selectedDate]);
+  }, [vehicleId, fuelType, lancamentos, vehicles, workShifts, isActive, lastAutoFillTrigger, selectedDate]);
 
   useEffect(() => {
     if (isActive && vehicleId && !isOdometerManuallyEdited && lastFuelData) {
@@ -123,16 +140,18 @@ export function useFuelAutoFill({
           ? energyAmountOverride
           : (valorNum > 0 && pricePerLiter > 0 ? valorNum / pricePerLiter : 0);
       
+      let nextSuggestedOdo = '';
       if (energyAmount > 0 && lastFuelData.lastOdometer !== null && lastFuelData.avgConsumption !== null && lastFuelData.avgConsumption > 0) {
         const expectedKm = energyAmount * lastFuelData.avgConsumption;
         const expectedOdometer = Math.round(lastFuelData.lastOdometer + expectedKm);
-        
-        setSuggestedOdometer(expectedOdometer.toString());
-      } else if (energyAmount === 0) {
-        setSuggestedOdometer('');
+        nextSuggestedOdo = expectedOdometer.toString();
+      } else if (lastFuelData.lastOdometer !== null && lastFuelData.lastOdometer > 0) {
+        nextSuggestedOdo = String(lastFuelData.lastOdometer);
       }
+
+      setSuggestedOdometer((prev) => (prev === nextSuggestedOdo ? prev : nextSuggestedOdo));
     } else if (!isActive || !vehicleId) {
-      setSuggestedOdometer(null);
+      setSuggestedOdometer((prev) => (prev === null ? prev : null));
     }
   }, [valorStr, pricePerLiterStr, energyAmountOverride, lastFuelData, isOdometerManuallyEdited, isActive, vehicleId]);
 

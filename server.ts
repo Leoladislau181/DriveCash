@@ -70,8 +70,25 @@ async function startServer() {
   } else {
     // Serve static files in production
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const baseName = path.basename(filePath);
+          if (
+            baseName === "index.html" ||
+            baseName === "sw.js" ||
+            baseName === "registerSW.js" ||
+            baseName === "manifest.webmanifest"
+          ) {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        },
+      }),
+    );
     app.get("*", (req, res) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

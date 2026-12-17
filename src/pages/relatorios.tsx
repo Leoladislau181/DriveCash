@@ -31,7 +31,11 @@ import { ReportWeekdayChart } from '@/components/report-weekday-chart';
 import { ReportAccountantCard } from '@/components/report-accountant-card';
 import { ReportShiftTimeBands } from '@/components/report-shift-timebands';
 import { buildDayDetailSummary } from '@/lib/reportCalendar';
-import { buildFuelSummaryCards, buildVehicleReportRows } from '@/lib/reportVehiclesFuel';
+import {
+  buildFuelSummaryCards,
+  buildVehicleReportRows,
+  calculateShiftFuelEstimate,
+} from '@/lib/reportVehiclesFuel';
 import { buildWhatsAppReportSummary, calculatePeriodTaxSummary } from '@/lib/reportTaxAndShare';
 import {
   ReportFilterType,
@@ -58,7 +62,6 @@ import { allocateRevenuesToShifts } from '@/lib/workShifts';
 import { useFeatures } from '@/contexts/FeatureContext';
 import {
   DEFAULT_EV_EFFICIENCY_KM_PER_KWH,
-  DEFAULT_EV_ENERGY_RATE,
   getEnergyLabels,
   isElectricFuel,
   isElectricVehicle,
@@ -380,17 +383,16 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     );
     const shiftDates = new Set(allocation.allocations.map((a) => a.shift.date));
 
-    const selectedVehicleObj =
-      selectedVehicleId !== 'all'
-        ? vehicles.find((v) => v.id === selectedVehicleId) || null
-        : null;
-    const isElectricContext = selectedVehicleObj
-      ? isElectricVehicle(selectedVehicleObj)
-      : fuelSummary.energyScope === 'electric';
+    const fuelEstimate = calculateShiftFuelEstimate({
+      allocations: allocation.allocations,
+      lancamentos,
+      vehicles,
+      start,
+      end,
+      selectedVehicleId,
+      energyScope: fuelSummary.energyScope,
+    });
 
-    // Estimate fuel/energy cost using real full-tank / full-charge consumption and average price paid
-    let historyLiters = 0;
-    let historyFuelCost = 0;
     let despesasTurno = 0;
 
     lancamentos.forEach(l => {
@@ -405,41 +407,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       if (l.tipo === 'despesa' && matchesShiftContext) {
         despesasTurno += Number(l.valor) || 0;
       }
-
-      if (
-        l.tipo === 'despesa' &&
-        l.fuel_liters &&
-        l.valor &&
-        parseLocalDate(l.data) <= end &&
-        (selectedVehicleId !== 'all' ||
-          fuelSummary.energyScope !== 'mixed' ||
-          isElectricFuel(l.fuel_type) === isElectricContext)
-      ) {
-        historyLiters += Number(l.fuel_liters);
-        historyFuelCost += Number(l.valor);
-      }
     });
-
-    const fallbackPrice = isElectricContext
-      ? (selectedVehicleObj?.home_energy_rate && selectedVehicleObj.home_energy_rate > 0
-          ? selectedVehicleObj.home_energy_rate
-          : DEFAULT_EV_ENERGY_RATE)
-      : 5.50;
-    const fallbackEfficiency = isElectricContext ? DEFAULT_EV_EFFICIENCY_KM_PER_KWH : 10;
-
-    const averageFuelPrice =
-      fuelSummary.overallAvgPricePerLiter > 0
-        ? fuelSummary.overallAvgPricePerLiter
-        : historyLiters > 0
-          ? historyFuelCost / historyLiters
-          : fallbackPrice;
-
-    const isRealConsumption = Boolean(
-      fuelSummary.overallRealKmPerLiter && fuelSummary.overallRealKmPerLiter > 0,
-    );
-    const effectiveKmL = isRealConsumption ? fuelSummary.overallRealKmPerLiter! : fallbackEfficiency;
-    const fuelCostPerKm = effectiveKmL > 0 ? averageFuelPrice / effectiveKmL : 0;
-    const estimatedFuelCost = totalOdometer > 0 ? totalOdometer * fuelCostPerKm : 0;
 
     const lucroReal = receitasTurno - despesasTurno;
 
@@ -449,17 +417,18 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       totalOdometer,
       totalGoal,
       receitasTurno,
-      estimatedFuelCost,
-      averageFuelPrice,
-      effectiveKmL,
-      isRealConsumption,
-      isElectricContext,
-      fuelCostPerKm,
+      estimatedFuelCost: fuelEstimate.estimatedFuelCost,
+      averageFuelPrice: fuelEstimate.averageFuelPrice,
+      effectiveKmL: fuelEstimate.effectiveKmL,
+      isRealConsumption: fuelEstimate.isRealConsumption,
+      isElectricContext: fuelEstimate.isElectricContext,
+      isMixedFleet: fuelEstimate.isMixedFleet,
+      fuelCostPerKm: fuelEstimate.fuelCostPerKm,
       ganhoPorHora: allocation.totals.hourlyRate,
       lucroPorHora: totalHours > 0 ? lucroReal / totalHours : 0,
       ganhoPorKm: allocation.totals.revenuePerKm,
     };
-  }, [workShifts, periodRange, selectedVehicleId, lancamentos, fuelSummary, vehicles]);
+  }, [workShifts, periodRange, selectedVehicleId, lancamentos, fuelSummary.energyScope, vehicles]);
 
   const currentEfficiency = useMemo(
     () =>
@@ -1938,16 +1907,24 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   <AlertCircle className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                   <div className="text-xs sm:text-sm text-blue-900 dark:text-blue-200">
                     <p className="font-semibold mb-0.5 tabular-nums">
-                      {shiftStats.isElectricContext ? 'Estimativa de Custo de Energia' : 'Estimativa de Custo de Combustível'}: {formatCurrency(shiftStats.estimatedFuelCost)}
+                      {shiftStats.isMixedFleet
+                        ? 'Estimativa de Custo de Combustível e Energia'
+                        : shiftStats.isElectricContext
+                          ? 'Estimativa de Custo de Energia'
+                          : 'Estimativa de Custo de Combustível'}: {formatCurrency(shiftStats.estimatedFuelCost)}
                     </p>
                     <p className="text-blue-800/80 dark:text-blue-300/80 tabular-nums">
-                      {shiftStats.isElectricContext
+                      {shiftStats.isMixedFleet
                         ? shiftStats.isRealConsumption
-                          ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/kWh (carga completa) e tarifa média de ${formatCurrency(shiftStats.averageFuelPrice)}/kWh (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
-                          : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de ${DEFAULT_EV_EFFICIENCY_KM_PER_KWH.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/kWh a ${formatCurrency(shiftStats.averageFuelPrice)}/kWh (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 recargas completas (100%) com odômetro para usar o consumo real.`
-                        : shiftStats.isRealConsumption
-                          ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/L (tanque cheio) e preço médio de ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
-                          : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de 10 km/L a ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 abastecimentos de tanque cheio com odômetro para usar o consumo real.`}
+                          ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos combinando veículos a combustão e elétricos com consumo real (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
+                          : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos combinando veículos a combustão e elétricos (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 ciclos completos (tanque cheio / carga 100%) por veículo para usar o consumo real em toda a frota.`
+                        : shiftStats.isElectricContext
+                          ? shiftStats.isRealConsumption
+                            ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/kWh (carga completa) e tarifa média de ${formatCurrency(shiftStats.averageFuelPrice)}/kWh (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
+                            : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de ${DEFAULT_EV_EFFICIENCY_KM_PER_KWH.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km/kWh a ${formatCurrency(shiftStats.averageFuelPrice)}/kWh (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 recargas completas (100%) com odômetro para usar o consumo real.`
+                          : shiftStats.isRealConsumption
+                            ? `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos, consumo real de ${shiftStats.effectiveKmL.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} km/L (tanque cheio) e preço médio de ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km).`
+                            : `Baseado em ${Math.round(shiftStats.totalOdometer).toLocaleString('pt-BR')} km nos turnos com estimativa padrão de 10 km/L a ${formatCurrency(shiftStats.averageFuelPrice)}/L (${formatCurrency(shiftStats.fuelCostPerKm)}/km). Registre 2 abastecimentos de tanque cheio com odômetro para usar o consumo real.`}
                     </p>
                   </div>
                 </div>
@@ -2365,7 +2342,9 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                                     minimumFractionDigits: 1,
                                     maximumFractionDigits: 2,
                                   })} ${fuelSummary.energyScope === 'electric' ? 'km/kWh' : 'km/L'}`
-                                : 'Sem ciclo completo'}
+                                : fuelSummary.energyScope === 'electric'
+                                  ? 'Requer 2 cargas 100%'
+                                  : 'Requer 2 tanques cheios'}
                             </p>
                             {fuelSummary.overallConsumptionSource === 'history' && (
                               <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
@@ -2446,7 +2425,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                                         minimumFractionDigits: 1,
                                         maximumFractionDigits: 2,
                                       })} ${comb.efficiencyUnit}`
-                                    : comb.isElectric ? 'Sem carga 100%' : 'Sem tanque cheio'}
+                                    : comb.isElectric ? 'Requer 2 cargas 100%' : 'Requer 2 tanques cheios'}
                                 </span>
                               </div>
                               <div className="flex items-center justify-between gap-2">

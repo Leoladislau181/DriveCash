@@ -14,6 +14,7 @@ import {
   isElectricVehicle,
 } from '@/lib/vehicleEnergy';
 import { formatFuelTypeLabel } from '@/lib/reportExport';
+import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
 import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
@@ -437,60 +438,13 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       c.saldo = c.receitas - c.despesas;
     });
 
-    let totalLitros = 0;
-    let kmRodadoCombustivel = 0;
-    const consumptionByFuelType: Record<string, { litros: number, km: number }> = {};
-
-    const sortedFuelEntries = vLancamentos
-      .filter(l => l.tipo === 'despesa' && l.fuel_liters && l.fuel_liters > 0 && l.odometer)
-      .sort((a, b) => a.odometer! - b.odometer!);
-
-    sortedFuelEntries.forEach((entry, index) => {
-      const consumedFuelType = index > 0 ? (sortedFuelEntries[index - 1].fuel_type || 'unknown') : (entry.fuel_type || 'unknown');
-      
-      if (!consumptionByFuelType[consumedFuelType]) {
-        consumptionByFuelType[consumedFuelType] = { litros: 0, km: 0 };
-      }
-      
-      const litros = Number(entry.fuel_liters);
-      totalLitros += litros;
-      consumptionByFuelType[consumedFuelType].litros += litros;
-
-      const prevOdometer = index > 0 ? sortedFuelEntries[index - 1].odometer! : (vehicle.initial_odometer || 0);
-      const distance = entry.odometer! - prevOdometer;
-      
-      if (distance > 0) {
-        kmRodadoCombustivel += distance;
-        consumptionByFuelType[consumedFuelType].km += distance;
-      }
-    });
-
     const lucroLiquido = totalReceitas - totalDespesas;
     const kmRodadoTotal = maxOdometer - vehicle.initial_odometer;
-    
-    // Nova lógica de média de consumo (últimos 3 tanques cheios)
-    let mediaKmL = '0.00';
-    const fullTanks = sortedFuelEntries.filter(l => l.is_full_tank);
-    
-    if (fullTanks.length >= 2) {
-      // Pegar até os últimos 4 tanques cheios (o que nos dá até 3 ciclos completos)
-      const recentFullTanks = fullTanks.slice(-4);
-      const startFullTank = recentFullTanks[0];
-      const endFullTank = recentFullTanks[recentFullTanks.length - 1];
-      
-      const distance = endFullTank.odometer! - startFullTank.odometer!;
-      
-      // Somar os litros de todos os abastecimentos (cheios ou parciais) DEPOIS do tanque inicial até o tanque final
-      const entriesInCycle = sortedFuelEntries.filter(l => l.odometer! > startFullTank.odometer! && l.odometer! <= endFullTank.odometer!);
-      const litersInCycle = entriesInCycle.reduce((acc, l) => acc + (l.fuel_liters || 0), 0);
-      
-      if (litersInCycle > 0 && distance > 0) {
-        mediaKmL = (distance / litersInCycle).toFixed(2);
-      }
-    } else {
-      // Fallback para a lógica antiga se não houver tanques cheios suficientes
-      mediaKmL = totalLitros > 0 ? (kmRodadoCombustivel / totalLitros).toFixed(2) : '0.00';
-    }
+
+    const { mediaKmL, consumptionByFuelType } = calculateVehicleConsumption(
+      vehicle,
+      vLancamentos,
+    );
 
     const vehicleShiftAlloc = allocateRevenuesToShifts({
       workShifts,

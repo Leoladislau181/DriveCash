@@ -49,6 +49,25 @@ vi.mock('@/hooks/usePWA', () => ({
   }),
 }));
 
+const capturedYAxisProps: Array<{ width?: number; tickFormatter?: (value: number) => string }> = [];
+
+vi.mock('recharts', async () => {
+  const actual = await vi.importActual<typeof import('recharts')>('recharts');
+  return {
+    ...actual,
+    ResponsiveContainer: ({ children }: { children: React.ReactElement<{ width?: number; height?: number }> }) => (
+      <div style={{ width: 600, height: 300 }}>
+        {React.isValidElement(children) ? React.cloneElement(children, { width: 600, height: 300 }) : children}
+      </div>
+    ),
+    YAxis: (props: Record<string, unknown>) => {
+      capturedYAxisProps.push(props as { width?: number; tickFormatter?: (value: number) => string });
+      const RealYAxis = actual.YAxis as React.ComponentType<Record<string, unknown>>;
+      return <RealYAxis {...props} />;
+    },
+  };
+});
+
 const baseUser: User = {
   id: 'u1',
   email: 'motorista@example.com',
@@ -235,5 +254,130 @@ describe('Dashboard Indicar WhatsApp referral button', () => {
     expect(screen.getByText('Adicionar Categoria')).toBeTruthy();
     expect(screen.getByLabelText('Nome da Categoria')).toBeTruthy();
     expect(onNavigateToNewCategory).not.toHaveBeenCalled();
+  });
+
+  it('pre-fills KM Atual in quick Abastecer modal with current odometer from shifts and validates lower vs equal odometer', async () => {
+    const { addDoc } = await import('firebase/firestore');
+    const addDocMock = vi.mocked(addDoc);
+    addDocMock.mockClear();
+
+    const onixVehicles: Vehicle[] = [
+      {
+        ...vehicles[0],
+        initial_odometer: 50000,
+        fuel_type: 'gasolina',
+      },
+    ];
+    const shiftsWithOdo: WorkShift[] = [
+      {
+        id: 'ws-1',
+        user_id: 'u1',
+        vehicle_id: 'v1',
+        type: 'work',
+        date: '2026-05-01',
+        start_time: '08:00',
+        end_time: '16:00',
+        start_odometer: 50480,
+        end_odometer: 50680,
+        created_at: '2026-05-01T16:00:00Z',
+      },
+    ];
+
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={onixVehicles}
+          categorias={categorias}
+          lancamentos={[]}
+          manutencoes={[]}
+          workShifts={shiftsWithOdo}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Abastecer/i }));
+
+    await waitFor(() => {
+      const kmInput = screen.getByLabelText('KM Atual') as HTMLInputElement;
+      expect(kmInput.value).toBe('50680');
+      expect(screen.getByText(/Atual: 50\.680 km/i)).toBeTruthy();
+    });
+
+    const valorInput = screen.getAllByPlaceholderText('R$ 0,00')[0];
+    fireEvent.change(valorInput, { target: { value: '10000' } });
+
+    const kmInput = screen.getByLabelText('KM Atual') as HTMLInputElement;
+    // Rejects odometer strictly lower than 50680
+    fireEvent.change(kmInput, { target: { value: '50600' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Abastecimento' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/não pode ser menor que o último registrado \(50680\)/i)).toBeTruthy();
+    });
+    expect(addDocMock).not.toHaveBeenCalled();
+
+    // Allows odometer equal to current odometer (50680)
+    fireEvent.change(kmInput, { target: { value: '50680' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Abastecimento' }));
+
+    await waitFor(() => {
+      expect(addDocMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('formats Comparativo Mensal Y-axis ticks as readable R$ currency instead of v.0k/v.1k', () => {
+    capturedYAxisProps.length = 0;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const sampleLancamentos: Lancamento[] = [
+      {
+        id: 'l-rec',
+        user_id: 'u1',
+        tipo: 'receita',
+        categoria_id: 'c1',
+        valor: 500,
+        data: todayStr,
+        observacao: 'Uber',
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: 'l-desp',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c2',
+        valor: 300,
+        data: todayStr,
+        observacao: 'Combustível',
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    const { container } = render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={vehicles}
+          categorias={categorias}
+          lancamentos={sampleLancamentos}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    const lastYAxis = capturedYAxisProps[capturedYAxisProps.length - 1];
+    expect(lastYAxis).toBeTruthy();
+    expect(lastYAxis.width).toBeGreaterThanOrEqual(56);
+    expect(typeof lastYAxis.tickFormatter).toBe('function');
+    expect(lastYAxis.tickFormatter!(0)).toBe('R$ 0');
+    expect(lastYAxis.tickFormatter!(300)).toBe('R$ 300');
+    expect(lastYAxis.tickFormatter!(500)).toBe('R$ 500');
+    expect(lastYAxis.tickFormatter!(1500)).toBe('R$ 1,5k');
+    expect(lastYAxis.tickFormatter!(2000)).toBe('R$ 2k');
+    expect(container.textContent || '').not.toMatch(/v\.\d+k/);
   });
 });

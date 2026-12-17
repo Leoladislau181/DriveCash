@@ -170,4 +170,59 @@ describe('WelcomeWizard sequential 3-step modal flow', () => {
 
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
+
+  it('offers Uber, 99, and Indrive suggestions on Step 3 and fills name + receita on click', async () => {
+    const onComplete = vi.fn();
+    const readyUser: User = {
+      ...googleUser,
+      telefone: '(11) 98765-4321',
+    };
+    const existingVehicles: Vehicle[] = [
+      {
+        id: 'v1',
+        user_id: 'u1',
+        name: 'Onix',
+        plate: 'ABC-1234',
+        type: 'own',
+        status: 'active',
+        initial_odometer: 10000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    render(
+      <WelcomeWizard
+        user={readyUser}
+        vehicles={existingVehicles}
+        categorias={defaultCategorias}
+        refetch={vi.fn()}
+        isOpen={true}
+        onComplete={onComplete}
+      />,
+    );
+
+    expect(screen.getByText('Passo 3 de 3')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Uber' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '99' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Indrive' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '99' }));
+    const categoryInput = screen.getByLabelText('Nome da Categoria') as HTMLInputElement;
+    expect(categoryInput.value).toBe('99');
+
+    fireEvent.click(screen.getByRole('button', { name: /Criar Categoria e Ir para Início/i }));
+
+    await waitFor(() => {
+      expect(mockAddDoc).toHaveBeenCalledWith(
+        { col: 'categorias' },
+        expect.objectContaining({
+          user_id: 'u1',
+          nome: '99',
+          tipo: 'receita',
+          is_system_default: false,
+        }),
+      );
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    });
+  });
 });

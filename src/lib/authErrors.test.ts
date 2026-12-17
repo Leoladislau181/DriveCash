@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { translateFirebaseAuthError, validateEmailPasswordForm } from './authErrors';
+import {
+  getAccountSecuritySummary,
+  translateFirebaseAuthError,
+  validateEmailPasswordForm,
+} from './authErrors';
 
 describe('authErrors', () => {
   it('validates signin, signup, and password reset form inputs', () => {
@@ -60,5 +64,22 @@ describe('authErrors', () => {
       'já está cadastrado',
     );
     expect(translateFirebaseAuthError({ code: 'auth/weak-password' })).toContain('6 caracteres');
+  });
+
+  it('derives account security label based on authentication provider(s)', () => {
+    const googleOnly = getAccountSecuritySummary(['google.com']);
+    expect(googleOnly.provider).toBe('google');
+    expect(googleOnly.title).toBe('Conta Protegida pelo Google');
+
+    const emailOnly = getAccountSecuritySummary(['password']);
+    expect(emailOnly.provider).toBe('password');
+    expect(emailOnly.title).toBe('Conta Protegida por E-mail e Senha');
+
+    const both = getAccountSecuritySummary(['password', 'google.com']);
+    expect(both.provider).toBe('both');
+    expect(both.title).toBe('Conta Protegida (Google e E-mail/Senha)');
+
+    // Fallback when provider list is empty defaults to email/password (never mislabels as Google)
+    expect(getAccountSecuritySummary([]).provider).toBe('password');
   });
 });

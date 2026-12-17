@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
+import { Cell, Pie, PieChart, Tooltip } from 'recharts';
 import { ChevronRight } from 'lucide-react';
 import { Lancamento } from '@/types';
 import { formatCurrency, parseLocalDate } from '@/lib/utils';
@@ -87,20 +87,25 @@ function CategorySectionCard({
         ) : (
           <div className="space-y-6">
             {/* Distribution Donut + Top Legend */}
-            <div className="flex flex-col sm:flex-row items-center gap-5 pb-5 border-b border-gray-100 dark:border-gray-800">
-              <div className="relative h-44 w-44 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
+            {donutSlices.length > 0 && (
+              <div className="flex flex-col sm:flex-row items-center gap-5 pb-5 border-b border-gray-100 dark:border-gray-800">
+                <div className="relative h-44 w-44 shrink-0 flex items-center justify-center">
+                  <PieChart width={176} height={176} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
                     <Pie
                       data={donutSlices}
                       dataKey="valor"
                       nameKey="nome"
-                      cx="50%"
-                      cy="50%"
+                      cx={88}
+                      cy={88}
+                      startAngle={90}
+                      endAngle={-270}
                       innerRadius={54}
                       outerRadius={78}
+                      minAngle={donutSlices.length > 1 ? 3 : 0}
                       paddingAngle={donutSlices.length > 1 ? 2 : 0}
+                      stroke="none"
                       strokeWidth={0}
+                      isAnimationActive={false}
                       onClick={(_, index) => {
                         const slice = donutSlices[index];
                         if (slice) handleSliceClick(slice.id, slice.isOthers);
@@ -115,6 +120,7 @@ function CategorySectionCard({
                       ))}
                     </Pie>
                     <Tooltip
+                      wrapperStyle={{ zIndex: 20 }}
                       formatter={(value: number, name: string, item: { payload?: { percent?: number } }) => [
                         `${formatCurrency(value)} (${formatShare(item?.payload?.percent ?? 0)})`,
                         name,
@@ -130,51 +136,51 @@ function CategorySectionCard({
                       itemStyle={{ color: '#111827', fontWeight: 600 }}
                     />
                   </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-3 text-center">
-                  <span className="text-[11px] font-medium text-gray-400 dark:text-gray-500">
-                    Total
-                  </span>
-                  <span className="text-sm font-bold text-gray-900 dark:text-gray-100 tabular-nums leading-tight mt-0.5 truncate max-w-full">
-                    {formatCurrency(breakdown.total)}
-                  </span>
+                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center pointer-events-none px-3 text-center">
+                    <span className="text-[11px] font-medium text-gray-400 dark:text-gray-500">
+                      Total
+                    </span>
+                    <span className="text-sm font-bold text-gray-900 dark:text-gray-100 tabular-nums leading-tight mt-0.5 truncate max-w-full">
+                      {formatCurrency(breakdown.total)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="w-full flex-1 space-y-2 min-w-0">
+                  {donutSlices.map((slice) => {
+                    const InteractiveTag = slice.isOthers ? 'div' : 'button';
+                    return (
+                      <InteractiveTag
+                        key={slice.id}
+                        {...(!slice.isOthers
+                          ? {
+                              type: 'button' as const,
+                              onClick: () => handleSliceClick(slice.id, false),
+                            }
+                          : {})}
+                        className={`w-full flex items-center justify-between gap-2 text-xs text-left rounded-md px-1.5 py-0.5 ${
+                          slice.isOthers
+                            ? 'text-gray-500 dark:text-gray-400'
+                            : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition-colors cursor-pointer'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: slice.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate font-medium">{slice.nome}</span>
+                        </span>
+                        <span className="font-semibold text-gray-900 dark:text-gray-100 tabular-nums shrink-0">
+                          {formatShare(slice.percent)}
+                        </span>
+                      </InteractiveTag>
+                    );
+                  })}
                 </div>
               </div>
-
-              <div className="w-full flex-1 space-y-2 min-w-0">
-                {donutSlices.map((slice) => {
-                  const InteractiveTag = slice.isOthers ? 'div' : 'button';
-                  return (
-                    <InteractiveTag
-                      key={slice.id}
-                      {...(!slice.isOthers
-                        ? {
-                            type: 'button' as const,
-                            onClick: () => handleSliceClick(slice.id, false),
-                          }
-                        : {})}
-                      className={`w-full flex items-center justify-between gap-2 text-xs text-left rounded-md px-1.5 py-0.5 ${
-                        slice.isOthers
-                          ? 'text-gray-500 dark:text-gray-400'
-                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition-colors cursor-pointer'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="h-2.5 w-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: slice.color }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate font-medium">{slice.nome}</span>
-                      </span>
-                      <span className="font-semibold text-gray-900 dark:text-gray-100 tabular-nums shrink-0">
-                        {formatShare(slice.percent)}
-                      </span>
-                    </InteractiveTag>
-                  );
-                })}
-              </div>
-            </div>
+            )}
 
             {/* Interactive Category Breakdown List */}
             <div className="space-y-1">

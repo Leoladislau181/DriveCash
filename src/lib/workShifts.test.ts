@@ -17,6 +17,7 @@ import {
   getDateVehicleRevenueTotal,
   getVehicleCurrentOdometer,
   isOvernightShift,
+  splitShiftAcrossTimeBands,
 } from './workShifts';
 
 function makeShift(overrides: Partial<WorkShift>): WorkShift {
@@ -252,6 +253,59 @@ describe('workShifts allocation & duration logic', () => {
     expect(morningBand.shiftsCount).toBe(1);
     expect(morningBand.totalRevenue).toBeCloseTo(100, 5);
     expect(morningBand.hourlyRate).toBeCloseTo(25, 5);
+  });
+
+  it('splits cross-band shifts hour-by-hour proportionally between Manhã, Tarde, Noite, and Madrugada', () => {
+    expect(splitShiftAcrossTimeBands({ start_time: '08:00', end_time: '16:00' })).toEqual({
+      manha: 240,
+      tarde: 240,
+      noite: 0,
+      madrugada: 0,
+    });
+
+    expect(splitShiftAcrossTimeBands({ start_time: '22:00', end_time: '04:00' })).toEqual({
+      manha: 0,
+      tarde: 0,
+      noite: 120,
+      madrugada: 240,
+    });
+
+    // 08:00 -> 16:00 (8h, 200 km, R$ 500) must split 50% Manhã (4h, R$ 250) and 50% Tarde (4h, R$ 250)
+    const shifts: WorkShift[] = [
+      makeShift({
+        id: 's_cross',
+        date: '2026-12-15',
+        vehicle_id: 'v1',
+        start_time: '08:00',
+        end_time: '16:00',
+        start_odometer: 50480,
+        end_odometer: 50680,
+      }),
+    ];
+    const lancamentos: Lancamento[] = [
+      makeLancamento({ id: 'r_cross', tipo: 'receita', valor: 500, data: '2026-12-15', vehicle_id: 'v1' }),
+    ];
+
+    const alloc = allocateRevenuesToShifts({ workShifts: shifts, lancamentos });
+    const breakdown = buildShiftTimeBandBreakdown(alloc.allocations);
+
+    const manha = breakdown.bands.find((b) => b.band === 'manha')!;
+    const tarde = breakdown.bands.find((b) => b.band === 'tarde')!;
+    const noite = breakdown.bands.find((b) => b.band === 'noite')!;
+    const madrugada = breakdown.bands.find((b) => b.band === 'madrugada')!;
+
+    expect(manha.totalHours).toBeCloseTo(4, 5);
+    expect(manha.totalRevenue).toBeCloseTo(250, 5);
+    expect(manha.totalDistanceKm).toBeCloseTo(100, 5);
+    expect(manha.hourlyRate).toBeCloseTo(62.5, 5);
+
+    expect(tarde.totalHours).toBeCloseTo(4, 5);
+    expect(tarde.totalRevenue).toBeCloseTo(250, 5);
+    expect(tarde.totalDistanceKm).toBeCloseTo(100, 5);
+    expect(tarde.hourlyRate).toBeCloseTo(62.5, 5);
+
+    expect(noite.shiftsCount).toBe(0);
+    expect(madrugada.shiftsCount).toBe(0);
   });
 
   it('finds active calculator goal for the selected vehicle and date and formats daily target cleanly', () => {

@@ -9,7 +9,8 @@ import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from '
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { truncateString } from '@/lib/firestoreHelpers';
 import { Edit2, Trash2, Tag, ArrowLeft, X, Lock, Settings } from 'lucide-react';
-import { isPremium } from '@/lib/utils';
+import { cn, isPremium } from '@/lib/utils';
+import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
 
 interface CategoriasPageProps {
   categorias: Categoria[];
@@ -148,6 +149,7 @@ export function CategoriasPage({
 
   const receitas = categorias.filter((c) => c.tipo === 'receita');
   const despesas = categorias.filter((c) => c.tipo === 'despesa');
+  const firstCategorySuggestions = getFirstTimeCategorySuggestions(categorias);
 
   return (
     <div className="space-y-6">
@@ -369,6 +371,34 @@ export function CategoriasPage({
                 className="h-12 text-base rounded-xl border-gray-200 dark:border-gray-800"
                 required
               />
+              {firstCategorySuggestions.length > 0 && (
+                <div className="pt-1 space-y-1.5">
+                  <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block">
+                    Sugestões rápidas (Receita):
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {firstCategorySuggestions.map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        onClick={() => {
+                          setNome(suggestion);
+                          setTipo('receita');
+                          setErrorMsg('');
+                        }}
+                        className={cn(
+                          'px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer',
+                          nome.trim().toLowerCase() === suggestion.toLowerCase() && tipo === 'receita'
+                            ? 'border-[#10B981] bg-emerald-50 dark:bg-emerald-900/30 text-[#059568] dark:text-[#10B981]'
+                            : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 text-gray-700 dark:text-gray-200 hover:border-emerald-300 dark:hover:border-emerald-700',
+                        )}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="space-y-2">
               <label className="text-sm font-semibold text-gray-700 dark:text-gray-300">Tipo da Categoria</label>

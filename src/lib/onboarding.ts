@@ -57,3 +57,18 @@ export function shouldShowWelcomeWizard({
   if (hasVehicles && hasCustomCategory) return false;
   return !user.nome?.trim() || !isValidPhoneBR(user.telefone || '') || !hasVehicles || !hasCustomCategory;
 }
+
+export const FIRST_CATEGORY_SUGGESTIONS = ['Uber', '99', 'Indrive'] as const;
+
+export function getFirstTimeCategorySuggestions(
+  categorias: Pick<Categoria, 'nome' | 'is_system_default'>[],
+): string[] {
+  const hasCustomCategory = categorias.some((c) => !c.is_system_default);
+  if (hasCustomCategory) return [];
+
+  const existingNames = new Set(categorias.map((c) => c.nome.trim().toLowerCase()));
+  return FIRST_CATEGORY_SUGGESTIONS.filter(
+    (suggestion) => !existingNames.has(suggestion.toLowerCase()),
+  );
+}
+

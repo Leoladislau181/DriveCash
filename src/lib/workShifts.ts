@@ -504,6 +504,50 @@ const TIME_BAND_META: Array<{ band: TimeBandKey; label: string; rangeLabel: stri
   { band: 'madrugada', label: 'Madrugada', rangeLabel: '00h às 06h' },
 ];
 
+const TIME_BAND_RANGES: Array<{ band: TimeBandKey; start: number; end: number }> = [
+  { band: 'madrugada', start: 0, end: 360 },
+  { band: 'manha', start: 360, end: 720 },
+  { band: 'tarde', start: 720, end: 1080 },
+  { band: 'noite', start: 1080, end: 1440 },
+];
+
+export function splitShiftAcrossTimeBands(
+  shift: Pick<WorkShift, 'start_time' | 'end_time'>,
+): Record<TimeBandKey, number> {
+  const result: Record<TimeBandKey, number> = {
+    manha: 0,
+    tarde: 0,
+    noite: 0,
+    madrugada: 0,
+  };
+
+  const startMin = parseTimeToMinutes(shift.start_time);
+  const gross = calculateShiftGrossMinutes(shift);
+  if (startMin === null || gross <= 0) {
+    return result;
+  }
+
+  const endMin = startMin + gross;
+  const intervals: Array<[number, number]> =
+    endMin <= 1440
+      ? [[startMin, endMin]]
+      : [
+          [startMin, 1440],
+          [0, endMin - 1440],
+        ];
+
+  for (const [segStart, segEnd] of intervals) {
+    for (const bandRange of TIME_BAND_RANGES) {
+      const overlap = Math.max(0, Math.min(segEnd, bandRange.end) - Math.max(segStart, bandRange.start));
+      if (overlap > 0) {
+        result[bandRange.band] += overlap;
+      }
+    }
+  }
+
+  return result;
+}
+
 export function classifyShiftTimeBand(
   shift: Pick<WorkShift, 'start_time' | 'end_time'>,
 ): TimeBandKey {
@@ -544,6 +588,26 @@ export function buildShiftTimeBandBreakdown(
 
   allocations.forEach((alloc) => {
     if (alloc.netMinutes <= 0 && alloc.allocatedRevenue <= 0) return;
+
+    const grossByBand = splitShiftAcrossTimeBands(alloc.shift);
+    const totalGross =
+      grossByBand.manha + grossByBand.tarde + grossByBand.noite + grossByBand.madrugada;
+
+    if (totalGross > 0) {
+      TIME_BAND_META.forEach(({ band }) => {
+        const grossInBand = grossByBand[band];
+        if (grossInBand <= 0) return;
+        const ratio = grossInBand / totalGross;
+        const bucket = buckets.get(band)!;
+        bucket.shiftsCount += 1;
+        bucket.totalMinutes += alloc.netMinutes * ratio;
+        bucket.totalRevenue += alloc.allocatedRevenue * ratio;
+        bucket.totalDistanceKm += alloc.distanceKm * ratio;
+      });
+      totalAllocatedRevenue += alloc.allocatedRevenue;
+      return;
+    }
+
     const band = classifyShiftTimeBand(alloc.shift);
     const bucket = buckets.get(band)!;
     bucket.shiftsCount += 1;

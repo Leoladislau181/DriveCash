@@ -18,7 +18,7 @@ import { OnboardingGuide } from '@/components/onboarding-guide';
 import { PremiumModal } from '@/components/premium-modal';
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
 import { useFeatures } from '@/contexts/FeatureContext';
-import { allocateRevenuesToShifts, calculateShiftNetMinutes, formatMinutesDuration } from '@/lib/workShifts';
+import { allocateRevenuesToShifts, calculateShiftNetMinutes, formatMinutesDuration, getVehicleCurrentOdometer } from '@/lib/workShifts';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -312,6 +312,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     fuelType,
     lancamentos,
     vehicles,
+    workShifts,
     isActive: !editingId && useVehicle && tipo === 'despesa' && (isCombustivel() ?? false),
     valorStr: items[0]?.valorStr || '',
     pricePerLiterStr: fuelPricePerLiterStr,
@@ -359,6 +360,27 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
     return allOdos.length > 0 ? (allOdos[0].odometro_receita || allOdos[0].odometer || 0) : vehicle.initial_odometer;
   }, [vehicleId, lancamentos, vehicles, editingId, data]);
+
+  const lastExpenseReferenceOdometer = useMemo(() => {
+    if (!vehicleId) return 0;
+    const vehicle = vehicles.find(v => v.id === vehicleId);
+    if (!vehicle) return 0;
+
+    const editingGroupId = editingId ? lancamentos.find(l => l.id === editingId)?.group_id : null;
+    const targetDate = parseLocalDate(data).getTime();
+
+    const relevantLancamentos = lancamentos.filter(l =>
+      l.vehicle_id === vehicleId &&
+      (editingId ? (l.id !== editingId && (!editingGroupId || l.group_id !== editingGroupId)) : true) &&
+      parseLocalDate(l.data).getTime() <= targetDate
+    );
+    const relevantShifts = workShifts.filter(s =>
+      s.vehicle_id === vehicleId &&
+      parseLocalDate(s.date).getTime() <= targetDate
+    );
+
+    return getVehicleCurrentOdometer(vehicle, relevantLancamentos, relevantShifts);
+  }, [vehicleId, vehicles, lancamentos, workShifts, editingId, data]);
 
   const nextMonth = () => setSelectedDate(addMonths(selectedDate, 1));
   const prevMonth = () => setSelectedDate(subMonths(selectedDate, 1));
@@ -490,6 +512,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   useEffect(() => {
     if (!isFormOpen) {
       lastProcessedVehicleRef.current = null;
+      setIsOdometerManuallyEdited(false);
     }
   }, [isFormOpen, tipo]);
 
@@ -518,6 +541,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
   const handleVehicleSelectionChange = (newVehicleId: string) => {
     setVehicleId(newVehicleId);
+    setOdometer('');
+    setIsOdometerManuallyEdited(false);
     setChargeLocation('street');
     setIsFreeCharge(false);
     setEvKwhStr('');
@@ -651,23 +676,34 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     if (useVehicle && (odometer || odometroReceita)) {
       const vehicle = vehicles.find(v => v.id === vehicleId);
       const newOdo = odometer ? Number(odometer) : Number(odometroReceita);
-      
-      // Busca o maior odômetro absoluto registrado antes ou na mesma data deste lançamento para este veículo
       const targetTime = parseLocalDate(data).getTime();
-      const allOdos = lancamentos
-        .filter(l => 
-          l.vehicle_id === vehicleId && 
-          (l.odometer || l.odometro_receita) && 
-          (l.tipo === 'receita' || l.tipo === 'pessoal') &&
-          parseLocalDate(l.data).getTime() <= targetTime
-        )
-        .map(l => l.odometro_receita || l.odometer || 0);
-      
-      const lastOdo = allOdos.length > 0 ? Math.max(...allOdos) : (vehicle?.initial_odometer || 0);
 
-      if (newOdo <= lastOdo && !editingId) {
-        setErrorMsg(`O odômetro atual (${newOdo}) deve ser maior que o último registrado (${lastOdo}).`);
-        return;
+      if (tipo === 'despesa') {
+        if (newOdo < lastExpenseReferenceOdometer && !editingId) {
+          setErrorMsg(`O odômetro atual (${newOdo}) não pode ser menor que o último registrado (${lastExpenseReferenceOdometer}).`);
+          return;
+        }
+      } else {
+        // Busca o maior odômetro absoluto registrado antes ou na mesma data deste lançamento para este veículo
+        const allOdos = lancamentos
+          .filter(l => 
+            l.vehicle_id === vehicleId && 
+            (l.odometer || l.odometro_receita) && 
+            (l.tipo === 'receita' || l.tipo === 'pessoal') &&
+            parseLocalDate(l.data).getTime() <= targetTime
+          )
+          .map(l => l.odometro_receita || l.odometer || 0);
+        
+        const lastOdo = allOdos.length > 0 ? Math.max(...allOdos) : (vehicle?.initial_odometer || 0);
+
+        if (tipo === 'pessoal' && newOdo <= lastOdo && !editingId) {
+          setErrorMsg(`O odômetro atual (${newOdo}) deve ser maior que o último registrado (${lastOdo}).`);
+          return;
+        }
+        if (tipo === 'receita' && newOdo < lastOdo && !editingId) {
+          setErrorMsg(`O odômetro atual (${newOdo}) não pode ser menor que o último registrado (${lastOdo}).`);
+          return;
+        }
       }
     }
 
@@ -912,6 +948,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       setChargeLocation('street');
       setIsFreeCharge(false);
       setEvKwhStr('');
+      setIsOdometerManuallyEdited(false);
       setEditingId(null);
       setIsFormOpen(false);
       refetch();
@@ -1812,13 +1849,21 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                     ) : (
                       <div className="grid grid-cols-1 gap-6 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-100 dark:border-gray-800">
                         <div className="space-y-2">
-                          <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Odômetro Atual (KM) {isOdometerRequired() ? '*' : '(Opcional)'}
-                          </label>
+                          <div className="flex justify-between items-center gap-2">
+                            <label htmlFor="lanc-despesa-odometer" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                              Odômetro Atual (KM) {isOdometerRequired() ? '*' : '(Opcional)'}
+                            </label>
+                            {lastExpenseReferenceOdometer > 0 && (
+                              <span className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                                Atual: {lastExpenseReferenceOdometer.toLocaleString('pt-BR')} km
+                              </span>
+                            )}
+                          </div>
                           <Input
+                            id="lanc-despesa-odometer"
                             type="number"
                             inputMode="numeric"
-                            placeholder="Ex: 50100"
+                            placeholder={lastExpenseReferenceOdometer > 0 ? `Ex: ${lastExpenseReferenceOdometer}` : 'Ex: 50100'}
                             value={odometer}
                             onChange={(e) => {
                               setOdometer(e.target.value);

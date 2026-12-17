@@ -4,6 +4,7 @@ import {
   buildFuelSummaryCards,
   buildVehicleReportRows,
   calculateRealFuelConsumption,
+  calculateShiftFuelEstimate,
 } from './reportVehiclesFuel';
 
 function makeVehicle(overrides: Partial<Vehicle>): Vehicle {
@@ -393,5 +394,175 @@ describe('reportVehiclesFuel', () => {
     expect(rows.find((r) => r.vehicleId === 'v-ev')?.realKmPerLiter).toBeCloseTo(6.5, 5);
     expect(rows.find((r) => r.vehicleId === 'v-flex')?.isElectric).toBe(false);
     expect(rows.find((r) => r.vehicleId === 'v-flex')?.realKmPerLiter).toBeCloseTo(12, 5);
+  });
+
+  it('uses per-vehicle real consumption (12 km/L) in Turnos even when another vehicle is electric in a mixed fleet', () => {
+    const start = new Date(2026, 4, 1);
+    const end = new Date(2026, 4, 31);
+    const vehicles: Vehicle[] = [
+      makeVehicle({ id: 'v-onix', name: 'Onix TESTE', fuel_type: 'flex' }),
+      makeVehicle({ id: 'v-ev', name: 'Dolphin Mini', fuel_type: 'eletrico', home_energy_rate: 0.9 }),
+    ];
+
+    const lancamentos: Lancamento[] = [
+      makeLancamento({
+        id: 'onix-1',
+        vehicle_id: 'v-onix',
+        tipo: 'despesa',
+        data: '2026-05-05',
+        odometer: 50000,
+        fuel_liters: 40,
+        valor: 240,
+        fuel_type: 'gasolina',
+        is_full_tank: true,
+      }),
+      makeLancamento({
+        id: 'onix-2',
+        vehicle_id: 'v-onix',
+        tipo: 'despesa',
+        data: '2026-05-10',
+        odometer: 50480,
+        fuel_liters: 40,
+        valor: 240,
+        fuel_type: 'gasolina',
+        is_full_tank: true,
+      }),
+      // Single EV charge (no full cycle, triggers mixed energyScope in period)
+      makeLancamento({
+        id: 'ev-1',
+        vehicle_id: 'v-ev',
+        tipo: 'despesa',
+        data: '2026-05-12',
+        odometer: 1200,
+        fuel_liters: 15,
+        valor: 13,
+        fuel_type: 'eletrico',
+        is_full_tank: true,
+      }),
+    ];
+
+    // Shift only on Onix (200 km) -> must use 12 km/L real consumption, NOT 10 km/L fallback
+    const estimateOnixOnly = calculateShiftFuelEstimate({
+      allocations: [{ shift: { vehicle_id: 'v-onix' }, distanceKm: 200 }],
+      lancamentos,
+      vehicles,
+      start,
+      end,
+      selectedVehicleId: 'all',
+      energyScope: 'mixed',
+    });
+
+    expect(estimateOnixOnly.isMixedFleet).toBe(false);
+    expect(estimateOnixOnly.isElectricContext).toBe(false);
+    expect(estimateOnixOnly.isRealConsumption).toBe(true);
+    expect(estimateOnixOnly.effectiveKmL).toBeCloseTo(12, 5);
+    expect(estimateOnixOnly.averageFuelPrice).toBeCloseTo(6, 5);
+    expect(estimateOnixOnly.fuelCostPerKm).toBeCloseTo(0.5, 5);
+    expect(estimateOnixOnly.estimatedFuelCost).toBeCloseTo(100, 5);
+
+    // When shifts happen on BOTH Onix and Dolphin EV -> true mixed shift fleet
+    const estimateBoth = calculateShiftFuelEstimate({
+      allocations: [
+        { shift: { vehicle_id: 'v-onix' }, distanceKm: 200 },
+        { shift: { vehicle_id: 'v-ev' }, distanceKm: 130 },
+      ],
+      lancamentos,
+      vehicles,
+      start,
+      end,
+      selectedVehicleId: 'all',
+      energyScope: 'mixed',
+    });
+
+    expect(estimateBoth.isMixedFleet).toBe(true);
+    expect(estimateBoth.isElectricContext).toBe(false);
+    // Onix has real 12 km/L, EV only has 1 charge so EV uses fallback 6.5 km/kWh
+    expect(estimateBoth.isRealConsumption).toBe(false);
+    // EV cost: (130 / 6.5) * (13 / 15) = 20 * 0.8666... = 17.3333...; total = 100 + 17.3333...
+    expect(estimateBoth.estimatedFuelCost).toBeCloseTo(100 + (130 / 6.5) * (13 / 15), 4);
+  });
+
+  it('excludes fuel-switch transition cycles from byFuelType and includes R$ 0 EV charges in average tariff', () => {
+    const start = new Date(2026, 4, 1);
+    const end = new Date(2026, 4, 31);
+    const vehicles: Vehicle[] = [
+      makeVehicle({ id: 'v-ev', name: 'Dolphin Mini', fuel_type: 'eletrico' }),
+      makeVehicle({ id: 'v-flex', name: 'Onix', fuel_type: 'flex' }),
+    ];
+
+    const lancamentos: Lancamento[] = [
+      // Flex vehicle switches gasolina -> etanol
+      makeLancamento({
+        id: 'g1',
+        vehicle_id: 'v-flex',
+        tipo: 'despesa',
+        data: '2026-05-01',
+        odometer: 10000,
+        fuel_liters: 40,
+        valor: 240,
+        fuel_type: 'gasolina',
+        is_full_tank: true,
+      }),
+      makeLancamento({
+        id: 'e1',
+        vehicle_id: 'v-flex',
+        tipo: 'despesa',
+        data: '2026-05-05',
+        odometer: 10400,
+        fuel_liters: 40,
+        valor: 160,
+        fuel_type: 'etanol',
+        is_full_tank: true,
+      }),
+      // Free EV charge (valor: 0) + paid EV charge (valor: 20, 20 kWh) -> avg R$ 0.50/kWh
+      makeLancamento({
+        id: 'ev-free',
+        vehicle_id: 'v-ev',
+        tipo: 'despesa',
+        data: '2026-05-02',
+        odometer: 500,
+        fuel_liters: 20,
+        valor: 0,
+        fuel_type: 'eletrico',
+        is_full_tank: true,
+      }),
+      makeLancamento({
+        id: 'ev-paid',
+        vehicle_id: 'v-ev',
+        tipo: 'despesa',
+        data: '2026-05-08',
+        odometer: 620,
+        fuel_liters: 20,
+        valor: 20,
+        fuel_type: 'eletrico',
+        is_full_tank: true,
+      }),
+    ];
+
+    const consumption = calculateRealFuelConsumption({
+      lancamentos,
+      start,
+      end,
+      selectedVehicleId: 'all',
+    });
+
+    // Transition cycle excluded from byFuelType.etanol
+    expect(consumption.byFuelType.etanol).toBeUndefined();
+
+    // Free EV charge + paid EV charge: (0 + 20) / (20 + 20) = 0.50 / kWh; 120 km / 20 kWh = 6 km/kWh
+    const evEstimate = calculateShiftFuelEstimate({
+      allocations: [{ shift: { vehicle_id: 'v-ev' }, distanceKm: 120 }],
+      lancamentos,
+      vehicles,
+      start,
+      end,
+      selectedVehicleId: 'v-ev',
+      energyScope: 'electric',
+    });
+
+    expect(evEstimate.isRealConsumption).toBe(true);
+    expect(evEstimate.effectiveKmL).toBeCloseTo(6, 5);
+    expect(evEstimate.averageFuelPrice).toBeCloseTo(0.5, 5);
+    expect(evEstimate.estimatedFuelCost).toBeCloseTo(10, 5);
   });
 });
