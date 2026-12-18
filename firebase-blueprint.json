@@ -41,29 +41,32 @@
     },
     "ReferralCode": {
       "title": "ReferralCode",
-      "description": "Publicly resolvable single-document lookup mapping referral codes to user IDs without exposing PII.",
+      "description": "Publicly resolvable single-document existence lookup for referral codes without exposing user IDs or PII.",
       "type": "object",
       "properties": {
         "code": { "type": "string", "minLength": 4, "maxLength": 16 },
-        "user_id": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["code", "user_id", "createdAt"]
+      "required": ["code", "createdAt"]
     },
     "Referral": {
       "title": "Referral",
-      "description": "Tracks referral relationship and progress toward the 10-entry reward threshold without exposing PII.",
+      "description": "Tracks referral relationship, verified lancamentos progress, and pending bonus request state without exposing PII.",
       "type": "object",
       "properties": {
         "referrer_id": { "type": "string", "maxLength": 128 },
+        "referrer_code": { "type": "string", "minLength": 4, "maxLength": 16 },
         "referred_id": { "type": "string", "maxLength": 128 },
         "referred_name": { "type": "string", "maxLength": 80 },
         "lancamentos_count": { "type": "number" },
+        "last_lancamento_id": { "type": "string", "maxLength": 128 },
         "rewarded": { "type": "boolean" },
+        "bonus_requested": { "type": "boolean" },
+        "bonus_requested_at": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["referrer_id", "referred_id", "referred_name", "lancamentos_count", "rewarded", "createdAt", "updatedAt"]
+      "required": ["referred_id", "referred_name", "lancamentos_count", "rewarded", "createdAt", "updatedAt"]
     },
     "PaymentReceipt": {
       "title": "PaymentReceipt",
@@ -303,7 +306,7 @@
     },
     "/referral_codes/{code}": {
       "schema": { "$ref": "#/entities/ReferralCode" },
-      "description": "Single-document lookup mapping referral code to referrer UID."
+      "description": "Single-document existence lookup for referral codes without exposing user IDs."
     },
     "/referrals/{referredUserId}": {
       "schema": { "$ref": "#/entities/Referral" },

@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, getMostUsedVehicleId, cn } from '@/lib/utils';
+import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, getEffectivePremiumUntil, getMostUsedVehicleId, cn } from '@/lib/utils';
 import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal, WorkShift, TipoLancamento } from '@/types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfDay, isSameDay } from 'date-fns';
@@ -13,9 +13,9 @@ import { Modal } from '@/components/ui/modal';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { CustomSelect } from '@/components/ui/custom-select';
-import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
-import { docToCalculatorGoal, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import { attachReferralProgressToBatch, docToCalculatorGoal, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
 import {
   enqueueOfflineItem,
   generateOfflineDocId,
@@ -148,15 +148,16 @@ export function Dashboard({
   const hasTransactions = lancamentos.length > 0;
 
   const daysUntilPremiumExpires = useMemo(() => {
-    if (!user.premium_until || user.premium_status !== 'active') return null;
-    const expiryDate = parseLocalDate(user.premium_until);
+    const effectiveUntil = getEffectivePremiumUntil(user);
+    if (!effectiveUntil || !isPremium(user) || user.premium_status === 'pending') return null;
+    const expiryDate = parseLocalDate(effectiveUntil);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     expiryDate.setHours(0, 0, 0, 0);
     const diffTime = expiryDate.getTime() - today.getTime();
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
     return diffDays < 0 ? null : diffDays;
-  }, [user.premium_until, user.premium_status]);
+  }, [user]);
 
   useEffect(() => {
     if (vehicles.length > 0 && quickEntryOpen) {
@@ -516,11 +517,15 @@ export function Dashboard({
         });
       } else {
         try {
-          await addDoc(collection(db, 'lancamentos'), {
+          const quickBatch = writeBatch(db);
+          const quickRef = doc(collection(db, 'lancamentos'));
+          quickBatch.set(quickRef, {
             ...sanitizedQuickPayload,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          await attachReferralProgressToBatch(quickBatch, user.id, quickRef.id);
+          await quickBatch.commit();
         } catch (err) {
           if (isOfflineNetworkError(err)) {
             await enqueueOfflineItem({
@@ -633,7 +638,9 @@ export function Dashboard({
       }
 
       try {
-        await addDoc(collection(db, 'lancamentos'), {
+        const performBatch = writeBatch(db);
+        const performRef = doc(collection(db, 'lancamentos'));
+        performBatch.set(performRef, {
           ...sanitizeLancamentoInput({
             user_id: user.id,
             tipo: 'despesa',
@@ -647,6 +654,8 @@ export function Dashboard({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await attachReferralProgressToBatch(performBatch, user.id, performRef.id);
+        await performBatch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
       }
@@ -696,11 +705,15 @@ export function Dashboard({
         });
       } else {
         try {
-          await addDoc(collection(db, 'lancamentos'), {
+          const incomeBatch = writeBatch(db);
+          const incomeRef = doc(collection(db, 'lancamentos'));
+          incomeBatch.set(incomeRef, {
             ...sanitizedIncomePayload,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          await attachReferralProgressToBatch(incomeBatch, user.id, incomeRef.id);
+          await incomeBatch.commit();
         } catch (err) {
           if (isOfflineNetworkError(err)) {
             await enqueueOfflineItem({

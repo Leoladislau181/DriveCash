@@ -5,6 +5,7 @@ import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, App
 import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToReferral, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
+import { getEffectivePremiumUntil } from '@/lib/utils';
 import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet, Zap } from 'lucide-react';
 import { UserDetailsModal } from '@/components/user-details-modal';
 import { AdminPaymentsTab, RejectPaymentModal, RejectPaymentTarget } from '@/components/admin-payments-tab';
@@ -310,7 +311,8 @@ export function Admin({ user, onBack }: AdminProps) {
 
       const usersList = profilesSnap.docs.map((d) => {
         const profile = docToProfile(d.id, d.data());
-        if (profile.premium_until && new Date(profile.premium_until) > now) {
+        const effectiveUntil = getEffectivePremiumUntil(profile);
+        if (effectiveUntil && new Date(effectiveUntil) > now) {
           premiumCount++;
         }
         const receiptUrl =
@@ -355,7 +357,7 @@ export function Admin({ user, onBack }: AdminProps) {
 
   const handleAdjustPremiumDays = async (userId: string, deltaDays: number) => {
     const targetUser = adminUsers.find((u) => u.id === userId);
-    const result = calculateAdjustedPremiumUntil(targetUser?.premium_until, deltaDays);
+    const result = calculateAdjustedPremiumUntil(getEffectivePremiumUntil(targetUser), deltaDays);
     setIsUpdatingUser(true);
     setErrorMsg('');
     setSuccessMsg('');
@@ -430,16 +432,16 @@ export function Admin({ user, onBack }: AdminProps) {
   };
 
   const handleRemovePremium = async (userId: string) => {
+    const targetUser = adminUsers.find((u) => u.id === userId) || selectedUser;
     setIsUpdatingUser(true);
     setErrorMsg('');
     setSuccessMsg('');
     try {
       await updateDoc(doc(db, 'profiles', userId), {
-        premium_until: null,
+        premium_until: targetUser?.referred_by ? '1970-01-01T00:00:00.000Z' : null,
         premium_status: 'none',
         updatedAt: serverTimestamp(),
       });
-      const targetUser = adminUsers.find((u) => u.id === userId);
       await recordAdminAuditLog({
         action: 'premium_removed',
         actorId: user.id,
@@ -633,7 +635,7 @@ export function Admin({ user, onBack }: AdminProps) {
     setSuccessMsg('');
     try {
       const days = plan === 'yearly' ? 365 : 30;
-      const nextUntil = calculateExtendedPremiumUntil(targetUser?.premium_until, days);
+      const nextUntil = calculateExtendedPremiumUntil(getEffectivePremiumUntil(targetUser), days);
       const nowTs = serverTimestamp();
 
       const batch = writeBatch(db);
@@ -705,10 +707,11 @@ export function Admin({ user, onBack }: AdminProps) {
     setErrorMsg('');
     setSuccessMsg('');
     try {
+      const rejectedEffectiveUntil = getEffectivePremiumUntil(targetUser);
       const stillHasActivePremium =
         targetUser?.was_premium_before_renewal &&
-        targetUser?.premium_until &&
-        new Date(targetUser.premium_until) > new Date();
+        rejectedEffectiveUntil &&
+        new Date(rejectedEffectiveUntil) > new Date();
       const revertedStatus = stillHasActivePremium ? 'active' : 'none';
       const nowTs = serverTimestamp();
 
@@ -767,7 +770,12 @@ export function Admin({ user, onBack }: AdminProps) {
   };
 
   const handleReleaseReferralBonus = (referral: EnrichedReferral) => {
-    const referrer = adminUsers.find((u) => u.id === referral.referrer_id);
+    const normalizedCode = referral.referrer_code?.trim().toUpperCase();
+    const referrer =
+      adminUsers.find((u) => u.id === referral.referrer_id) ||
+      (normalizedCode
+        ? adminUsers.find((u) => (u.referral_code || '').trim().toUpperCase() === normalizedCode)
+        : undefined);
     if (!referrer) {
       setErrorMsg('Perfil do indicador não encontrado para liberar o bônus.');
       return;
@@ -795,10 +803,12 @@ export function Admin({ user, onBack }: AdminProps) {
       setSuccessMsg('');
       try {
         const nowTs = serverTimestamp();
-        const nextUntil = calculateExtendedPremiumUntil(referrer.premium_until, bonusDays);
+        const nextUntil = calculateExtendedPremiumUntil(getEffectivePremiumUntil(referrer), bonusDays);
         const batch = writeBatch(db);
         batch.update(doc(db, 'referrals', referral.id), {
+          referrer_id: referrer.id,
           rewarded: true,
+          bonus_requested: false,
           updatedAt: nowTs,
         });
         batch.update(doc(db, 'profiles', referrer.id), {
@@ -1333,7 +1343,8 @@ export function Admin({ user, onBack }: AdminProps) {
                         const isUserPremium = isUserPremiumActive(u);
                         const expiringSoon = isUserExpiringSoon(u);
                         const recentlyExpired = isUserRecentlyExpired(u);
-                        const daysLeft = getDaysRemaining(u.premium_until);
+                        const effectiveUntil = getEffectivePremiumUntil(u);
+                        const daysLeft = getDaysRemaining(effectiveUntil);
                         const isBlocked = u.status === 'blocked';
                         return (
                           <tr
@@ -1403,7 +1414,7 @@ export function Admin({ user, onBack }: AdminProps) {
                                         ? 'Vencido'
                                         : 'Grátis'}
                                 </span>
-                                {isUserPremium && u.premium_until && (
+                                {isUserPremium && effectiveUntil && (
                                   <p
                                     className={`text-[10px] tabular-nums ${
                                       expiringSoon
@@ -1411,13 +1422,13 @@ export function Admin({ user, onBack }: AdminProps) {
                                         : 'text-gray-400'
                                     }`}
                                   >
-                                    Até {new Date(u.premium_until).toLocaleDateString('pt-BR')}
+                                    Até {new Date(effectiveUntil).toLocaleDateString('pt-BR')}
                                     {expiringSoon && daysLeft !== null ? ` (${daysLeft}d)` : ''}
                                   </p>
                                 )}
-                                {recentlyExpired && u.premium_until && (
+                                {recentlyExpired && effectiveUntil && (
                                   <p className="text-[10px] text-red-500 dark:text-red-400 tabular-nums">
-                                    Venceu {new Date(u.premium_until).toLocaleDateString('pt-BR')}
+                                    Venceu {new Date(effectiveUntil).toLocaleDateString('pt-BR')}
                                   </p>
                                 )}
                               </div>

@@ -391,6 +391,13 @@ export function AdminReferralsTab({
                           </td>
                           <td className="py-3.5 px-4 space-y-1.5 max-w-[240px]">
                             <ReferralStatusBadge status={ref.status} />
+                            {ref.bonus_requested && !ref.rewarded && (
+                              <div>
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                                  Pedido enviado
+                                </span>
+                              </div>
+                            )}
                             {isFlagged && (
                               <div className="flex flex-col gap-0.5">
                                 {ref.flags.map((flag) => (
@@ -457,7 +464,14 @@ export function AdminReferralsTab({
                             Indicou: <strong>{ref.referred_display_name}</strong> ({formatDateShort(ref.created_at)})
                           </p>
                         </div>
-                        <ReferralStatusBadge status={ref.status} />
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <ReferralStatusBadge status={ref.status} />
+                          {ref.bonus_requested && !ref.rewarded && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                              Pedido enviado
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="space-y-1">

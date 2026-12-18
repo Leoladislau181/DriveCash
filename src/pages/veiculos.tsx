@@ -16,9 +16,9 @@ import {
 import { formatFuelTypeLabel } from '@/lib/reportExport';
 import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
 import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType } from '@/types';
-import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
-import { sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import { attachReferralProgressToBatch, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
 import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap } from 'lucide-react';
 import { format } from 'date-fns';
 import { OnboardingGuide } from '@/components/onboarding-guide';
@@ -166,7 +166,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
           const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
           if (rentCat) {
             try {
-              await addDoc(collection(db, 'lancamentos'), {
+              const rentBatch = writeBatch(db);
+              const rentRef = doc(collection(db, 'lancamentos'));
+              rentBatch.set(rentRef, {
                 ...sanitizeLancamentoInput({
                   user_id: user.id,
                   tipo: 'despesa',
@@ -179,6 +181,8 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
+              await attachReferralProgressToBatch(rentBatch, user.id, rentRef.id);
+              await rentBatch.commit();
             } catch (err) {
               handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
             }
@@ -298,7 +302,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
       if (rentCat) {
         try {
-          await addDoc(collection(db, 'lancamentos'), {
+          const renewBatch = writeBatch(db);
+          const renewRef = doc(collection(db, 'lancamentos'));
+          renewBatch.set(renewRef, {
             ...sanitizeLancamentoInput({
               user_id: user.id,
               tipo: 'despesa',
@@ -311,6 +317,8 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          await attachReferralProgressToBatch(renewBatch, user.id, renewRef.id);
+          await renewBatch.commit();
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
         }

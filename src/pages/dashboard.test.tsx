@@ -31,7 +31,7 @@ vi.mock('@/lib/firebase', () => ({
 vi.mock('firebase/firestore', () => ({
   addDoc: vi.fn(),
   collection: vi.fn(),
-  doc: vi.fn(),
+  doc: vi.fn(() => ({ id: 'lan-mock-id' })),
   getDoc: vi.fn(async () => ({ exists: () => false })),
   getDocs: vi.fn(async () => ({ docs: [] })),
   limit: vi.fn(),
@@ -39,6 +39,12 @@ vi.mock('firebase/firestore', () => ({
   serverTimestamp: vi.fn(),
   updateDoc: vi.fn(),
   where: vi.fn(),
+  writeBatch: vi.fn(() => ({
+    set: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+    commit: vi.fn(async () => undefined),
+  })),
 }));
 
 vi.mock('@/hooks/usePWA', () => ({
@@ -259,9 +265,16 @@ describe('Dashboard Indicar WhatsApp referral button', () => {
   });
 
   it('pre-fills KM Atual in quick Abastecer modal with current odometer from shifts and validates lower vs equal odometer', async () => {
-    const { addDoc } = await import('firebase/firestore');
-    const addDocMock = vi.mocked(addDoc);
-    addDocMock.mockClear();
+    const { writeBatch } = await import('firebase/firestore');
+    const writeBatchMock = vi.mocked(writeBatch);
+    const batchSetMock = vi.fn();
+    const batchCommitMock = vi.fn(async () => undefined);
+    writeBatchMock.mockImplementation(() => ({
+      set: batchSetMock,
+      update: vi.fn(),
+      delete: vi.fn(),
+      commit: batchCommitMock,
+    }) as never);
 
     const onixVehicles: Vehicle[] = [
       {
@@ -319,14 +332,15 @@ describe('Dashboard Indicar WhatsApp referral button', () => {
     await waitFor(() => {
       expect(screen.getByText(/não pode ser menor que o último registrado \(50680\)/i)).toBeTruthy();
     });
-    expect(addDocMock).not.toHaveBeenCalled();
+    expect(batchCommitMock).not.toHaveBeenCalled();
 
     // Allows odometer equal to current odometer (50680)
     fireEvent.change(kmInput, { target: { value: '50680' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar Abastecimento' }));
 
     await waitFor(() => {
-      expect(addDocMock).toHaveBeenCalledTimes(1);
+      expect(batchSetMock).toHaveBeenCalledTimes(1);
+      expect(batchCommitMock).toHaveBeenCalledTimes(1);
     });
   });
 

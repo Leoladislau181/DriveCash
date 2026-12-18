@@ -9,7 +9,7 @@ import { cn, formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate,
 import { Categoria, Lancamento, TipoLancamento, Vehicle, User, FuelType, WorkShift } from '@/types';
 import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
-import { docToLancamento, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import { attachReferralProgressToBatch, docToLancamento, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import {
   enqueueOfflineItem,
   generateOfflineDocId,
@@ -971,6 +971,10 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             updatedAt: nowTs,
           });
         });
+
+        if (!editingId && docIds.length > 0) {
+          await attachReferralProgressToBatch(saveBatch, user.id, docIds[0]);
+        }
 
         try {
           await saveBatch.commit();

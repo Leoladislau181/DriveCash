@@ -26,6 +26,7 @@ import {
   isUserPremiumActive,
   toDateInputValue,
 } from '@/lib/adminUsers';
+import { getEffectivePremiumUntil } from '@/lib/utils';
 
 interface UserDetailsModalProps {
   isOpen: boolean;
@@ -66,12 +67,13 @@ export function UserDetailsModal({
   useEffect(() => {
     if (user) {
       setCustomDays('');
-      setExactDate(toDateInputValue(user.premium_until));
+      setExactDate(toDateInputValue(getEffectivePremiumUntil(user)));
     }
   }, [user]);
 
   if (!user) return null;
 
+  const effectivePremiumUntil = getEffectivePremiumUntil(user);
   const isPremium = isUserPremiumActive(user);
   const isBlocked = user.status === 'blocked';
   const isTargetAdmin = user.role === 'admin';
@@ -130,8 +132,8 @@ export function UserDetailsModal({
             icon={Calendar}
             label="Vencimento"
             value={
-              user.premium_until
-                ? new Date(user.premium_until).toLocaleDateString('pt-BR')
+              effectivePremiumUntil
+                ? new Date(effectivePremiumUntil).toLocaleDateString('pt-BR')
                 : 'Sem vencimento'
             }
           />
@@ -205,7 +207,7 @@ export function UserDetailsModal({
               <Star className="h-3.5 w-3.5 text-amber-500" />
               Ajuste de Assinatura Premium
             </h4>
-            {(isPremium || user.premium_until) && (
+            {(isPremium || effectivePremiumUntil) && (
               <button
                 type="button"
                 disabled={isUpdating}

@@ -132,10 +132,14 @@ export interface PaymentReceipt {
 export interface ReferralRecord {
   id: string;
   referrer_id: string;
+  referrer_code?: string;
   referred_id: string;
   referred_name: string;
   lancamentos_count: number;
+  last_lancamento_id?: string;
   rewarded: boolean;
+  bonus_requested?: boolean;
+  bonus_requested_at?: string;
   created_at: string;
   updated_at: string;
 }

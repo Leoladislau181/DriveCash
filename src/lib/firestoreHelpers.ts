@@ -10,6 +10,7 @@ import {
   Timestamp,
   where,
   writeBatch,
+  WriteBatch,
 } from 'firebase/firestore';
 import {
   CalculatorGoal,
@@ -349,10 +350,14 @@ export function docToReferral(id: string, data: Record<string, unknown>): Referr
   return {
     id,
     referrer_id: String(data.referrer_id || ''),
+    referrer_code: typeof data.referrer_code === 'string' && data.referrer_code ? data.referrer_code : undefined,
     referred_id: String(data.referred_id || id),
     referred_name: String(data.referred_name || ''),
     lancamentos_count: Math.max(0, Number(data.lancamentos_count || 0)),
+    last_lancamento_id: typeof data.last_lancamento_id === 'string' && data.last_lancamento_id ? data.last_lancamento_id : undefined,
     rewarded: Boolean(data.rewarded),
+    bonus_requested: Boolean(data.bonus_requested),
+    bonus_requested_at: data.bonus_requested_at ? tsToIso(data.bonus_requested_at) : undefined,
     created_at: tsToIso(data.createdAt),
     updated_at: tsToIso(data.updatedAt),
   };
@@ -395,19 +400,18 @@ export async function ensureUserProfile(
     }
   }
 
-  let referrerId: string | null = null;
+  let validReferrerCode: string | null = null;
   if (referredByCode && /^[a-zA-Z0-9_-]{4,16}$/.test(referredByCode.trim())) {
     const normalizedCode = referredByCode.trim().toUpperCase();
-    try {
-      const refCodeSnap = await getDoc(doc(db, 'referral_codes', normalizedCode));
-      if (refCodeSnap.exists()) {
-        const candidateReferrerId = String(refCodeSnap.data().user_id || '');
-        if (candidateReferrerId && candidateReferrerId !== uid) {
-          referrerId = candidateReferrerId;
+    if (normalizedCode !== myCode) {
+      try {
+        const refCodeSnap = await getDoc(doc(db, 'referral_codes', normalizedCode));
+        if (refCodeSnap.exists()) {
+          validReferrerCode = normalizedCode;
         }
+      } catch {
+        // ignore invalid or unavailable code lookup
       }
-    } catch {
-      // ignore invalid or unavailable code lookup
     }
   }
 
@@ -433,7 +437,6 @@ export async function ensureUserProfile(
 
   batch.set(doc(db, 'referral_codes', myCode), {
     code: myCode,
-    user_id: uid,
     createdAt: nowTs,
   });
 
@@ -463,18 +466,16 @@ export async function ensureUserProfile(
     profileData.foto_url = firebaseUser.photoURL;
   }
 
-  let initialPremiumUntil: string | undefined;
-  if (referrerId) {
-    initialPremiumUntil = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString();
-    profileData.referred_by = referrerId;
-    profileData.premium_until = initialPremiumUntil;
+  if (validReferrerCode) {
+    profileData.referred_by = validReferrerCode;
 
     batch.set(doc(db, 'referrals', uid), {
-      referrer_id: referrerId,
+      referrer_code: validReferrerCode,
       referred_id: uid,
       referred_name: truncateString(displayName, 80) || 'Motorista',
       lancamentos_count: 0,
       rewarded: false,
+      bonus_requested: false,
       createdAt: nowTs,
       updatedAt: nowTs,
     });
@@ -495,8 +496,8 @@ export async function ensureUserProfile(
     nome: displayName,
     foto_url: (profileData.foto_url as string | undefined) || undefined,
     referral_code: myCode,
-    referred_by: referrerId || undefined,
-    premium_until: initialPremiumUntil,
+    referred_by: validReferrerCode || undefined,
+    premium_until: undefined,
     premium_status: 'none',
     role: isBootstrapAdmin ? 'admin' : 'user',
     status: 'active',
@@ -507,7 +508,12 @@ export async function ensureUserProfile(
   };
 }
 
-export async function syncReferralLancamentosCount(userId: string, currentCount: number): Promise<void> {
+export async function attachReferralProgressToBatch(
+  batch: WriteBatch,
+  userId: string,
+  lancamentoId: string,
+): Promise<void> {
+  if (!userId || !lancamentoId) return;
   try {
     const refDoc = doc(db, 'referrals', userId);
     const snap = await getDoc(refDoc);
@@ -515,57 +521,73 @@ export async function syncReferralLancamentosCount(userId: string, currentCount:
     const data = snap.data();
     if (data.referred_id !== userId) return;
     if (data.rewarded === true) return;
-    const prevCount = Number(data.lancamentos_count || 0);
-    if (currentCount > prevCount) {
-      const cappedIncrement = Math.min(currentCount, prevCount + 100);
-      const batch = writeBatch(db);
-      batch.update(refDoc, {
-        lancamentos_count: cappedIncrement,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-    }
+    const prevCount = Math.max(0, Math.trunc(Number(data.lancamentos_count || 0)));
+    if (prevCount >= 10) return;
+    if (data.last_lancamento_id === lancamentoId) return;
+
+    batch.update(refDoc, {
+      lancamentos_count: prevCount + 1,
+      last_lancamento_id: lancamentoId,
+      updatedAt: serverTimestamp(),
+    });
   } catch {
-    // Non-critical referral progress sync; ignore quietly if no referral doc exists
+    // Non-critical referral progress tracking; never block lancamento creation
   }
 }
 
 export async function redeemEligibleReferrals(
   user: User,
-  bonusDays: number = 30,
-): Promise<{ redeemedCount: number; updatedPremiumUntil?: string }> {
+  _bonusDays: number = 30,
+): Promise<{ redeemedCount: number; requestedCount: number; updatedPremiumUntil?: string }> {
   const path = 'referrals';
-  const safeBonusDays = Math.min(365, Math.max(1, Math.trunc(Number(bonusDays) || 30)));
   try {
-    const q = query(collection(db, path), where('referrer_id', '==', user.id), limit(100));
-    const snap = await getDocs(q);
-    const eligibleDocs = snap.docs.filter((d) => {
-      const data = d.data();
-      return data.rewarded === false && Number(data.lancamentos_count || 0) >= 10;
-    });
+    const snapshots = await Promise.all([
+      user.referral_code
+        ? getDocs(query(collection(db, path), where('referrer_code', '==', user.referral_code), limit(100))).catch(() => null)
+        : Promise.resolve(null),
+      getDocs(query(collection(db, path), where('referrer_id', '==', user.id), limit(100))).catch(() => null),
+    ]);
+
+    const seenIds = new Set<string>();
+    const eligibleDocs: Array<{ id: string }> = [];
+
+    for (const snap of snapshots) {
+      if (!snap) continue;
+      for (const d of snap.docs) {
+        if (seenIds.has(d.id)) continue;
+        seenIds.add(d.id);
+        const data = d.data();
+        if (
+          data.rewarded === false &&
+          Number(data.lancamentos_count || 0) >= 10 &&
+          data.bonus_requested !== true
+        ) {
+          eligibleDocs.push({ id: d.id });
+        }
+      }
+    }
 
     if (eligibleDocs.length === 0) {
-      return { redeemedCount: 0, updatedPremiumUntil: user.premium_until };
+      return { redeemedCount: 0, requestedCount: 0, updatedPremiumUntil: user.premium_until };
     }
 
-    let nextPremiumUntil = user.premium_until;
+    const batch = writeBatch(db);
+    const nowTs = serverTimestamp();
     for (const refDoc of eligibleDocs) {
-      nextPremiumUntil = calculateExtendedPremiumUntil(nextPremiumUntil, safeBonusDays);
-      const batch = writeBatch(db);
       batch.update(doc(db, 'referrals', refDoc.id), {
-        rewarded: true,
-        updatedAt: serverTimestamp(),
+        bonus_requested: true,
+        bonus_requested_at: nowTs,
+        updatedAt: nowTs,
       });
-      batch.update(doc(db, 'profiles', user.id), {
-        premium_until: nextPremiumUntil,
-        last_rewarded_referral_id: refDoc.id,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
     }
+    await batch.commit();
 
-    return { redeemedCount: eligibleDocs.length, updatedPremiumUntil: nextPremiumUntil };
+    return {
+      redeemedCount: 0,
+      requestedCount: eligibleDocs.length,
+      updatedPremiumUntil: user.premium_until,
+    };
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.id}`);
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }

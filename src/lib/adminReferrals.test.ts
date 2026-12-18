@@ -120,4 +120,28 @@ describe('adminReferrals', () => {
       { id: 'refA', total: 1, rewarded: 0, eligible: 0 },
     ]);
   });
+
+  it('resolves referrer profile via referrer_code when referrer_id is omitted', () => {
+    const users = [
+      makeUser({ id: 'ref_owner', nome: 'Maria Lima', email: 'maria@example.com', referral_code: 'MAR12345' }),
+      makeUser({ id: 'ind_new', email: 'novo@example.com', lancamentos_count: 10 }),
+    ];
+    const records = [
+      makeRef({
+        id: 'ind_new',
+        referrer_id: '',
+        referrer_code: 'mar12345',
+        referred_id: 'ind_new',
+        lancamentos_count: 10,
+        bonus_requested: true,
+      }),
+    ];
+
+    const enriched = enrichReferrals(records, users);
+    expect(enriched[0].referrer?.id).toBe('ref_owner');
+    expect(enriched[0].referrer_id).toBe('ref_owner');
+    expect(enriched[0].referrer_name).toBe('Maria Lima');
+    expect(enriched[0].bonus_requested).toBe(true);
+    expect(enriched[0].status).toBe('eligible');
+  });
 });

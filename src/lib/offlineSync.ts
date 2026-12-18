@@ -1,6 +1,7 @@
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { auth, db, stripUndefined } from '@/lib/firebase';
+import { attachReferralProgressToBatch } from '@/lib/firestoreHelpers';
 import {
   clearOfflineUserData,
   formatOfflineSyncError,
@@ -33,10 +34,22 @@ const defaultFirestoreAdapter: OfflineSyncFirestoreAdapter = {
   },
   async setDocCreate(collectionName, docId, payload) {
     const clean = stripUndefined(payload);
+    const nowTs = serverTimestamp();
+    if (collectionName === 'lancamentos' && typeof clean.user_id === 'string' && clean.user_id) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, collectionName, docId), {
+        ...clean,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      });
+      await attachReferralProgressToBatch(batch, clean.user_id, docId);
+      await batch.commit();
+      return;
+    }
     await setDoc(doc(db, collectionName, docId), {
       ...clean,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: nowTs,
+      updatedAt: nowTs,
     });
   },
   async setDocsBatchCreate(collectionName, entries) {
@@ -50,6 +63,12 @@ const defaultFirestoreAdapter: OfflineSyncFirestoreAdapter = {
         updatedAt: nowTs,
       });
     });
+    if (collectionName === 'lancamentos' && entries.length > 0) {
+      const firstUserId = entries[0].payload.user_id;
+      if (typeof firstUserId === 'string' && firstUserId) {
+        await attachReferralProgressToBatch(batch, firstUserId, entries[0].docId);
+      }
+    }
     await batch.commit();
   },
   async updateDocFields(collectionName, docId, payload) {

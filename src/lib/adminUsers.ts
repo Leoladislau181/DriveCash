@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import { format } from 'date-fns';
 import { User } from '@/types';
 import { ADMIN_BOOTSTRAP_EMAIL } from '@/lib/firestoreHelpers';
+import { getEffectivePremiumUntil } from '@/lib/utils';
 
 export const PREMIUM_DAY_PRESETS = [7, 15, 30, 365] as const;
 export const EXPIRING_SOON_DAYS = 7;
@@ -39,34 +40,37 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 function parseDateSafe(value: string | undefined | null): Date | null {
   if (!value) return null;
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  if (Number.isNaN(parsed.getTime()) || parsed.getUTCFullYear() <= 1971) {
+    return null;
+  }
+  return parsed;
 }
 
 export function isUserPremiumActive(
-  user: Pick<User, 'premium_until'>,
+  user: Pick<User, 'premium_until' | 'referred_by' | 'created_at' | 'status'>,
   now: Date = new Date(),
 ): boolean {
-  const until = parseDateSafe(user.premium_until);
+  const until = parseDateSafe(getEffectivePremiumUntil(user));
   return until !== null && until.getTime() > now.getTime();
 }
 
 export function isUserExpiringSoon(
-  user: Pick<User, 'premium_until'>,
+  user: Pick<User, 'premium_until' | 'referred_by' | 'created_at' | 'status'>,
   now: Date = new Date(),
   days: number = EXPIRING_SOON_DAYS,
 ): boolean {
-  const until = parseDateSafe(user.premium_until);
+  const until = parseDateSafe(getEffectivePremiumUntil(user));
   if (!until) return false;
   const diff = until.getTime() - now.getTime();
   return diff > 0 && diff <= days * MS_PER_DAY;
 }
 
 export function isUserRecentlyExpired(
-  user: Pick<User, 'premium_until'>,
+  user: Pick<User, 'premium_until' | 'referred_by' | 'created_at' | 'status'>,
   now: Date = new Date(),
   days: number = RECENTLY_EXPIRED_DAYS,
 ): boolean {
-  const until = parseDateSafe(user.premium_until);
+  const until = parseDateSafe(getEffectivePremiumUntil(user));
   if (!until) return false;
   const elapsed = now.getTime() - until.getTime();
   return elapsed >= 0 && elapsed <= days * MS_PER_DAY;
@@ -82,14 +86,14 @@ export function getDaysRemaining(
 }
 
 export function getSubscriptionStatusLabel(
-  user: Pick<User, 'premium_status' | 'premium_until'>,
+  user: Pick<User, 'premium_status' | 'premium_until' | 'referred_by' | 'created_at' | 'status'>,
   now: Date = new Date(),
 ): string {
   if (user.premium_status === 'pending') return 'Pendente';
   if (isUserExpiringSoon(user, now)) return 'Premium (Vence em breve)';
   if (isUserPremiumActive(user, now)) return 'Premium';
   if (isUserRecentlyExpired(user, now)) return 'Vencido recentemente';
-  if (parseDateSafe(user.premium_until)) return 'Expirado';
+  if (parseDateSafe(getEffectivePremiumUntil(user))) return 'Expirado';
   return 'Grátis';
 }
 
@@ -255,8 +259,8 @@ export function filterAndSortAdminUsers(
     }
 
     if (options.sortBy === 'expiringAsc') {
-      const untilA = parseDateSafe(a.premium_until)?.getTime() ?? null;
-      const untilB = parseDateSafe(b.premium_until)?.getTime() ?? null;
+      const untilA = parseDateSafe(getEffectivePremiumUntil(a))?.getTime() ?? null;
+      const untilB = parseDateSafe(getEffectivePremiumUntil(b))?.getTime() ?? null;
       const nowMs = now.getTime();
 
       const rank = (ts: number | null): number => {
@@ -322,7 +326,7 @@ export function buildUsersExportRows(
     'Status da Conta': u.status === 'blocked' ? 'Bloqueado' : 'Ativo',
     Assinatura: getSubscriptionStatusLabel(u, now),
     Plano: u.premium_plan === 'yearly' ? 'Anual' : u.premium_plan === 'monthly' ? 'Mensal' : '',
-    'Vencimento Premium': formatDateBR(u.premium_until),
+    'Vencimento Premium': formatDateBR(getEffectivePremiumUntil(u)),
     Veículos: Number(u.vehicle_count ?? 0),
     Lançamentos: Number(u.lancamentos_count ?? 0),
     'Volume Movimentado (R$)': Math.round(((Number(u.total_movimentado ?? 0)) + Number.EPSILON) * 100) / 100,

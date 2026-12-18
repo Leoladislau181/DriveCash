@@ -8,7 +8,7 @@ import { ptBR } from 'date-fns/locale';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
-import { sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import { attachReferralProgressToBatch, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import { normalizeTextKey, planReportImport } from '@/lib/reportImport';
 import {
   buildExportCategoryRows,
@@ -1098,14 +1098,19 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       for (let i = 0; i < plan.lancamentos.length; i += 400) {
         const chunk = plan.lancamentos.slice(i, i + 400);
         const batch = writeBatch(db);
-        chunk.forEach((item) => {
+        let firstImportedId = '';
+        chunk.forEach((item, idx) => {
           const ref = doc(collection(db, 'lancamentos'));
+          if (i === 0 && idx === 0) firstImportedId = ref.id;
           batch.set(ref, {
             ...sanitizeLancamentoInput(item),
             createdAt: nowTs,
             updatedAt: nowTs,
           });
         });
+        if (i === 0 && firstImportedId) {
+          await attachReferralProgressToBatch(batch, user.id, firstImportedId);
+        }
         try {
           await batch.commit();
         } catch (batchErr) {

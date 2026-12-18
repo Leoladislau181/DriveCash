@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { User } from '@/types';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
-import { isPremium, parseLocalDate, cn } from '@/lib/utils';
+import { getEffectivePremiumUntil, isPremium, parseLocalDate, cn } from '@/lib/utils';
 import { Shield, ChevronLeft, Star, Gift, Copy, MessageCircle, Users, CheckCircle, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -31,23 +31,36 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
 
       setLoading(true);
       try {
-        let snap;
+        let legacySnap;
+        let codeSnap;
         try {
-          snap = await getDocs(query(collection(db, 'referrals'), where('referrer_id', '==', user.id), limit(200)));
+          const queries = [
+            getDocs(query(collection(db, 'referrals'), where('referrer_id', '==', user.id), limit(200))),
+          ];
+          if (user.referral_code) {
+            queries.push(
+              getDocs(query(collection(db, 'referrals'), where('referrer_code', '==', user.referral_code), limit(200))),
+            );
+          }
+          const snaps = await Promise.all(queries);
+          legacySnap = snaps[0];
+          codeSnap = snaps[1];
         } catch (err) {
           handleFirestoreError(err, OperationType.LIST, 'referrals');
         }
 
-        const loadedReferrals = (snap?.docs || [])
-          .map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              nome: String(data.referred_name || 'Motorista'),
-              lancamentos_count: Math.max(0, Number(data.lancamentos_count || 0)),
-              rewarded: Boolean(data.rewarded),
-            };
-          })
+        const mergedDocs = new Map<string, Record<string, unknown>>();
+        for (const d of [...(legacySnap?.docs || []), ...(codeSnap?.docs || [])]) {
+          mergedDocs.set(d.id, d.data());
+        }
+
+        const loadedReferrals = Array.from(mergedDocs.entries())
+          .map(([id, data]) => ({
+            id,
+            nome: String(data.referred_name || 'Motorista'),
+            lancamentos_count: Math.max(0, Number(data.lancamentos_count || 0)),
+            rewarded: Boolean(data.rewarded),
+          }))
           .sort((a, b) => {
             if (a.rewarded !== b.rewarded) return a.rewarded ? -1 : 1;
             return b.lancamentos_count - a.lancamentos_count;
@@ -68,7 +81,9 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
     }
 
     void fetchReferrals();
-  }, [user.id, activeSubTab]);
+  }, [user.id, user.referral_code, activeSubTab]);
+
+  const effectivePremiumUntil = getEffectivePremiumUntil(user);
 
   return (
     <div className="space-y-6 pb-20">
@@ -146,9 +161,9 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                     )}>
                       {user.premium_status === 'pending' ? 'Assinatura em Análise' : (isPremium(user) ? 'Plano Premium Ativo' : 'Plano Gratuito')}
                     </h4>
-                    {isPremium(user) && user.premium_until && (
+                    {isPremium(user) && effectivePremiumUntil && (
                       <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-widest mt-0.5">
-                        Expira em: {format(parseLocalDate(user.premium_until), "dd 'de' MMMM 'de' yyyy", { locale: ptBR })}
+                        Expira em: {format(parseLocalDate(effectivePremiumUntil), "dd 'de' MMMM 'de' yyyy", { locale: ptBR })}
                       </p>
                     )}
                   </div>
@@ -294,7 +309,7 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                                   {refUser.rewarded
                                     ? `Bônus liberado (+${settings.referral_bonus_days}d)`
                                     : isEligible
-                                      ? 'Meta atingida (10/10) — será creditado ao entrar'
+                                      ? 'Meta atingida (10/10) — pedido registrado, aguardando liberação'
                                       : `Em andamento (${clampedCount}/10 lançamentos)`}
                                 </p>
                               </div>

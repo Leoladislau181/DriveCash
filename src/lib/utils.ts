@@ -52,10 +52,33 @@ export function getMostUsedVehicleId(allVehicles: Vehicle[], lancamentos: Lancam
   return usageByVehicle[0].id;
 }
 
+export const REFERRAL_WELCOME_DAYS = 15;
+
+export function getEffectivePremiumUntil(
+  user: Pick<User, 'premium_until' | 'referred_by' | 'created_at' | 'status'> | null | undefined,
+): string | undefined {
+  if (!user) return undefined;
+  if (user.premium_until) {
+    const parsed = new Date(user.premium_until);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() <= 1971) {
+      return undefined;
+    }
+    return user.premium_until;
+  }
+  if (user.referred_by && user.created_at && user.status !== 'blocked') {
+    const createdMs = new Date(user.created_at).getTime();
+    if (!Number.isNaN(createdMs)) {
+      return new Date(createdMs + REFERRAL_WELCOME_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    }
+  }
+  return undefined;
+}
+
 export function isPremium(user: User | null | undefined): boolean {
   if (!user) return false;
-  if (!user.premium_until) return false;
-  const premiumUntil = new Date(user.premium_until);
+  const effectiveUntil = getEffectivePremiumUntil(user);
+  if (!effectiveUntil) return false;
+  const premiumUntil = new Date(effectiveUntil);
   return premiumUntil > new Date();
 }
 

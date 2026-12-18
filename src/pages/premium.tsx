@@ -3,7 +3,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Check, Star, Zap, Shield, AlertCircle, CheckCircle2, Copy, Upload, X } from 'lucide-react';
 import { User } from '@/types';
-import { isPremium, compressImage } from '@/lib/utils';
+import { getEffectivePremiumUntil, isPremium, compressImage } from '@/lib/utils';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { useAppSettings } from '@/hooks/useAppSettings';
@@ -28,6 +28,7 @@ export function Premium({ user, refetch }: PremiumProps) {
   const yearlySummary = getYearlySavingsSummary(settings.monthly_price, settings.yearly_price);
   
   const isUserPremium = isPremium(user);
+  const effectivePremiumUntil = getEffectivePremiumUntil(user);
   const isPending = user.premium_status === 'pending';
 
   useEffect(() => {
@@ -181,7 +182,7 @@ export function Premium({ user, refetch }: PremiumProps) {
           <Shield className="h-12 w-12 text-emerald-500 mx-auto mb-4" />
           <h2 className="text-2xl font-bold text-emerald-800 dark:text-emerald-400 mb-2">Você é Premium!</h2>
           <p className="text-emerald-600 dark:text-emerald-500">
-            Seu plano está ativo até {new Date(user.premium_until!).toLocaleDateString('pt-BR')}. Você pode renovar antecipadamente abaixo para somar mais dias à sua assinatura!
+            Seu plano está ativo até {effectivePremiumUntil ? new Date(effectivePremiumUntil).toLocaleDateString('pt-BR') : ''}. Você pode renovar antecipadamente abaixo para somar mais dias à sua assinatura!
           </p>
         </div>
       )}

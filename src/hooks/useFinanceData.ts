@@ -17,7 +17,6 @@ import {
   docToManutencao,
   docToVehicle,
   docToWorkShift,
-  syncReferralLancamentosCount,
 } from '@/lib/firestoreHelpers';
 import {
   CalculatorGoal,
@@ -291,10 +290,6 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       });
 
       await applyMergedFromBase(userId, base);
-
-      if (lanList.length > 0) {
-        void syncReferralLancamentosCount(userId, lanList.length);
-      }
       hasLoadedRef.current = true;
     } catch (err) {
       if (isOfflineNetworkError(err)) {

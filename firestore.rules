@@ -103,24 +103,45 @@ service cloud.firestore {
     }
 
     function isValidReferralCode(data) {
-      return data.keys().hasAll(['code', 'user_id', 'createdAt'])
-        && data.keys().hasOnly(['code', 'user_id', 'createdAt'])
+      return data.keys().hasAll(['code', 'createdAt'])
+        && data.keys().hasOnly(['code', 'createdAt'])
         && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 16
-        && isValidId(data.user_id)
         && data.createdAt == request.time;
     }
 
     function isValidReferral(data) {
-      return data.keys().hasAll(['referrer_id', 'referred_id', 'referred_name', 'lancamentos_count', 'rewarded', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['referrer_id', 'referred_id', 'referred_name', 'lancamentos_count', 'rewarded', 'createdAt', 'updatedAt'])
-        && isValidId(data.referrer_id)
+      return data.keys().hasAll(['referred_id', 'referred_name', 'lancamentos_count', 'rewarded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'referrer_id', 'referrer_code', 'referred_id', 'referred_name',
+          'lancamentos_count', 'last_lancamento_id', 'rewarded',
+          'bonus_requested', 'bonus_requested_at',
+          'createdAt', 'updatedAt'
+        ])
+        && (
+          ('referrer_id' in data && data.referrer_id != null)
+          || ('referrer_code' in data && data.referrer_code != null)
+        )
+        && (!('referrer_id' in data) || data.referrer_id == null || (isValidId(data.referrer_id) && data.referrer_id != data.referred_id))
+        && (!('referrer_code' in data) || data.referrer_code == null || (isValidId(data.referrer_code) && data.referrer_code.size() >= 4 && data.referrer_code.size() <= 16))
         && isValidId(data.referred_id)
-        && data.referrer_id != data.referred_id
         && data.referred_name is string && data.referred_name.size() >= 1 && data.referred_name.size() <= 80
         && data.lancamentos_count is int && data.lancamentos_count >= 0 && data.lancamentos_count <= 100000
+        && isOptionalString(data, 'last_lancamento_id', 128)
         && data.rewarded is bool
+        && isOptionalBool(data, 'bonus_requested')
+        && (!('bonus_requested_at' in data) || data.bonus_requested_at == null || data.bonus_requested_at is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isReferrerOf(refData) {
+      return ('referrer_id' in refData && refData.referrer_id == request.auth.uid)
+        || (
+          'referrer_code' in refData
+          && refData.referrer_code is string
+          && exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+          && get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.referral_code == refData.referrer_code
+        );
     }
 
     function isValidPaymentReceipt(data) {
@@ -399,7 +420,6 @@ service cloud.firestore {
         && incoming().id == userId
         && isValidId(incoming().referral_code)
         && existsAfter(/databases/$(database)/documents/referral_codes/$(incoming().referral_code))
-        && getAfter(/databases/$(database)/documents/referral_codes/$(incoming().referral_code)).data.user_id == userId
         && (
           isAdmin()
           || (
@@ -408,20 +428,18 @@ service cloud.firestore {
             && incoming().role == 'user'
             && incoming().status == 'active'
             && incoming().premium_status == 'none'
+            && (!('premium_until' in incoming()) || incoming().premium_until == null || incoming().premium_until == '')
+            && (!('last_rewarded_referral_id' in incoming()) || incoming().last_rewarded_referral_id == null || incoming().last_rewarded_referral_id == '')
             && (
               (!('referred_by' in incoming()) || incoming().referred_by == null || incoming().referred_by == '')
               || (
                 isValidId(incoming().referred_by)
-                && incoming().referred_by != userId
+                && incoming().referred_by != incoming().referral_code
+                && exists(/databases/$(database)/documents/referral_codes/$(incoming().referred_by))
                 && existsAfter(/databases/$(database)/documents/referrals/$(userId))
-                && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referrer_id == incoming().referred_by
+                && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referrer_code == incoming().referred_by
                 && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referred_id == userId
               )
-            )
-            && (
-              (!('referred_by' in incoming()) || incoming().referred_by == null || incoming().referred_by == '')
-                ? (!('premium_until' in incoming()) || incoming().premium_until == null || incoming().premium_until == '')
-                : (incoming().premium_until is string && incoming().premium_until.size() >= 10 && incoming().premium_until.size() <= 40)
             )
           )
         );
@@ -464,17 +482,6 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/payment_receipts/$(incoming().payment_receipt_id)).data.status == 'pending'
               )
               ||
-              // Action 3: Atomic referral reward redemption
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly(['premium_until', 'last_rewarded_referral_id', 'updatedAt'])
-                && incoming().premium_until is string && incoming().premium_until.size() >= 10 && incoming().premium_until.size() <= 40
-                && isValidId(incoming().last_rewarded_referral_id)
-                && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.referrer_id == request.auth.uid
-                && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.lancamentos_count >= 10
-                && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == false
-                && getAfter(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == true
-              )
-              ||
               // Action 4: Record legal terms acceptance version and timestamp
               (
                 incoming().diff(existing()).affectedKeys().hasOnly(['legal_accepted_version', 'legal_accepted_at', 'updatedAt'])
@@ -502,16 +509,18 @@ service cloud.firestore {
         && isValidId(code)
         && isValidReferralCode(incoming())
         && incoming().code == code
-        && incoming().user_id == request.auth.uid;
+        && !exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.referral_code == code;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(code);
     }
 
     match /referrals/{referredUserId} {
       allow get: if isSignedIn() && isValidId(referredUserId)
-        && (existing().referrer_id == request.auth.uid || existing().referred_id == request.auth.uid || isAdmin());
+        && (isReferrerOf(existing()) || existing().referred_id == request.auth.uid || isAdmin());
       allow list: if isSignedIn()
-        && (existing().referrer_id == request.auth.uid || existing().referred_id == request.auth.uid || isAdmin());
+        && (isReferrerOf(existing()) || existing().referred_id == request.auth.uid || isAdmin());
 
       allow create: if isVerified()
         && isValidId(referredUserId)
@@ -519,32 +528,53 @@ service cloud.firestore {
         && hasValidTimestampsOnCreate(incoming())
         && incoming().referred_id == request.auth.uid
         && referredUserId == request.auth.uid
+        && (!('referrer_id' in incoming()) || incoming().referrer_id == null)
+        && incoming().referrer_code is string
+        && isValidId(incoming().referrer_code)
         && incoming().lancamentos_count == 0
+        && (!('last_lancamento_id' in incoming()) || incoming().last_lancamento_id == null)
         && incoming().rewarded == false
-        && exists(/databases/$(database)/documents/profiles/$(incoming().referrer_id))
-        && existsAfter(/databases/$(database)/documents/profiles/$(referredUserId));
+        && (!('bonus_requested' in incoming()) || incoming().bonus_requested == false)
+        && (!('bonus_requested_at' in incoming()) || incoming().bonus_requested_at == null)
+        && exists(/databases/$(database)/documents/referral_codes/$(incoming().referrer_code))
+        && existsAfter(/databases/$(database)/documents/profiles/$(referredUserId))
+        && getAfter(/databases/$(database)/documents/profiles/$(referredUserId)).data.referral_code != incoming().referrer_code
+        && getAfter(/databases/$(database)/documents/profiles/$(referredUserId)).data.referred_by == incoming().referrer_code;
 
       allow update: if isVerified()
         && isValidId(referredUserId)
         && isValidReferral(incoming())
         && hasValidTimestampsOnUpdate()
-        && incoming().referrer_id == existing().referrer_id
         && incoming().referred_id == existing().referred_id
+        && (!('referrer_code' in existing()) || incoming().referrer_code == existing().referrer_code)
         && (
           isAdmin()
           || (
-            existing().referred_id == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['lancamentos_count', 'updatedAt'])
-            && incoming().lancamentos_count >= existing().lancamentos_count
-            && incoming().lancamentos_count <= existing().lancamentos_count + 100
-          )
-          || (
-            existing().referrer_id == request.auth.uid
-            && existing().rewarded == false
-            && existing().lancamentos_count >= 10
-            && incoming().diff(existing()).affectedKeys().hasOnly(['rewarded', 'updatedAt'])
-            && incoming().rewarded == true
-            && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.last_rewarded_referral_id == referredUserId
+            (('referrer_id' in existing()) == ('referrer_id' in incoming()))
+            && (!('referrer_id' in existing()) || incoming().referrer_id == existing().referrer_id)
+            && (
+              (
+                existing().referred_id == request.auth.uid
+                && existing().rewarded == false
+                && existing().lancamentos_count < 10
+                && incoming().diff(existing()).affectedKeys().hasOnly(['lancamentos_count', 'last_lancamento_id', 'updatedAt'])
+                && incoming().lancamentos_count == existing().lancamentos_count + 1
+                && isValidId(incoming().last_lancamento_id)
+                && (!('last_lancamento_id' in existing()) || existing().last_lancamento_id == null || incoming().last_lancamento_id != existing().last_lancamento_id)
+                && !exists(/databases/$(database)/documents/lancamentos/$(incoming().last_lancamento_id))
+                && existsAfter(/databases/$(database)/documents/lancamentos/$(incoming().last_lancamento_id))
+                && getAfter(/databases/$(database)/documents/lancamentos/$(incoming().last_lancamento_id)).data.user_id == request.auth.uid
+              )
+              || (
+                isReferrerOf(existing())
+                && existing().rewarded == false
+                && existing().lancamentos_count >= 10
+                && (!('bonus_requested' in existing()) || existing().bonus_requested != true)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['bonus_requested', 'bonus_requested_at', 'updatedAt'])
+                && incoming().bonus_requested == true
+                && incoming().bonus_requested_at == request.time
+              )
+            )
           )
         );
 

@@ -83,25 +83,42 @@ export function enrichReferrals(
   users: User[],
 ): EnrichedReferral[] {
   const userMap = new Map<string, User>();
+  const userByCode = new Map<string, User>();
   for (const u of users) {
     userMap.set(u.id, u);
+    if (u.referral_code) {
+      userByCode.set(u.referral_code.trim().toUpperCase(), u);
+    }
   }
+
+  const resolveReferrerKey = (r: ReferralRecord): string => {
+    if (r.referrer_id) return r.referrer_id;
+    const code = r.referrer_code?.trim().toUpperCase();
+    if (!code) return '';
+    return userByCode.get(code)?.id || `code:${code}`;
+  };
 
   // Group created_at timestamps by referrer for 24h signup burst detection
   const timestampsByReferrer = new Map<string, number[]>();
   for (const r of referrals) {
     const ms = parseMs(r.created_at);
-    if (ms === null) continue;
-    const list = timestampsByReferrer.get(r.referrer_id) || [];
+    const referrerKey = resolveReferrerKey(r);
+    if (ms === null || !referrerKey) continue;
+    const list = timestampsByReferrer.get(referrerKey) || [];
     list.push(ms);
-    timestampsByReferrer.set(r.referrer_id, list);
+    timestampsByReferrer.set(referrerKey, list);
   }
 
   const burstWindowMs = BURST_WINDOW_HOURS * 60 * 60 * 1000;
   const fastCompletionMs = FAST_COMPLETION_MINUTES * 60 * 1000;
 
   return referrals.map((ref) => {
-    const referrer = userMap.get(ref.referrer_id);
+    const normalizedCode = ref.referrer_code?.trim().toUpperCase();
+    const referrer =
+      (ref.referrer_id ? userMap.get(ref.referrer_id) : undefined) ||
+      (normalizedCode ? userByCode.get(normalizedCode) : undefined);
+    const resolvedReferrerId =
+      referrer?.id || ref.referrer_id || (normalizedCode ? `code:${normalizedCode}` : '');
     const referred = userMap.get(ref.referred_id);
     const effectiveCount = Math.max(
       ref.lancamentos_count,
@@ -137,7 +154,7 @@ export function enrichReferrals(
 
     const createdMs = parseMs(ref.created_at);
     if (createdMs !== null) {
-      const siblingTimes = timestampsByReferrer.get(ref.referrer_id) || [];
+      const siblingTimes = resolvedReferrerId ? (timestampsByReferrer.get(resolvedReferrerId) || []) : [];
       const in24h = siblingTimes.filter((t) => Math.abs(t - createdMs) <= burstWindowMs).length;
       if (in24h >= BURST_THRESHOLD_COUNT) {
         flags.push({ code: 'signup_burst', label: `${in24h} indicações em 24h` });
@@ -156,10 +173,11 @@ export function enrichReferrals(
 
     return {
       ...ref,
+      referrer_id: resolvedReferrerId || ref.referrer_id,
       referrer,
       referred,
-      referrer_name: referrer?.nome || 'Sem nome',
-      referrer_email: referrer?.email || ref.referrer_id,
+      referrer_name: referrer?.nome || (normalizedCode ? `Código ${normalizedCode}` : 'Sem nome'),
+      referrer_email: referrer?.email || ref.referrer_id || normalizedCode || '',
       referred_display_name: referred?.nome || ref.referred_name || 'Sem nome',
       referred_email: referred?.email || ref.referred_id,
       effective_lancamentos_count: effectiveCount,

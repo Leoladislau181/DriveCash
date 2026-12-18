@@ -6,6 +6,7 @@ import {
   sanitizeLancamentoInput,
   truncateString,
 } from './firestoreHelpers';
+import { getEffectivePremiumUntil, isPremium } from './utils';
 
 describe('firestoreHelpers pure logic', () => {
   it('generateReferralCode returns valid 4..16 alphanumeric ID matching rules regex', () => {
@@ -56,5 +57,38 @@ describe('firestoreHelpers pure logic', () => {
     const past = '2020-01-01T00:00:00.000Z';
     const extendedFromPast = new Date(calculateExtendedPremiumUntil(past, 30)).getTime();
     expect(extendedFromPast).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000);
+  });
+
+  it('getEffectivePremiumUntil derives +15d welcome trial from created_at and respects admin revocation sentinel', () => {
+    const recentSignup = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const referredUser = {
+      id: 'u1',
+      email: 'u1@example.com',
+      role: 'user' as const,
+      status: 'active' as const,
+      premium_status: 'none' as const,
+      referred_by: 'JOAO1234',
+      created_at: recentSignup,
+    };
+
+    const effective = getEffectivePremiumUntil(referredUser);
+    expect(effective).toBeDefined();
+    expect(isPremium(referredUser)).toBe(true);
+
+    const oldSignup = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString();
+    expect(isPremium({ ...referredUser, created_at: oldSignup })).toBe(false);
+
+    expect(
+      getEffectivePremiumUntil({
+        ...referredUser,
+        premium_until: '1970-01-01T00:00:00.000Z',
+      }),
+    ).toBeUndefined();
+    expect(
+      isPremium({
+        ...referredUser,
+        premium_until: '1970-01-01T00:00:00.000Z',
+      }),
+    ).toBe(false);
   });
 });

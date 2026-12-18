@@ -106,11 +106,11 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(rulesText).toContain("get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.status != 'resolved'");
   });
 
-  it('Dirty Dozen #12: prevents self-referral and enforces atomic reward claim', () => {
-    expect(rulesText).toContain('data.referrer_id != data.referred_id');
+  it('Dirty Dozen #12: prevents self-referral and enforces pending bonus claim without direct premium writes', () => {
+    expect(rulesText).toContain('incoming().referred_by != incoming().referral_code');
     expect(rulesText).toContain('incoming().lancamentos_count == 0');
     expect(rulesText).toContain('incoming().rewarded == false');
-    expect(rulesText).toContain('getAfter(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == true');
+    expect(rulesText).toContain('incoming().bonus_requested == true');
   });
 
   it('validates optional non-negative home_energy_rate on vehicles in both rules and blueprint', () => {
@@ -140,5 +140,75 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(rulesText).toContain("(settingId == 'legal' && isValidLegalSettings(incoming()))");
     expect(rulesText).toContain("isOptionalInt(data, 'legal_accepted_version', 1, 100000)");
     expect(rulesText).toContain("isOptionalString(data, 'legal_accepted_at', 40)");
+  });
+
+  it('blocks non-admin attempts to write or extend premium_until (e.g. 2099) on profile create or update', () => {
+    const createStart = rulesText.indexOf('match /profiles/{userId}');
+    const updateStart = rulesText.indexOf('allow update: if isVerified()', createStart);
+    const deleteStart = rulesText.indexOf('allow delete: if isAdmin()', updateStart);
+    const createBlock = rulesText.slice(createStart, updateStart);
+    const updateBlock = rulesText.slice(updateStart, deleteStart);
+
+    expect(createBlock).toContain(
+      "(!('premium_until' in incoming()) || incoming().premium_until == null || incoming().premium_until == '')",
+    );
+    expect(createBlock).toContain(
+      "(!('last_rewarded_referral_id' in incoming()) || incoming().last_rewarded_referral_id == null || incoming().last_rewarded_referral_id == '')",
+    );
+
+    const nonAdminUpdateBlock = updateBlock.slice(updateBlock.indexOf('isOwner(userId)'));
+    expect(nonAdminUpdateBlock).not.toContain("'premium_until'");
+    expect(nonAdminUpdateBlock).not.toContain("'last_rewarded_referral_id'");
+  });
+
+  it('supports legitimate referral bonus flow safely (validated signup + pending admin approval)', () => {
+    expect(rulesText).toContain('exists(/databases/$(database)/documents/referral_codes/$(incoming().referred_by))');
+    expect(rulesText).toContain('getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referrer_code == incoming().referred_by');
+    expect(rulesText).toContain('function isReferrerOf(refData)');
+    expect(rulesText).toContain("incoming().diff(existing()).affectedKeys().hasOnly(['bonus_requested', 'bonus_requested_at', 'updatedAt'])");
+    expect(rulesText).toContain('incoming().bonus_requested_at == request.time');
+  });
+
+  it('prevents inflating lancamentos_count without real newly created owned lancamento', () => {
+    const referralsStart = rulesText.indexOf('match /referrals/{referredUserId}');
+    const referralsEnd = rulesText.indexOf('match /payment_receipts/', referralsStart);
+    const referralsBlock = rulesText.slice(referralsStart, referralsEnd);
+
+    expect(referralsBlock).toContain('incoming().lancamentos_count == existing().lancamentos_count + 1');
+    expect(referralsBlock).toContain('existing().lancamentos_count < 10');
+    expect(referralsBlock).toContain('!exists(/databases/$(database)/documents/lancamentos/$(incoming().last_lancamento_id))');
+    expect(referralsBlock).toContain('existsAfter(/databases/$(database)/documents/lancamentos/$(incoming().last_lancamento_id))');
+    expect(referralsBlock).toContain('getAfter(/databases/$(database)/documents/lancamentos/$(incoming().last_lancamento_id)).data.user_id == request.auth.uid');
+    expect(referralsBlock).not.toContain('existing().lancamentos_count + 100');
+  });
+
+  it('keeps referral_codes lookup working without exposing owner user_id', () => {
+    expect(blueprint.entities.ReferralCode.properties.user_id).toBeUndefined();
+    expect(blueprint.entities.ReferralCode.required).toEqual(['code', 'createdAt']);
+
+    const fnStart = rulesText.indexOf('function isValidReferralCode(data)');
+    const fnEnd = rulesText.indexOf('\n    function ', fnStart + 10);
+    const fnBlock = rulesText.slice(fnStart, fnEnd);
+    expect(fnBlock).not.toContain('user_id');
+
+    const matchStart = rulesText.indexOf('match /referral_codes/{code}');
+    const matchEnd = rulesText.indexOf('match /referrals/', matchStart);
+    const matchBlock = rulesText.slice(matchStart, matchEnd);
+    expect(matchBlock).toContain('allow get: if isSignedIn() && isValidId(code);');
+    expect(matchBlock).toContain('allow list: if false;');
+  });
+
+  it('still permits isAdmin() to grant or extend premium_until and release referral bonuses', () => {
+    const profilesStart = rulesText.indexOf('match /profiles/{userId}');
+    const profilesUpdateStart = rulesText.indexOf('allow update:', profilesStart);
+    const profilesDeleteStart = rulesText.indexOf('allow delete:', profilesUpdateStart);
+    const profilesUpdateBlock = rulesText.slice(profilesUpdateStart, profilesDeleteStart);
+    expect(profilesUpdateBlock).toContain('isAdmin()');
+
+    const referralsStart = rulesText.indexOf('match /referrals/{referredUserId}');
+    const referralsUpdateStart = rulesText.indexOf('allow update:', referralsStart);
+    const referralsDeleteStart = rulesText.indexOf('allow delete:', referralsUpdateStart);
+    const referralsUpdateBlock = rulesText.slice(referralsUpdateStart, referralsDeleteStart);
+    expect(referralsUpdateBlock).toContain('isAdmin()');
   });
 });
