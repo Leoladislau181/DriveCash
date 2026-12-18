@@ -100,6 +100,8 @@ describe('EmailVerificationScreen', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Sair \/ Usar outra conta/i }));
-    expect(signOutMock).toHaveBeenCalledWith(mockFirebaseAuth);
+    await waitFor(() => {
+      expect(signOutMock).toHaveBeenCalledWith(mockFirebaseAuth);
+    });
   });
 });

@@ -6,8 +6,7 @@ import { Select } from '@/components/ui/select';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
 import { Categoria, TipoLancamento, User, WorkShift, Vehicle, Lancamento } from '@/types';
-import { signOut } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import { performSafeSignOut } from '@/lib/offlineSync';
 import { Edit2, Trash2, User as UserIcon, Settings, Shield, Tag, ChevronDown, ChevronUp, Moon, Sun, Camera, BarChart2, Gift, Copy, Car, Download, Users, Star, Database, RefreshCw, MessageCircle, Briefcase, Filter, Calendar, Clock, Lock, Calculator, DollarSign, Layout, Fuel, Layers, Bell, Upload, CheckCircle, Wrench, HelpCircle, LogOut } from 'lucide-react';
 import { useTheme } from '@/components/theme-provider';
 import { useFeatures } from '@/contexts/FeatureContext';
@@ -83,7 +82,7 @@ export function Configuracoes({
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
 
   const handleLogout = async () => {
-    await signOut(auth);
+    await performSafeSignOut(user.id);
   };
 
   const mostUsedVehicleId = useMemo(() => getMostUsedVehicleId(vehicles, lancamentos), [vehicles, lancamentos]);

@@ -73,10 +73,17 @@ export function stripUndefined<T extends Record<string, unknown>>(obj: T): Recor
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    if (
+      error instanceof Error &&
+      error.message.includes('the client is offline') &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
       console.error('Please check your Firebase configuration.');
     }
   }

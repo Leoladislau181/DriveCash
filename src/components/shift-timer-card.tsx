@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import {
+  enqueueOfflineItem,
+  generateOfflineDocId,
+  isNetworkOnline,
+  isOfflineNetworkError,
+  removeOfflineQueueItem,
+  upsertOfflineShiftUpdate,
+} from '@/lib/offlineStore';
+import { SyncStatusBadge } from '@/components/OfflineBanner';
 import { format } from 'date-fns';
 import {
   Briefcase,
@@ -299,8 +308,6 @@ export function ShiftTimerCard({
         start_time: format(now, 'HH:mm:ss'),
         status: 'open',
         pause_duration_minutes: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       };
 
       if (parsedStartOdo !== null) {
@@ -314,10 +321,32 @@ export function ShiftTimerCard({
         payload.observacao = trimmedStartObs;
       }
 
-      try {
-        await addDoc(collection(db, 'work_shifts'), payload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, 'work_shifts');
+      if (!isNetworkOnline()) {
+        await enqueueOfflineItem({
+          userId: user.id,
+          kind: 'create_work_shift',
+          docIds: [generateOfflineDocId('shf')],
+          payloads: [payload],
+        });
+      } else {
+        try {
+          await addDoc(collection(db, 'work_shifts'), {
+            ...payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await enqueueOfflineItem({
+              userId: user.id,
+              kind: 'create_work_shift',
+              docIds: [generateOfflineDocId('shf')],
+              payloads: [payload],
+            });
+          } else {
+            handleFirestoreError(err, OperationType.CREATE, 'work_shifts');
+          }
+        }
       }
 
       setStartModalOpen(false);
@@ -334,14 +363,25 @@ export function ShiftTimerCard({
     setErrorMsg('');
     setActionLoading(true);
     try {
-      try {
-        await updateDoc(doc(db, 'work_shifts', activeShift.id), {
-          status: 'paused',
-          paused_at: new Date().toISOString(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${activeShift.id}`);
+      const pauseFields = {
+        status: 'paused',
+        paused_at: new Date().toISOString(),
+      };
+      if (!isNetworkOnline() || activeShift.offlineQueueId) {
+        await upsertOfflineShiftUpdate(user.id, activeShift.id, pauseFields);
+      } else {
+        try {
+          await updateDoc(doc(db, 'work_shifts', activeShift.id), {
+            ...pauseFields,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await upsertOfflineShiftUpdate(user.id, activeShift.id, pauseFields);
+          } else {
+            handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${activeShift.id}`);
+          }
+        }
       }
       await refetch();
     } catch {
@@ -360,15 +400,26 @@ export function ShiftTimerCard({
 
     setActionLoading(true);
     try {
-      try {
-        await updateDoc(doc(db, 'work_shifts', activeShift.id), {
-          status: 'open',
-          paused_at: null,
-          pause_duration_minutes: nextPauseMinutes,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${activeShift.id}`);
+      const resumeFields = {
+        status: 'open',
+        paused_at: null,
+        pause_duration_minutes: nextPauseMinutes,
+      };
+      if (!isNetworkOnline() || activeShift.offlineQueueId) {
+        await upsertOfflineShiftUpdate(user.id, activeShift.id, resumeFields);
+      } else {
+        try {
+          await updateDoc(doc(db, 'work_shifts', activeShift.id), {
+            ...resumeFields,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await upsertOfflineShiftUpdate(user.id, activeShift.id, resumeFields);
+          } else {
+            handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${activeShift.id}`);
+          }
+        }
       }
       await refetch();
     } catch {
@@ -416,14 +467,13 @@ export function ShiftTimerCard({
     }
 
     const trimmedFinishObs = finishObservacao.trim().slice(0, 500);
-    const updatePayload: Record<string, unknown> = {
+    const baseFinishFields: Record<string, unknown> = {
       status: 'closed',
       end_time: finishEndTime,
       paused_at: null,
       pause_duration_minutes: parsedPause,
       goal: parsedGoal && parsedGoal > 0 ? parsedGoal : null,
       observacao: trimmedFinishObs || null,
-      updatedAt: serverTimestamp(),
     };
 
     if (activeShift.start_odometer != null) {
@@ -433,8 +483,8 @@ export function ShiftTimerCard({
           setErrorMsg(`O odômetro final deve ser maior que o inicial (${activeShift.start_odometer} km).`);
           return;
         }
-        updatePayload.end_odometer = endOdo;
-        updatePayload.odometer = Math.round((endOdo - activeShift.start_odometer) * 10) / 10;
+        baseFinishFields.end_odometer = endOdo;
+        baseFinishFields.odometer = Math.round((endOdo - activeShift.start_odometer) * 10) / 10;
       }
     } else if (finishKm.trim()) {
       const kmVal = Number(finishKm);
@@ -442,15 +492,26 @@ export function ShiftTimerCard({
         setErrorMsg('Informe uma quilometragem válida.');
         return;
       }
-      updatePayload.odometer = kmVal;
+      baseFinishFields.odometer = kmVal;
     }
 
     setActionLoading(true);
     try {
-      try {
-        await updateDoc(doc(db, 'work_shifts', activeShift.id), updatePayload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${activeShift.id}`);
+      if (!isNetworkOnline() || activeShift.offlineQueueId) {
+        await upsertOfflineShiftUpdate(user.id, activeShift.id, baseFinishFields);
+      } else {
+        try {
+          await updateDoc(doc(db, 'work_shifts', activeShift.id), {
+            ...baseFinishFields,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await upsertOfflineShiftUpdate(user.id, activeShift.id, baseFinishFields);
+          } else {
+            handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${activeShift.id}`);
+          }
+        }
       }
       setFinishModalOpen(false);
       await refetch();
@@ -466,10 +527,14 @@ export function ShiftTimerCard({
     setActionLoading(true);
     setErrorMsg('');
     try {
-      try {
-        await deleteDoc(doc(db, 'work_shifts', activeShift.id));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `work_shifts/${activeShift.id}`);
+      if (activeShift.offlineQueueId && activeShift.syncStatus) {
+        await removeOfflineQueueItem(activeShift.offlineQueueId);
+      } else {
+        try {
+          await deleteDoc(doc(db, 'work_shifts', activeShift.id));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `work_shifts/${activeShift.id}`);
+        }
       }
       setFinishModalOpen(false);
       setDiscardConfirm(false);
@@ -535,6 +600,8 @@ export function ShiftTimerCard({
                     Aberto desde {format(parseLocalDate(activeShift.date), 'dd/MM')}
                   </span>
                 )}
+
+                <SyncStatusBadge syncStatus={activeShift.syncStatus} syncError={activeShift.syncError} />
               </div>
 
               {onNavigateToTurnos && (

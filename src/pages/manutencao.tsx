@@ -9,6 +9,14 @@ import { Vehicle, Manutencao, User, Lancamento, WorkShift } from '@/types';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { truncateString } from '@/lib/firestoreHelpers';
+import {
+  enqueueOfflineItem,
+  generateOfflineDocId,
+  isNetworkOnline,
+  isOfflineNetworkError,
+  removeOfflineQueueItem,
+} from '@/lib/offlineStore';
+import { SyncStatusBadge } from '@/components/OfflineBanner';
 import { ArrowLeft, Plus, Edit2, Trash2, Wrench, AlertTriangle, CheckCircle, Car, X } from 'lucide-react';
 import { isPremium, getMostUsedVehicleId, parseLocalDate } from '@/lib/utils';
 import { useFeatures } from '@/contexts/FeatureContext';
@@ -83,10 +91,15 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
   const handleDelete = async () => {
     if (!deletingId) return;
     try {
-      try {
-        await deleteDoc(doc(db, 'manutencoes', deletingId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `manutencoes/${deletingId}`);
+      const target = manutencoes.find((m) => m.id === deletingId);
+      if (target?.offlineQueueId && target.syncStatus) {
+        await removeOfflineQueueItem(target.offlineQueueId);
+      } else {
+        try {
+          await deleteDoc(doc(db, 'manutencoes', deletingId));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `manutencoes/${deletingId}`);
+        }
       }
       setDeleteModalOpen(false);
       setDeletingId(null);
@@ -124,15 +137,36 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
           handleFirestoreError(err, OperationType.UPDATE, `manutencoes/${editingId}`);
         }
       } else {
-        try {
-          await addDoc(collection(db, 'manutencoes'), {
-            user_id: user.id,
-            ...payload,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+        const createPayload = {
+          user_id: user.id,
+          ...payload,
+        };
+        if (!isNetworkOnline()) {
+          await enqueueOfflineItem({
+            userId: user.id,
+            kind: 'create_manutencao',
+            docIds: [generateOfflineDocId('mnt')],
+            payloads: [createPayload],
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, 'manutencoes');
+        } else {
+          try {
+            await addDoc(collection(db, 'manutencoes'), {
+              ...createPayload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            if (isOfflineNetworkError(err)) {
+              await enqueueOfflineItem({
+                userId: user.id,
+                kind: 'create_manutencao',
+                docIds: [generateOfflineDocId('mnt')],
+                payloads: [createPayload],
+              });
+            } else {
+              handleFirestoreError(err, OperationType.CREATE, 'manutencoes');
+            }
+          }
         }
       }
 
@@ -244,11 +278,12 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
                       {m.status === 'overdue' ? <AlertTriangle className="h-6 w-6" /> : m.status === 'warning' ? <AlertTriangle className="h-6 w-6" /> : <CheckCircle className="h-6 w-6" />}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
                         <h4 className="font-bold text-gray-900 dark:text-gray-100 text-lg truncate">{m.tipo}</h4>
                         <span className="text-xs bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5 rounded-full flex items-center gap-1 shrink-0">
                           <Car className="h-3 w-3" /> {vehicle?.name || 'Veículo Inválido'}
                         </span>
+                        <SyncStatusBadge syncStatus={m.syncStatus} syncError={m.syncError} />
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2 text-sm">
                         <div>

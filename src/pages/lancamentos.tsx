@@ -10,6 +10,15 @@ import { Categoria, Lancamento, TipoLancamento, Vehicle, User, FuelType, WorkShi
 import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { docToLancamento, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import {
+  enqueueOfflineItem,
+  generateOfflineDocId,
+  isNetworkOnline,
+  isOfflineNetworkError,
+  OfflineEnsureCategory,
+  removeOfflineQueueItem,
+} from '@/lib/offlineStore';
+import { SyncStatusBadge } from '@/components/OfflineBanner';
 import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check } from 'lucide-react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -733,6 +742,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         ? (originalLaunch?.group_id || crypto.randomUUID()) 
         : null;
 
+      let offlineEnsureCategory: OfflineEnsureCategory | undefined;
+
       if (tipo === 'pessoal') {
         // Handle personal use
         let personalCatId = '';
@@ -740,20 +751,48 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         if (personalCat) {
           personalCatId = personalCat.id;
         } else {
-          const catRef = doc(db, 'categorias', `${user.id}_default_uso_pessoal`);
-          try {
-            await setDoc(catRef, {
-              user_id: user.id,
-              nome: 'Uso Pessoal',
-              tipo: 'despesa',
-              is_system_default: false,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } catch (catError) {
-            handleFirestoreError(catError, OperationType.CREATE, `categorias/${catRef.id}`);
+          const catId = `${user.id}_default_uso_pessoal`;
+          const catPayload = {
+            user_id: user.id,
+            nome: 'Uso Pessoal',
+            tipo: 'despesa' as const,
+            is_system_default: false,
+          };
+          if (isNetworkOnline()) {
+            const catRef = doc(db, 'categorias', catId);
+            try {
+              await setDoc(catRef, {
+                ...catPayload,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (catError) {
+              if (isOfflineNetworkError(catError)) {
+                offlineEnsureCategory = {
+                  docId: catId,
+                  payload: catPayload,
+                  displayCategoria: {
+                    id: catId,
+                    ...catPayload,
+                    created_at: new Date().toISOString(),
+                  },
+                };
+              } else {
+                handleFirestoreError(catError, OperationType.CREATE, `categorias/${catRef.id}`);
+              }
+            }
+          } else {
+            offlineEnsureCategory = {
+              docId: catId,
+              payload: catPayload,
+              displayCategoria: {
+                id: catId,
+                ...catPayload,
+                created_at: new Date().toISOString(),
+              },
+            };
           }
-          personalCatId = catRef.id;
+          personalCatId = catId;
         }
 
         finalPayloads = [{
@@ -895,44 +934,59 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         });
       }
       
-      const userLancSnap = await getDocs(
-        query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
-      );
+      const sanitizedPayloads = finalPayloads.map((rawPayload) => sanitizeLancamentoInput(rawPayload));
 
-      const nowTs = serverTimestamp();
-      const saveBatch = writeBatch(db);
+      if (!editingId && !isNetworkOnline()) {
+        await enqueueOfflineItem({
+          userId: user.id,
+          kind: 'create_lancamento',
+          docIds: sanitizedPayloads.map(() => generateOfflineDocId('lan')),
+          payloads: sanitizedPayloads,
+          ensureCategory: offlineEnsureCategory,
+        });
+      } else {
+        const nowTs = serverTimestamp();
+        const saveBatch = writeBatch(db);
 
-      if (editingId) {
-        const original = lancamentos.find(l => l.id === editingId);
-        if (original?.group_id) {
-          userLancSnap.docs
-            .filter(d => d.data().group_id === original.group_id)
-            .forEach(d => saveBatch.delete(d.ref));
-        } else {
-          saveBatch.delete(doc(db, 'lancamentos', editingId));
+        if (editingId) {
+          const original = lancamentos.find(l => l.id === editingId);
+          if (original?.group_id) {
+            const userLancSnap = await getDocs(
+              query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
+            );
+            userLancSnap.docs
+              .filter(d => d.data().group_id === original.group_id)
+              .forEach(d => saveBatch.delete(d.ref));
+          } else {
+            saveBatch.delete(doc(db, 'lancamentos', editingId));
+          }
         }
-      }
 
-      const newlyInsertedLancamentos: Lancamento[] = [];
-      finalPayloads.forEach((rawPayload) => {
-        const sanitized = sanitizeLancamentoInput(rawPayload);
-        const newRef = doc(collection(db, 'lancamentos'));
-        saveBatch.set(newRef, {
-          ...sanitized,
-          createdAt: nowTs,
-          updatedAt: nowTs,
+        const docIds = sanitizedPayloads.map(() => doc(collection(db, 'lancamentos')).id);
+        sanitizedPayloads.forEach((sanitized, idx) => {
+          const newRef = doc(db, 'lancamentos', docIds[idx]);
+          saveBatch.set(newRef, {
+            ...sanitized,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          });
         });
-        newlyInsertedLancamentos.push({
-          id: newRef.id,
-          ...(sanitized as Omit<Lancamento, 'id' | 'created_at'>),
-          created_at: new Date().toISOString(),
-        });
-      });
 
-      try {
-        await saveBatch.commit();
-      } catch (saveErr) {
-        handleFirestoreError(saveErr, OperationType.WRITE, 'lancamentos');
+        try {
+          await saveBatch.commit();
+        } catch (saveErr) {
+          if (!editingId && isOfflineNetworkError(saveErr)) {
+            await enqueueOfflineItem({
+              userId: user.id,
+              kind: 'create_lancamento',
+              docIds,
+              payloads: sanitizedPayloads,
+              ensureCategory: offlineEnsureCategory,
+            });
+          } else {
+            handleFirestoreError(saveErr, OperationType.WRITE, 'lancamentos');
+          }
+        }
       }
 
       setTipo('despesa');
@@ -1019,18 +1073,22 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     if (!deletingId) return;
     try {
       const lancamento = lancamentos.find(l => l.id === deletingId);
-      const delBatch = writeBatch(db);
-      if (lancamento?.group_id) {
-        const lancSnap = await getDocs(
-          query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
-        );
-        lancSnap.docs
-          .filter(d => d.data().group_id === lancamento.group_id)
-          .forEach(d => delBatch.delete(d.ref));
+      if (lancamento?.offlineQueueId && lancamento.syncStatus) {
+        await removeOfflineQueueItem(lancamento.offlineQueueId);
       } else {
-        delBatch.delete(doc(db, 'lancamentos', deletingId));
+        const delBatch = writeBatch(db);
+        if (lancamento?.group_id) {
+          const lancSnap = await getDocs(
+            query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
+          );
+          lancSnap.docs
+            .filter(d => d.data().group_id === lancamento.group_id)
+            .forEach(d => delBatch.delete(d.ref));
+        } else {
+          delBatch.delete(doc(db, 'lancamentos', deletingId));
+        }
+        await delBatch.commit();
       }
-      await delBatch.commit();
       setDeleteModalOpen(false);
       setDeletingId(null);
       refetch();
@@ -2302,6 +2360,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                                 {formatFuelTypeLabel(l.fuel_type)}
                               </span>
                             )}
+                            {l.syncStatus && (
+                              <SyncStatusBadge syncStatus={l.syncStatus} syncError={l.syncError} className="ml-2" />
+                            )}
                           </td>
                           <td className="px-6 py-4">
                             {l.vehicles ? (
@@ -2476,6 +2537,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                               <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-900/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                                 {formatFuelTypeLabel(l.fuel_type)}
                               </span>
+                            )}
+                            {l.syncStatus && (
+                              <SyncStatusBadge syncStatus={l.syncStatus} syncError={l.syncError} className="ml-2" />
                             )}
                           </p>
                           <div className="flex items-center gap-2 text-[10px] font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mt-0.5">

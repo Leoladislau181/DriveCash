@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { User as FirebaseUser, sendEmailVerification, signOut } from 'firebase/auth';
+import { User as FirebaseUser, sendEmailVerification } from 'firebase/auth';
 import { MailCheck, RefreshCw, Send, LogOut, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { auth } from '@/lib/firebase';
+import { performSafeSignOut } from '@/lib/offlineSync';
 import { Button } from '@/components/ui/button';
 import { translateFirebaseAuthError } from '@/lib/authErrors';
 
@@ -108,7 +109,7 @@ export function EmailVerificationScreen({ firebaseUser, onVerified }: EmailVerif
             type="button"
             variant="ghost"
             disabled={checking || resending}
-            onClick={() => signOut(auth)}
+            onClick={() => void performSafeSignOut(firebaseUser.uid)}
             className="w-full h-10 text-gray-500 hover:text-gray-800 dark:text-gray-400 gap-2"
           >
             <LogOut className="h-4 w-4" />

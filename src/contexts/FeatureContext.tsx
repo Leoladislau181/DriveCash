@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { User, UserPreferences } from '@/types';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { isNetworkOnline, isOfflineNetworkError } from '@/lib/offlineStore';
 
 interface FeatureContextType {
   preferences: UserPreferences;
@@ -38,6 +39,10 @@ export function FeatureProvider({ children, user }: { children: React.ReactNode;
   }, [user?.id]);
 
   const loadPreferences = async (userId: string) => {
+    if (!isNetworkOnline()) {
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       const snap = await getDoc(doc(db, 'profiles', userId));
@@ -48,7 +53,9 @@ export function FeatureProvider({ children, user }: { children: React.ReactNode;
         }
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `profiles/${userId}`);
+      if (!isOfflineNetworkError(err)) {
+        handleFirestoreError(err, OperationType.GET, `profiles/${userId}`);
+      }
     } finally {
       setLoading(false);
     }

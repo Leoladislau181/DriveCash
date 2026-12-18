@@ -8,6 +8,14 @@ import { User, WorkShift, Vehicle, Lancamento, CalculatorGoal } from '@/types';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
+  enqueueOfflineItem,
+  generateOfflineDocId,
+  isNetworkOnline,
+  isOfflineNetworkError,
+  removeOfflineQueueItem,
+} from '@/lib/offlineStore';
+import { SyncStatusBadge } from '@/components/OfflineBanner';
+import {
   Briefcase, Filter, Calendar, Clock,
   ChevronDown, ChevronUp, ChevronLeft, X,
   Plus, Edit2, Trash2, Tag, DollarSign, Car, BarChart2, Coffee, Target, Moon, Copy, Square
@@ -581,15 +589,36 @@ export function TurnosPage({
           handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${editingShiftId}`);
         }
       } else {
-        try {
-          await addDoc(collection(db, 'work_shifts'), {
-            user_id: user.id,
-            ...payload,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+        const createPayload = {
+          user_id: user.id,
+          ...payload,
+        };
+        if (!isNetworkOnline()) {
+          await enqueueOfflineItem({
+            userId: user.id,
+            kind: 'create_work_shift',
+            docIds: [generateOfflineDocId('shf')],
+            payloads: [createPayload],
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, 'work_shifts');
+        } else {
+          try {
+            await addDoc(collection(db, 'work_shifts'), {
+              ...createPayload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            if (isOfflineNetworkError(err)) {
+              await enqueueOfflineItem({
+                userId: user.id,
+                kind: 'create_work_shift',
+                docIds: [generateOfflineDocId('shf')],
+                payloads: [createPayload],
+              });
+            } else {
+              handleFirestoreError(err, OperationType.CREATE, 'work_shifts');
+            }
+          }
         }
       }
 
@@ -610,10 +639,15 @@ export function TurnosPage({
   const handleDeleteShift = async () => {
     if (!deletingShiftId) return;
     try {
-      try {
-        await deleteDoc(doc(db, 'work_shifts', deletingShiftId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `work_shifts/${deletingShiftId}`);
+      const targetShift = workShifts.find((s) => s.id === deletingShiftId);
+      if (targetShift?.offlineQueueId && targetShift.syncStatus) {
+        await removeOfflineQueueItem(targetShift.offlineQueueId);
+      } else {
+        try {
+          await deleteDoc(doc(db, 'work_shifts', deletingShiftId));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `work_shifts/${deletingShiftId}`);
+        }
       }
       setDeleteShiftModalOpen(false);
       setDeletingShiftId(null);
@@ -887,6 +921,7 @@ export function TurnosPage({
                                               {vehicle.name}
                                             </span>
                                           )}
+                                          <SyncStatusBadge syncStatus={shift.syncStatus} syncError={shift.syncError} />
                                         </div>
 
                                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-500 dark:text-gray-400 tabular-nums">

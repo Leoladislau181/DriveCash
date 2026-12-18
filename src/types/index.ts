@@ -40,6 +40,9 @@ export interface Manutencao {
   ultimo_km_realizado: number;
   aviso_km_antes: number;
   created_at: string;
+  syncStatus?: 'pending' | 'failed';
+  syncError?: string;
+  offlineQueueId?: string;
 }
 
 export interface WorkShift {
@@ -60,6 +63,9 @@ export interface WorkShift {
   observacao?: string;
   group_id?: string;
   created_at: string;
+  syncStatus?: 'pending' | 'failed';
+  syncError?: string;
+  offlineQueueId?: string;
 }
 
 export type FuelType = 'gasolina' | 'etanol' | 'diesel' | 'flex' | 'gnv' | 'eletrico';
@@ -85,6 +91,9 @@ export interface Lancamento {
   odometro_receita?: number;
   km_rodados?: number;
   vehicles?: Vehicle; // Joined data
+  syncStatus?: 'pending' | 'failed';
+  syncError?: string;
+  offlineQueueId?: string;
 }
 
 export interface SupportTicket {

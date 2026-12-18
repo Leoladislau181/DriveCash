@@ -16,6 +16,12 @@ import { CustomSelect } from '@/components/ui/custom-select';
 import { addDoc, collection, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { docToCalculatorGoal, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import {
+  enqueueOfflineItem,
+  generateOfflineDocId,
+  isNetworkOnline,
+  isOfflineNetworkError,
+} from '@/lib/offlineStore';
 import { PremiumModal } from '@/components/premium-modal';
 import { OnboardingGuide } from '@/components/onboarding-guide';
 import { ShiftTimerCard } from '@/components/shift-timer-card';
@@ -324,6 +330,7 @@ export function Dashboard({
 
   useEffect(() => {
     if (calculatorGoals !== undefined) return;
+    if (!isNetworkOnline()) return;
     const fetchActiveGoals = async () => {
       if (!user.id) return;
 
@@ -332,6 +339,7 @@ export function Dashboard({
         try {
           snap = await getDocs(query(collection(db, 'calculator_goals'), where('user_id', '==', user.id), limit(50)));
         } catch (err) {
+          if (isOfflineNetworkError(err)) return;
           handleFirestoreError(err, OperationType.LIST, 'calculator_goals');
         }
         const vehMap = new Map(vehicles.map((v) => [v.id, v]));
@@ -473,33 +481,53 @@ export function Dashboard({
 
     setQuickLoading(true);
     try {
-      try {
-        await addDoc(collection(db, 'lancamentos'), {
-          ...sanitizeLancamentoInput({
-            user_id: user.id,
-            tipo: 'despesa',
-            categoria_id: fuelCategory.id,
-            vehicle_id: selectedVehicle.id,
-            valor: valorNum,
-            data: format(new Date(), 'yyyy-MM-dd'),
-            odometer: Number(quickKM),
-            fuel_price_per_liter: pricePerLiter > 0 ? pricePerLiter : undefined,
-            fuel_liters: fuelLiters ?? undefined,
-            fuel_type: isEv ? 'eletrico' : (quickFuelType || undefined),
-            is_full_tank: quickIsFullTank,
-            observacao: quickObservacao.trim() || (isEv
-              ? quickChargeLocation === 'home'
-                ? 'Recarga em casa'
-                : isFreeEvStreetCharge
-                  ? 'Recarga gratuita (eletroposto)'
-                  : 'Recarga (eletroposto)'
-              : 'Abastecimento'),
-          }),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+      const sanitizedQuickPayload = sanitizeLancamentoInput({
+        user_id: user.id,
+        tipo: 'despesa',
+        categoria_id: fuelCategory.id,
+        vehicle_id: selectedVehicle.id,
+        valor: valorNum,
+        data: format(new Date(), 'yyyy-MM-dd'),
+        odometer: Number(quickKM),
+        fuel_price_per_liter: pricePerLiter > 0 ? pricePerLiter : undefined,
+        fuel_liters: fuelLiters ?? undefined,
+        fuel_type: isEv ? 'eletrico' : (quickFuelType || undefined),
+        is_full_tank: quickIsFullTank,
+        observacao: quickObservacao.trim() || (isEv
+          ? quickChargeLocation === 'home'
+            ? 'Recarga em casa'
+            : isFreeEvStreetCharge
+              ? 'Recarga gratuita (eletroposto)'
+              : 'Recarga (eletroposto)'
+          : 'Abastecimento'),
+      });
+
+      if (!isNetworkOnline()) {
+        await enqueueOfflineItem({
+          userId: user.id,
+          kind: 'create_lancamento',
+          docIds: [generateOfflineDocId('lan')],
+          payloads: [sanitizedQuickPayload],
         });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+      } else {
+        try {
+          await addDoc(collection(db, 'lancamentos'), {
+            ...sanitizedQuickPayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await enqueueOfflineItem({
+              userId: user.id,
+              kind: 'create_lancamento',
+              docIds: [generateOfflineDocId('lan')],
+              payloads: [sanitizedQuickPayload],
+            });
+          } else {
+            handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+          }
+        }
       }
 
       setQuickValueStr('');
@@ -654,22 +682,42 @@ export function Dashboard({
 
     setIncomeLoading(true);
     try {
-      try {
-        await addDoc(collection(db, 'lancamentos'), {
-          ...sanitizeLancamentoInput({
-            user_id: user.id,
-            tipo: 'receita',
-            categoria_id: incomeCategoryId,
-            valor: valorNum,
-            data: format(new Date(), 'yyyy-MM-dd'),
-            vehicle_id: incomeVehicleId || undefined,
-            observacao: 'Lançamento de ganhos',
-          }),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+      const sanitizedIncomePayload = sanitizeLancamentoInput({
+        user_id: user.id,
+        tipo: 'receita',
+        categoria_id: incomeCategoryId,
+        valor: valorNum,
+        data: format(new Date(), 'yyyy-MM-dd'),
+        vehicle_id: incomeVehicleId || undefined,
+        observacao: 'Lançamento de ganhos',
+      });
+
+      if (!isNetworkOnline()) {
+        await enqueueOfflineItem({
+          userId: user.id,
+          kind: 'create_lancamento',
+          docIds: [generateOfflineDocId('lan')],
+          payloads: [sanitizedIncomePayload],
         });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+      } else {
+        try {
+          await addDoc(collection(db, 'lancamentos'), {
+            ...sanitizedIncomePayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await enqueueOfflineItem({
+              userId: user.id,
+              kind: 'create_lancamento',
+              docIds: [generateOfflineDocId('lan')],
+              payloads: [sanitizedIncomePayload],
+            });
+          } else {
+            handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+          }
+        }
       }
 
       setIncomeEntryOpen(false);

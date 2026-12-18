@@ -19,8 +19,29 @@ import {
   docToWorkShift,
   syncReferralLancamentosCount,
 } from '@/lib/firestoreHelpers';
-import { CalculatorGoal, Categoria, Lancamento, Vehicle, Manutencao, WorkShift } from '@/types';
+import {
+  CalculatorGoal,
+  Categoria,
+  Lancamento,
+  Vehicle,
+  Manutencao,
+  User,
+  WorkShift,
+} from '@/types';
 import { ELECTRIC_CATEGORY_NAME } from '@/lib/vehicleEnergy';
+import {
+  isNetworkOnline,
+  isOfflineNetworkError,
+  loadOfflineQueue,
+  loadOfflineSnapshot,
+  mergeCategoriasWithQueue,
+  mergeLancamentosWithQueue,
+  mergeManutencoesWithQueue,
+  mergeWorkShiftsWithQueue,
+  saveOfflineSnapshot,
+  subscribeOfflineStore,
+} from '@/lib/offlineStore';
+import { subscribeOfflineSyncComplete } from '@/lib/offlineSync';
 
 let initPromise: Promise<Categoria[]> | null = null;
 let initUserId: string | null = null;
@@ -39,7 +60,7 @@ const DEFAULT_CATEGORIES: Array<{
   { slug: 'aluguel', nome: 'Aluguel', tipo: 'despesa', is_system_default: true, is_deductible: true },
 ];
 
-export function useFinanceData(overrideUserId?: string) {
+export function useFinanceData(overrideUserId?: string, userProfile?: User) {
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [lancamentos, setLancamentos] = useState<Lancamento[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -52,12 +73,78 @@ export function useFinanceData(overrideUserId?: string) {
   const hasLoadedRef = useRef(false);
   const loadedUserRef = useRef<string | undefined>(undefined);
 
+  const serverDataRef = useRef<{
+    categorias: Categoria[];
+    vehicles: Vehicle[];
+    manutencoes: Manutencao[];
+    lancamentos: Lancamento[];
+    workShifts: WorkShift[];
+    calculatorGoals: CalculatorGoal[];
+  } | null>(null);
+
   const userId = overrideUserId || auth.currentUser?.uid;
+  const userProfileRef = useRef<User | undefined>(userProfile);
+  userProfileRef.current = userProfile;
+
+  const applyMergedFromBase = useCallback(
+    async (
+      uid: string,
+      base: {
+        categorias: Categoria[];
+        vehicles: Vehicle[];
+        manutencoes: Manutencao[];
+        lancamentos: Lancamento[];
+        workShifts: WorkShift[];
+        calculatorGoals: CalculatorGoal[];
+      },
+    ) => {
+      const queue = await loadOfflineQueue(uid);
+      const mergedCats = mergeCategoriasWithQueue(base.categorias, queue);
+      const mergedVehs = [...base.vehicles].sort((a, b) => a.name.localeCompare(b.name));
+      const mergedMans = mergeManutencoesWithQueue(base.manutencoes, queue);
+      const mergedLancs = mergeLancamentosWithQueue(base.lancamentos, queue, mergedCats, mergedVehs);
+      const mergedShifts = mergeWorkShiftsWithQueue(base.workShifts, queue);
+
+      setCategorias(mergedCats);
+      setVehicles(mergedVehs);
+      setManutencoes(mergedMans);
+      setLancamentos(mergedLancs);
+      setWorkShifts(mergedShifts);
+      setCalculatorGoals(base.calculatorGoals);
+    },
+    [],
+  );
+
+  const loadFromLocalCache = useCallback(
+    async (uid: string) => {
+      const snapshot = await loadOfflineSnapshot(uid);
+      const base = snapshot || {
+        categorias: [],
+        vehicles: [],
+        manutencoes: [],
+        lancamentos: [],
+        workShifts: [],
+        calculatorGoals: [],
+      };
+      serverDataRef.current = {
+        categorias: base.categorias,
+        vehicles: base.vehicles,
+        manutencoes: base.manutencoes,
+        lancamentos: base.lancamentos,
+        workShifts: base.workShifts,
+        calculatorGoals: base.calculatorGoals,
+      };
+      await applyMergedFromBase(uid, serverDataRef.current);
+      hasLoadedRef.current = true;
+    },
+    [applyMergedFromBase],
+  );
 
   const fetchData = useCallback(async () => {
     if (!userId) {
       hasLoadedRef.current = false;
       loadedUserRef.current = undefined;
+      serverDataRef.current = null;
       setLoading(false);
       return;
     }
@@ -65,12 +152,22 @@ export function useFinanceData(overrideUserId?: string) {
     if (loadedUserRef.current !== userId) {
       hasLoadedRef.current = false;
       loadedUserRef.current = userId;
+      serverDataRef.current = null;
     }
 
     if (!hasLoadedRef.current) {
       setLoading(true);
     }
     setError(null);
+
+    if (!isNetworkOnline()) {
+      try {
+        await loadFromLocalCache(userId);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
 
     try {
       const fetchCollection = async (colName: string, maxRows: number) => {
@@ -141,15 +238,10 @@ export function useFinanceData(overrideUserId?: string) {
       }
 
       catList.sort((a, b) => a.nome.localeCompare(b.nome));
-      setCategorias(catList);
-
       const vehList = vehSnap.docs.map((d) => docToVehicle(d.id, d.data())).sort((a, b) => a.name.localeCompare(b.name));
-      setVehicles(vehList);
-
       const manList = manSnap.docs
         .map((d) => docToManutencao(d.id, d.data()))
         .sort((a, b) => b.created_at.localeCompare(a.created_at));
-      setManutencoes(manList);
 
       const catMap = new Map(catList.map((c) => [c.id, c]));
       const vehMap = new Map(vehList.map((v) => [v.id, v]));
@@ -165,7 +257,6 @@ export function useFinanceData(overrideUserId?: string) {
           if (b.data !== a.data) return b.data.localeCompare(a.data);
           return b.created_at.localeCompare(a.created_at);
         });
-      setLancamentos(lanList);
 
       const shiftList = shiftSnap.docs
         .map((d) => docToWorkShift(d.id, d.data()))
@@ -173,7 +264,6 @@ export function useFinanceData(overrideUserId?: string) {
           if (b.date !== a.date) return b.date.localeCompare(a.date);
           return (b.start_time || '').localeCompare(a.start_time || '');
         });
-      setWorkShifts(shiftList);
 
       const goalsList = goalsSnap.docs
         .map((d) => {
@@ -182,24 +272,66 @@ export function useFinanceData(overrideUserId?: string) {
           return goal;
         })
         .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-      setCalculatorGoals(goalsList);
+
+      const base = {
+        categorias: catList,
+        vehicles: vehList,
+        manutencoes: manList,
+        lancamentos: lanList,
+        workShifts: shiftList,
+        calculatorGoals: goalsList,
+      };
+      serverDataRef.current = base;
+
+      await saveOfflineSnapshot({
+        userId,
+        savedAt: new Date().toISOString(),
+        user: userProfileRef.current,
+        ...base,
+      });
+
+      await applyMergedFromBase(userId, base);
 
       if (lanList.length > 0) {
         void syncReferralLancamentosCount(userId, lanList.length);
       }
       hasLoadedRef.current = true;
     } catch (err) {
-      const errorObj = err instanceof Error ? err : new Error(String(err));
-      setError(errorObj.message || 'Erro ao carregar dados do banco de dados.');
-      setFatalError(errorObj);
+      if (isOfflineNetworkError(err)) {
+        await loadFromLocalCache(userId);
+      } else {
+        const errorObj = err instanceof Error ? err : new Error(String(err));
+        setError(errorObj.message || 'Erro ao carregar dados do banco de dados.');
+        setFatalError(errorObj);
+      }
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [userId, applyMergedFromBase, loadFromLocalCache]);
 
   useEffect(() => {
     void fetchData();
   }, [fetchData]);
+
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeOfflineStore(() => {
+      if (serverDataRef.current) {
+        void applyMergedFromBase(userId, serverDataRef.current);
+      } else {
+        void loadFromLocalCache(userId);
+      }
+    });
+  }, [userId, applyMergedFromBase, loadFromLocalCache]);
+
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeOfflineSyncComplete((syncedUserId) => {
+      if (syncedUserId === userId) {
+        void fetchData();
+      }
+    });
+  }, [userId, fetchData]);
 
   if (fatalError) {
     throw fatalError;

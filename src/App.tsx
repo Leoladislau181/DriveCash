@@ -1,8 +1,15 @@
 import React, { useState, useEffect, Suspense, useCallback } from 'react';
-import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { docToProfile, ensureUserProfile, redeemEligibleReferrals } from '@/lib/firestoreHelpers';
+import {
+  isNetworkOnline,
+  isOfflineNetworkError,
+  loadOfflineSnapshot,
+  updateOfflineUserInSnapshot,
+} from '@/lib/offlineStore';
+import { performSafeSignOut, syncOfflineQueue } from '@/lib/offlineSync';
 import { User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
 import { Auth } from '@/pages/auth';
@@ -60,28 +67,62 @@ export default function App() {
 
   const completeUserLogin = useCallback(async (firebaseUser: FirebaseUser) => {
     const refCode = safeSessionStorageGet('drivecash_referred_by');
-    const profile = await ensureUserProfile(firebaseUser, refCode);
-    if (refCode) {
-      safeSessionStorageRemove('drivecash_referred_by');
-    }
-
-    // Check and redeem any newly eligible referral rewards using configured bonus days
-    try {
-      let bonusDays = 30;
+    let profile: User;
+    if (!isNetworkOnline()) {
+      const cached = await loadOfflineSnapshot(firebaseUser.uid);
+      if (cached?.user) {
+        profile = cached.user;
+      } else {
+        profile = {
+          id: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          nome: firebaseUser.displayName || undefined,
+          foto_url: firebaseUser.photoURL || undefined,
+          role: 'user',
+          status: 'active',
+          premium_status: 'none',
+        };
+      }
+    } else {
       try {
-        const settingsSnap = await getDoc(doc(db, 'app_settings', APP_SETTINGS_DOC_ID));
-        if (settingsSnap.exists()) {
-          bonusDays = docToAppSettings(settingsSnap.data()).referral_bonus_days;
+        profile = await ensureUserProfile(firebaseUser, refCode);
+        if (refCode) {
+          safeSessionStorageRemove('drivecash_referred_by');
+        }
+      } catch (err) {
+        if (!isOfflineNetworkError(err)) throw err;
+        const cached = await loadOfflineSnapshot(firebaseUser.uid);
+        if (cached?.user) {
+          profile = cached.user;
+        } else {
+          throw err;
+        }
+      }
+
+      // Check and redeem any newly eligible referral rewards using configured bonus days
+      try {
+        let bonusDays = 30;
+        try {
+          const settingsSnap = await getDoc(doc(db, 'app_settings', APP_SETTINGS_DOC_ID));
+          if (settingsSnap.exists()) {
+            bonusDays = docToAppSettings(settingsSnap.data()).referral_bonus_days;
+          }
+        } catch {
+          // Fallback to default 30 days
+        }
+        const rewardRes = await redeemEligibleReferrals(profile, bonusDays);
+        if (rewardRes.redeemedCount > 0 && rewardRes.updatedPremiumUntil) {
+          profile.premium_until = rewardRes.updatedPremiumUntil;
         }
       } catch {
-        // Fallback to default 30 days
+        // Non-blocking on login
       }
-      const rewardRes = await redeemEligibleReferrals(profile, bonusDays);
-      if (rewardRes.redeemedCount > 0 && rewardRes.updatedPremiumUntil) {
-        profile.premium_until = rewardRes.updatedPremiumUntil;
+
+      try {
+        await updateOfflineUserInSnapshot(profile);
+      } catch {
+        // Non-blocking local cache update
       }
-    } catch {
-      // Non-blocking on login
     }
 
     setUnverifiedUser(null);
@@ -168,7 +209,7 @@ export default function App() {
           <p className="text-sm text-gray-600 dark:text-gray-400">
             Sua conta está temporariamente bloqueada pelo administrador. Entre em contato com o suporte para mais detalhes.
           </p>
-          <Button variant="outline" className="w-full" onClick={() => signOut(auth)}>
+          <Button variant="outline" className="w-full" onClick={() => void performSafeSignOut(user.id)}>
             <LogOut className="mr-2 h-4 w-4" />
             Sair da conta
           </Button>
@@ -188,7 +229,7 @@ export default function App() {
 
 function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) {
   const [activeTab, setActiveTab] = useState('inicio');
-  const { categorias, lancamentos, vehicles, manutencoes, workShifts, calculatorGoals, loading, refetch } = useFinanceData(user.id);
+  const { categorias, lancamentos, vehicles, manutencoes, workShifts, calculatorGoals, loading, refetch } = useFinanceData(user.id, user);
   const [isNewLancamentoOpen, setIsNewLancamentoOpen] = useState(false);
   const [forceOpenProfile, setForceOpenProfile] = useState(false);
   const [forceOpenVehicle, setForceOpenVehicle] = useState(false);
@@ -216,17 +257,36 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
   };
 
   const refetchAll = useCallback(async () => {
-    try {
-      const profileSnap = await getDoc(doc(db, 'profiles', user.id));
-      if (profileSnap.exists()) {
-        const refreshed = docToProfile(profileSnap.id, profileSnap.data());
-        setUser(refreshed);
+    if (isNetworkOnline()) {
+      try {
+        const profileSnap = await getDoc(doc(db, 'profiles', user.id));
+        if (profileSnap.exists()) {
+          const refreshed = docToProfile(profileSnap.id, profileSnap.data());
+          setUser(refreshed);
+          void updateOfflineUserInSnapshot(refreshed);
+        }
+      } catch (err) {
+        if (!isOfflineNetworkError(err)) {
+          handleFirestoreError(err, OperationType.GET, `profiles/${user.id}`);
+        }
       }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `profiles/${user.id}`);
     }
     await refetch();
   }, [user.id, setUser, refetch]);
+
+  useEffect(() => {
+    if (!user.id) return;
+    if (isNetworkOnline()) {
+      void syncOfflineQueue(user.id, { includeFailed: true });
+    }
+    const handleOnline = () => {
+      void syncOfflineQueue(user.id, { includeFailed: true }).then(() => {
+        void refetchAll();
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [user.id, refetchAll]);
 
   useEffect(() => {
     if (!loading && user) {

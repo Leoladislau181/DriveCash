@@ -1,8 +1,8 @@
 import React, { useEffect } from 'react';
 import { Home, Plus, Star, Menu, User as UserIcon, X } from 'lucide-react';
-import { signOut } from 'firebase/auth';
 import { cn, isPremium } from '@/lib/utils';
-import { auth } from '@/lib/firebase';
+import { performSafeSignOut } from '@/lib/offlineSync';
+import { OfflineBanner } from '@/components/OfflineBanner';
 import { User } from '@/types';
 
 interface LayoutProps {
@@ -31,7 +31,7 @@ export function Layout({ children, activeTab, setActiveTab, onNewLancamento, onP
   ];
 
   const handleLogout = async () => {
-    await signOut(auth);
+    await performSafeSignOut(user?.id);
   };
 
   return (
@@ -146,6 +146,7 @@ export function Layout({ children, activeTab, setActiveTab, onNewLancamento, onP
       )}
 
       <main className="mx-auto max-w-7xl p-3 sm:p-6 lg:p-8 animate-in fade-in duration-300">
+        <OfflineBanner userId={user?.id} />
         {children}
       </main>
 
