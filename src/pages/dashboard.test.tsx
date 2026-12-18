@@ -533,4 +533,103 @@ describe('Dashboard upcoming maintenance alerts & browser notifications', () => 
       });
     }
   });
+
+  it('renders compact single-line mobile banner that expands/collapses on tap, highlights overdue in red, and keeps desktop alerts always visible', () => {
+    const requestPermission = vi.fn().mockResolvedValue('granted');
+
+    class MockNotification {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = requestPermission;
+    }
+
+    const originalNotification = (window as { Notification?: unknown }).Notification;
+    Object.defineProperty(window, 'Notification', {
+      value: MockNotification,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const fanVehicles: Vehicle[] = [
+        {
+          ...vehicles[0],
+          id: 'v-fan',
+          name: 'Fan 160',
+          initial_odometer: 20000,
+        },
+      ];
+      const alertsMaint: Manutencao[] = [
+        {
+          id: 'm-overdue',
+          user_id: 'u1',
+          vehicle_id: 'v-fan',
+          tipo: 'Troca de Óleo',
+          intervalo_km: 1000,
+          ultimo_km_realizado: 18900, // next 19900 -> -100 km overdue
+          aviso_km_antes: 500,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'm-soon',
+          user_id: 'u1',
+          vehicle_id: 'v-fan',
+          tipo: 'Relação',
+          intervalo_km: 15000,
+          ultimo_km_realizado: 5300, // next 20300 -> 300 km left
+          aviso_km_antes: 500,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ];
+
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={fanVehicles}
+            categorias={categorias}
+            lancamentos={lancamentos}
+            manutencoes={alertsMaint}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+            onNavigateToManutencao={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
+
+      // Mobile summary toggle is rendered inside sm:hidden wrapper, starts collapsed, highlights overdue in red
+      const mobileToggle = screen.getByTestId('mobile-maintenance-summary-toggle');
+      expect(mobileToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(mobileToggle.textContent).toContain('2 manutenções (1 vencida)');
+      expect(mobileToggle.className).toContain('bg-red-50');
+      expect(screen.queryByTestId('mobile-maintenance-expanded')).toBeNull();
+
+      // Desktop layout stays visible on >= sm with full cards & buttons
+      const desktopAlerts = screen.getByTestId('desktop-maintenance-alerts');
+      expect(desktopAlerts.className).toContain('hidden sm:grid');
+      expect(desktopAlerts.textContent).toContain('Troca de Óleo');
+      expect(desktopAlerts.textContent).toContain('Relação');
+
+      // Tapping mobile bar expands details, buttons, and Ativar avisos inside mobile-maintenance-expanded
+      fireEvent.click(mobileToggle);
+      expect(mobileToggle.getAttribute('aria-expanded')).toBe('true');
+      const mobileExpanded = screen.getByTestId('mobile-maintenance-expanded');
+      expect(mobileExpanded.textContent).toContain('Troca de Óleo');
+      expect(mobileExpanded.textContent).toContain('Relação');
+      expect(mobileExpanded.textContent).toContain('Abrir manutenções');
+      expect(mobileExpanded.textContent).toContain('Realizar');
+      expect(mobileExpanded.textContent).toContain('Ativar avisos');
+
+      // Tapping again collapses it
+      fireEvent.click(mobileToggle);
+      expect(mobileToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('mobile-maintenance-expanded')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'Notification', {
+        value: originalNotification,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

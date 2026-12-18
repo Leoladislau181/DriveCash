@@ -69,6 +69,58 @@ export function formatRemainingKmText(kmFaltante: number): string {
   return `Faltam ${rounded.toLocaleString('pt-BR')} km.`;
 }
 
+export interface MaintenanceAlertBannerSummary {
+  label: string;
+  hasOverdue: boolean;
+  count: number;
+  overdueCount: number;
+}
+
+export function getMaintenanceAlertBannerSummary(
+  alerts: UpcomingMaintenanceAlert[],
+): MaintenanceAlertBannerSummary | null {
+  if (alerts.length === 0) return null;
+
+  const overdueCount = alerts.filter((a) => a.status === 'danger').length;
+  const hasOverdue = overdueCount > 0;
+
+  if (alerts.length === 1) {
+    const single = alerts[0];
+    const prefix = single.status === 'danger' ? 'Manutenção vencida' : 'Manutenção próxima';
+    return {
+      label: `${prefix} — ${single.vehicle.name}`,
+      hasOverdue,
+      count: 1,
+      overdueCount,
+    };
+  }
+
+  if (overdueCount === alerts.length) {
+    return {
+      label: `${alerts.length} manutenções vencidas`,
+      hasOverdue: true,
+      count: alerts.length,
+      overdueCount,
+    };
+  }
+
+  if (overdueCount > 0) {
+    return {
+      label: `${alerts.length} manutenções (${overdueCount} vencida${overdueCount > 1 ? 's' : ''})`,
+      hasOverdue: true,
+      count: alerts.length,
+      overdueCount,
+    };
+  }
+
+  return {
+    label: `${alerts.length} manutenções próximas`,
+    hasOverdue: false,
+    count: alerts.length,
+    overdueCount: 0,
+  };
+}
+
 function dispatchPrefsChanged(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -85,6 +137,7 @@ export function getMaintenanceAlertsEnabled(userId?: string): boolean {
       const raw = window.localStorage.getItem(key);
       if (raw === 'false') return false;
       if (raw === 'true') return true;
+      return true;
     }
   } catch {
     // Fallback to in-memory preference
@@ -168,12 +221,12 @@ function loadNotifiedMap(userId?: string): Record<string, string> {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, string>;
-        }
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
       }
+      return {};
     }
   } catch {
     // Fallback to memory map

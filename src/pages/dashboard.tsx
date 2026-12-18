@@ -33,7 +33,7 @@ import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/
 import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
 import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
 import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
-import { formatRemainingKmText, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
+import { formatRemainingKmText, getMaintenanceAlertBannerSummary, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -122,6 +122,7 @@ export function Dashboard({
   const [quickCategoryLoading, setQuickCategoryLoading] = useState(false);
   const [quickCategoryError, setQuickCategoryError] = useState('');
   const [referralCopied, setReferralCopied] = useState(false);
+  const [isMobileMaintAlertsExpanded, setIsMobileMaintAlertsExpanded] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const referralUrl = buildReferralUrl(origin, user.referral_code);
@@ -847,51 +848,53 @@ export function Dashboard({
         />
       ) : null}
 
-      {maintenanceAlerts.length > 0 && maintenanceAlertsEnabled && (
-        <div data-testid="maintenance-alerts-section" className="grid grid-cols-1 gap-3">
-          {maintenanceAlerts.map((alert) => (
-            <div 
-              key={alert.manutencao.id} 
-              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border ${
-                alert.status === 'danger' 
-                  ? 'bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800/50' 
-                  : 'bg-yellow-50 border-yellow-200 dark:bg-yellow-900/20 dark:border-yellow-800/50'
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <AlertTriangle className={`h-6 w-6 shrink-0 ${alert.status === 'danger' ? 'text-red-500 dark:text-red-400' : 'text-yellow-500 dark:text-yellow-400'}`} />
-                <div>
-                  <h4 className={`font-bold ${alert.status === 'danger' ? 'text-red-800 dark:text-red-300' : 'text-yellow-800 dark:text-yellow-300'}`}>
-                    {alert.status === 'danger' ? 'Manutenção Vencida!' : 'Atenção: Manutenção Próxima'}
-                  </h4>
-                  <p className={`text-sm ${alert.status === 'danger' ? 'text-red-600 dark:text-red-400' : 'text-yellow-700 dark:text-yellow-400'}`}>
-                    <strong>{alert.manutencao.tipo}</strong> do veículo <strong>{alert.vehicle.name}</strong>.{' '}
-                    {formatRemainingKmText(alert.kmFaltante)}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => (onNavigateToManutencao ? onNavigateToManutencao() : onNavigate?.('veiculos'))}
-                  className="bg-white/80 dark:bg-gray-900/80 border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-white dark:hover:bg-gray-800"
-                >
-                  <Wrench className="h-4 w-4 mr-2" />
-                  Abrir manutenções
-                </Button>
-                <Button 
-                  type="button"
-                  onClick={() => handleOpenPerform(alert)}
-                  className={`${alert.status === 'danger' ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-yellow-600 hover:bg-yellow-700 text-white'}`}
-                >
-                  <CheckCircle className="h-4 w-4 mr-2" />
-                  Realizar
-                </Button>
+      {maintenanceAlerts.length > 0 && maintenanceAlertsEnabled && (() => {
+        const mobileSummary = getMaintenanceAlertBannerSummary(maintenanceAlerts);
+        const renderAlertCard = (alert: UpcomingMaintenanceAlert) => (
+          <div 
+            key={alert.manutencao.id} 
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border ${
+              alert.status === 'danger' 
+                ? 'bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800/50' 
+                : 'bg-yellow-50 border-yellow-200 dark:bg-yellow-900/20 dark:border-yellow-800/50'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <AlertTriangle className={`h-6 w-6 shrink-0 ${alert.status === 'danger' ? 'text-red-500 dark:text-red-400' : 'text-yellow-500 dark:text-yellow-400'}`} />
+              <div>
+                <h4 className={`font-bold ${alert.status === 'danger' ? 'text-red-800 dark:text-red-300' : 'text-yellow-800 dark:text-yellow-300'}`}>
+                  {alert.status === 'danger' ? 'Manutenção Vencida!' : 'Atenção: Manutenção Próxima'}
+                </h4>
+                <p className={`text-sm ${alert.status === 'danger' ? 'text-red-600 dark:text-red-400' : 'text-yellow-700 dark:text-yellow-400'}`}>
+                  <strong>{alert.manutencao.tipo}</strong> do veículo <strong>{alert.vehicle.name}</strong>.{' '}
+                  {formatRemainingKmText(alert.kmFaltante)}
+                </p>
               </div>
             </div>
-          ))}
-          {notificationPermission === 'default' && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => (onNavigateToManutencao ? onNavigateToManutencao() : onNavigate?.('veiculos'))}
+                className="bg-white/80 dark:bg-gray-900/80 border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-white dark:hover:bg-gray-800"
+              >
+                <Wrench className="h-4 w-4 mr-2" />
+                Abrir manutenções
+              </Button>
+              <Button 
+                type="button"
+                onClick={() => handleOpenPerform(alert)}
+                className={`${alert.status === 'danger' ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-yellow-600 hover:bg-yellow-700 text-white'}`}
+              >
+                <CheckCircle className="h-4 w-4 mr-2" />
+                Realizar
+              </Button>
+            </div>
+          </div>
+        );
+
+        const renderNotificationOptIn = () =>
+          notificationPermission === 'default' ? (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
               <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300">
                 Deseja receber notificação do navegador quando uma manutenção estiver próxima?
@@ -907,9 +910,64 @@ export function Dashboard({
                 Ativar avisos
               </Button>
             </div>
-          )}
-        </div>
-      )}
+          ) : null;
+
+        return (
+          <div data-testid="maintenance-alerts-section">
+            {/* Mobile compact 1-line expandable banner */}
+            {mobileSummary && (
+              <div className="sm:hidden space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="mobile-maintenance-summary-toggle"
+                  aria-expanded={isMobileMaintAlertsExpanded}
+                  onClick={() => setIsMobileMaintAlertsExpanded((prev) => !prev)}
+                  className={cn(
+                    'w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer',
+                    mobileSummary.hasOverdue
+                      ? 'bg-red-50 border-red-200 text-red-800 dark:bg-red-900/20 dark:border-red-800/50 dark:text-red-300'
+                      : 'bg-yellow-50 border-yellow-200 text-yellow-800 dark:bg-yellow-900/20 dark:border-yellow-800/50 dark:text-yellow-300',
+                  )}
+                >
+                  <span className="flex items-center gap-2 min-w-0 flex-1">
+                    <AlertTriangle
+                      className={cn(
+                        'h-4 w-4 shrink-0',
+                        mobileSummary.hasOverdue
+                          ? 'text-red-500 dark:text-red-400'
+                          : 'text-yellow-600 dark:text-yellow-400',
+                      )}
+                    />
+                    <span className="text-xs font-bold truncate">{mobileSummary.label}</span>
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      'h-4 w-4 shrink-0 transition-transform duration-200',
+                      mobileSummary.hasOverdue
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-yellow-700 dark:text-yellow-400',
+                      isMobileMaintAlertsExpanded && 'rotate-180',
+                    )}
+                  />
+                </button>
+
+                {isMobileMaintAlertsExpanded && (
+                  <div data-testid="mobile-maintenance-expanded" className="grid grid-cols-1 gap-2.5">
+                    {maintenanceAlerts.map(renderAlertCard)}
+                    {renderNotificationOptIn()}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Desktop layout preserved as before */}
+            <div data-testid="desktop-maintenance-alerts" className="hidden sm:grid sm:grid-cols-1 sm:gap-3">
+              {maintenanceAlerts.map(renderAlertCard)}
+              {renderNotificationOptIn()}
+            </div>
+          </div>
+        );
+      })()}
 
       <div
         data-testid="dashboard-summary-grid"

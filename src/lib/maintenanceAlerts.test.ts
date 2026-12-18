@@ -3,6 +3,7 @@ import {
   dispatchMaintenanceNotifications,
   formatRemainingKmText,
   getBrowserNotificationPermission,
+  getMaintenanceAlertBannerSummary,
   getMaintenanceAlertsEnabled,
   getUpcomingMaintenanceAlerts,
   requestBrowserNotificationPermission,
@@ -208,5 +209,70 @@ describe('maintenanceAlerts pure logic', () => {
     expect(getMaintenanceAlertsEnabled('u2')).toBe(true);
     setMaintenanceAlertsEnabled('u1', true);
     expect(getMaintenanceAlertsEnabled('u1')).toBe(true);
+  });
+
+  it('builds compact mobile banner summary labels for single, multiple, and overdue maintenances', () => {
+    const fanVehicle: Vehicle = {
+      ...baseVehicle,
+      id: 'v-fan',
+      name: 'Fan 160',
+      initial_odometer: 20000,
+    };
+
+    expect(getMaintenanceAlertBannerSummary([])).toBeNull();
+
+    const singleWarning = getUpcomingMaintenanceAlerts(
+      [makeMaint({ id: 'm1', vehicle_id: 'v-fan', ultimo_km_realizado: 10300, intervalo_km: 10000 })],
+      [fanVehicle],
+      [],
+    );
+    expect(getMaintenanceAlertBannerSummary(singleWarning)).toEqual({
+      label: 'Manutenção próxima — Fan 160',
+      hasOverdue: false,
+      count: 1,
+      overdueCount: 0,
+    });
+
+    const singleOverdue = getUpcomingMaintenanceAlerts(
+      [makeMaint({ id: 'm1', vehicle_id: 'v-fan', ultimo_km_realizado: 9800, intervalo_km: 10000 })],
+      [fanVehicle],
+      [],
+    );
+    expect(getMaintenanceAlertBannerSummary(singleOverdue)).toEqual({
+      label: 'Manutenção vencida — Fan 160',
+      hasOverdue: true,
+      count: 1,
+      overdueCount: 1,
+    });
+
+    const twoWarnings = getUpcomingMaintenanceAlerts(
+      [
+        makeMaint({ id: 'm1', vehicle_id: 'v-fan', ultimo_km_realizado: 10300, intervalo_km: 10000 }),
+        makeMaint({ id: 'm2', vehicle_id: 'v-fan', ultimo_km_realizado: 10400, intervalo_km: 10000 }),
+      ],
+      [fanVehicle],
+      [],
+    );
+    expect(getMaintenanceAlertBannerSummary(twoWarnings)).toEqual({
+      label: '2 manutenções próximas',
+      hasOverdue: false,
+      count: 2,
+      overdueCount: 0,
+    });
+
+    const mixedWithOverdue = getUpcomingMaintenanceAlerts(
+      [
+        makeMaint({ id: 'm1', vehicle_id: 'v-fan', ultimo_km_realizado: 9900, intervalo_km: 10000 }),
+        makeMaint({ id: 'm2', vehicle_id: 'v-fan', ultimo_km_realizado: 10400, intervalo_km: 10000 }),
+      ],
+      [fanVehicle],
+      [],
+    );
+    expect(getMaintenanceAlertBannerSummary(mixedWithOverdue)).toEqual({
+      label: '2 manutenções (1 vencida)',
+      hasOverdue: true,
+      count: 2,
+      overdueCount: 1,
+    });
   });
 });
