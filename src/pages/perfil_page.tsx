@@ -8,7 +8,15 @@ import { db, auth, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { getAccountSecuritySummary } from '@/lib/authErrors';
 import { truncateString } from '@/lib/firestoreHelpers';
 import { formatLegalDate, navigateToPath } from '@/lib/legal';
-import { ChevronLeft, X, Moon, Sun, ShieldCheck, FileText } from 'lucide-react';
+import {
+  BrowserNotificationPermission,
+  getBrowserNotificationPermission,
+  getMaintenanceAlertsEnabled,
+  MAINTENANCE_PREFS_EVENT,
+  requestBrowserNotificationPermission,
+  setMaintenanceAlertsEnabled,
+} from '@/lib/maintenanceAlerts';
+import { ChevronLeft, X, Moon, Sun, ShieldCheck, FileText, Bell } from 'lucide-react';
 import { ProfilePhotoUpload } from '@/components/profile-photo-upload';
 import { useTheme } from '@/components/theme-provider';
 import { cn } from '@/lib/utils';
@@ -29,13 +37,41 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
   const [successMsg, setSuccessMsg] = useState('');
   
   const { theme, setTheme } = useTheme();
+  const [maintenanceAlertsEnabled, setMaintenanceAlertsEnabledState] = useState<boolean>(() =>
+    getMaintenanceAlertsEnabled(user.id),
+  );
+  const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() =>
+    getBrowserNotificationPermission(),
+  );
   const providerIds = auth?.currentUser?.providerData?.map((provider) => provider?.providerId) || [];
   const securitySummary = getAccountSecuritySummary(providerIds);
 
   useEffect(() => {
     setProfileNome(user.nome || '');
     setProfileTelefone(user.telefone || '');
+    setMaintenanceAlertsEnabledState(getMaintenanceAlertsEnabled(user.id));
+    setNotificationPermission(getBrowserNotificationPermission());
   }, [user]);
+
+  useEffect(() => {
+    const syncPrefs = () => {
+      setMaintenanceAlertsEnabledState(getMaintenanceAlertsEnabled(user.id));
+      setNotificationPermission(getBrowserNotificationPermission());
+    };
+    window.addEventListener(MAINTENANCE_PREFS_EVENT, syncPrefs);
+    return () => window.removeEventListener(MAINTENANCE_PREFS_EVENT, syncPrefs);
+  }, [user.id]);
+
+  const handleToggleMaintenanceAlerts = () => {
+    const next = !maintenanceAlertsEnabled;
+    setMaintenanceAlertsEnabled(user.id, next);
+    setMaintenanceAlertsEnabledState(next);
+  };
+
+  const handleRequestBrowserNotifications = async () => {
+    const nextPerm = await requestBrowserNotificationPermission();
+    setNotificationPermission(nextPerm);
+  };
 
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,9 +190,9 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
               </Button>
             </form>
 
-            {/* Appearance Section */}
-            <div className="mt-12 pt-8 border-t border-gray-100 dark:border-gray-800">
-              <h4 className="text-xs font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 mb-4 ml-1">Preferências de Visual</h4>
+            {/* Preferences Section */}
+            <div className="mt-12 pt-8 border-t border-gray-100 dark:border-gray-800 space-y-3">
+              <h4 className="text-xs font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 mb-4 ml-1">Preferências</h4>
               <div 
                 onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
                 className="flex items-center justify-between p-5 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-100 dark:border-gray-800 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800 transition-all group"
@@ -178,6 +214,77 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
                      theme === "dark" ? "translate-x-5" : "translate-x-0"
                    )} />
                 </div>
+              </div>
+
+              <div className="p-5 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-100 dark:border-gray-800 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="p-3 bg-white dark:bg-gray-700 rounded-xl shadow-sm text-amber-500 shrink-0">
+                      <Bell className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-gray-900 dark:text-gray-100">Avisos de manutenção</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Mostra alerta no Início e notificação quando faltarem 500 km ou menos.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={maintenanceAlertsEnabled}
+                    aria-label="Avisos de manutenção"
+                    onClick={handleToggleMaintenanceAlerts}
+                    className={cn(
+                      "h-6 w-11 shrink-0 rounded-full relative p-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                      maintenanceAlertsEnabled ? "bg-amber-500" : "bg-gray-200 dark:bg-gray-700"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200",
+                        maintenanceAlertsEnabled ? "translate-x-5" : "translate-x-0"
+                      )}
+                    />
+                  </button>
+                </div>
+
+                {maintenanceAlertsEnabled && (
+                  <div className="pl-0 sm:pl-14 flex flex-wrap items-center justify-between gap-2 pt-1">
+                    {notificationPermission === 'default' && (
+                      <>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">
+                          Notificações do navegador ainda não ativadas.
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleRequestBrowserNotifications()}
+                          className="border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                        >
+                          <Bell className="h-3.5 w-3.5 mr-1.5" />
+                          Ativar avisos
+                        </Button>
+                      </>
+                    )}
+                    {notificationPermission === 'granted' && (
+                      <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                        Notificações do navegador ativadas (máx. 1x por dia por manutenção).
+                      </span>
+                    )}
+                    {notificationPermission === 'denied' && (
+                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                        Notificações bloqueadas no navegador — os avisos dentro do app continuam ativos.
+                      </span>
+                    )}
+                    {notificationPermission === 'unsupported' && (
+                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                        Notificações externas indisponíveis neste navegador — os avisos no app continuam funcionando normalmente.
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

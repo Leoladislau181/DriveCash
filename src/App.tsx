@@ -18,6 +18,7 @@ import { LegalPage } from '@/pages/legal_page';
 import { EmailVerificationScreen } from '@/components/email-verification-screen';
 import { Layout } from '@/components/layout';
 import { useFinanceData } from '@/hooks/useFinanceData';
+import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
 import { ThemeProvider } from '@/components/theme-provider';
 import { FeatureProvider } from '@/contexts/FeatureContext';
 import { PremiumModal } from '@/components/premium-modal';
@@ -261,10 +262,19 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
   const [isNewLancamentoOpen, setIsNewLancamentoOpen] = useState(false);
   const [forceOpenProfile, setForceOpenProfile] = useState(false);
   const [forceOpenVehicle, setForceOpenVehicle] = useState(false);
+  const [forceOpenMaintenanceTab, setForceOpenMaintenanceTab] = useState(false);
   const [forceOpenCategory, setForceOpenCategory] = useState(false);
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
   const [isWizardOpen, setIsWizardOpen] = useState(false);
+
+  useMaintenanceAlerts({
+    userId: user.id,
+    manutencoes: loading ? [] : manutencoes,
+    vehicles,
+    lancamentos,
+    workShifts,
+  });
   const { settings: appSettings } = useAppSettings(true);
   const [dismissedBanner, setDismissedBanner] = useState<string | null>(() => {
     try {
@@ -397,6 +407,11 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
     setForceOpenVehicle(true);
   };
 
+  const handleNavigateToManutencao = () => {
+    setActiveTab('veiculos');
+    setForceOpenMaintenanceTab(true);
+  };
+
   const handleNavigateToNewCategory = () => {
     setActiveTab('categorias');
     setForceOpenCategory(true);
@@ -442,6 +457,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             onNavigate={setActiveTab}
             onNavigateToNewVehicle={handleNavigateToNewVehicle}
             onNavigateToNewCategory={handleNavigateToNewCategory}
+            onNavigateToManutencao={handleNavigateToManutencao}
           />
         )}
         {activeTab === 'lancamentos' && (
@@ -481,6 +497,8 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             onBackToHome={() => setActiveTab('inicio')}
             forceOpenAdd={forceOpenVehicle}
             onForceOpenReset={() => setForceOpenVehicle(false)}
+            forceOpenManutencao={forceOpenMaintenanceTab}
+            onForceOpenManutencaoReset={() => setForceOpenMaintenanceTab(false)}
           />
         )}
         {activeTab === 'funcionalidades' && (
@@ -560,7 +578,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             onNavigateToRelatorios={() => setActiveTab('relatorios')}
             onNavigateToPremium={() => setActiveTab('premium')}
             onNavigateToVeiculos={() => setActiveTab('veiculos')}
-            onNavigateToManutencao={() => setActiveTab('manutencao')}
+            onNavigateToManutencao={handleNavigateToManutencao}
             onNavigateToFuncionalidades={() => setActiveTab('funcionalidades')}
             onNavigateToCategorias={() => setActiveTab('categorias')}
             onNavigateToSuporte={() => setActiveTab('suporte')}

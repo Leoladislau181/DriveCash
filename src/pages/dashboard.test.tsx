@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Dashboard } from './dashboard';
 import { FeatureProvider } from '@/contexts/FeatureContext';
-import { Categoria, Lancamento, User, Vehicle, WorkShift } from '@/types';
+import { Categoria, Lancamento, Manutencao, User, Vehicle, WorkShift } from '@/types';
+import { setMaintenanceAlertsEnabled } from '@/lib/maintenanceAlerts';
 
 beforeEach(() => {
+  localStorage.clear();
   globalThis.ResizeObserver = class ResizeObserver {
     observe() {}
     unobserve() {}
@@ -379,5 +381,156 @@ describe('Dashboard Indicar WhatsApp referral button', () => {
     expect(lastYAxis.tickFormatter!(1500)).toBe('R$ 1,5k');
     expect(lastYAxis.tickFormatter!(2000)).toBe('R$ 2k');
     expect(container.textContent || '').not.toMatch(/v\.\d+k/);
+  });
+});
+
+describe('Dashboard upcoming maintenance alerts & browser notifications', () => {
+  it('shows upcoming maintenance alert with name, remaining km, Abrir manutenções button, and requests permission ONLY on Ativar avisos click', async () => {
+    const requestPermission = vi.fn().mockResolvedValue('granted');
+    const createdNotifications: Array<{ title: string; body?: string }> = [];
+
+    class MockNotification {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = vi.fn(async () => {
+        MockNotification.permission = 'granted';
+        return await requestPermission();
+      });
+      constructor(title: string, options?: NotificationOptions) {
+        createdNotifications.push({ title, body: options?.body });
+      }
+    }
+
+    const originalNotification = (window as { Notification?: unknown }).Notification;
+    Object.defineProperty(window, 'Notification', {
+      value: MockNotification,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const onNavigateToManutencao = vi.fn();
+      const soonMaint: Manutencao[] = [
+        {
+          id: 'm-oil',
+          user_id: 'u1',
+          vehicle_id: 'v1',
+          tipo: 'Troca de Óleo',
+          intervalo_km: 10000,
+          ultimo_km_realizado: 300, // initial_odometer is 10000 -> next is 10300 -> 300 km left
+          aviso_km_antes: 1000,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ];
+
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={lancamentos}
+            manutencoes={soonMaint}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+            onNavigateToManutencao={onNavigateToManutencao}
+          />
+        </FeatureProvider>,
+      );
+
+      // Permission must NOT be requested automatically on mount
+      expect(MockNotification.requestPermission).not.toHaveBeenCalled();
+
+      // Alert details & button to open Manutenções
+      expect(screen.getByText('Troca de Óleo')).toBeTruthy();
+      expect(screen.getByText(/Faltam 300 km\./i)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /Abrir manutenções/i }));
+      expect(onNavigateToManutencao).toHaveBeenCalledTimes(1);
+
+      // Permission requested only after clicking Ativar avisos
+      fireEvent.click(screen.getByRole('button', { name: /Ativar avisos/i }));
+      await waitFor(() => {
+        expect(MockNotification.requestPermission).toHaveBeenCalledTimes(1);
+        expect(createdNotifications).toHaveLength(1);
+      });
+      expect(createdNotifications[0].title).toContain('Troca de Óleo');
+      expect(createdNotifications[0].body).toContain('Faltam 300 km');
+    } finally {
+      Object.defineProperty(window, 'Notification', {
+        value: originalNotification,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('keeps showing in-app maintenance alert without error when browser lacks Notification API and respects toggle', () => {
+    const originalNotification = (window as { Notification?: unknown }).Notification;
+    Object.defineProperty(window, 'Notification', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const soonMaint: Manutencao[] = [
+        {
+          id: 'm-brake',
+          user_id: 'u1',
+          vehicle_id: 'v1',
+          tipo: 'Pastilhas de Freio',
+          intervalo_km: 10000,
+          ultimo_km_realizado: 400, // next 10400 -> 400 km left
+          aviso_km_antes: 500,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ];
+
+      const { unmount } = render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={lancamentos}
+            manutencoes={soonMaint}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
+
+      expect(screen.getByText('Pastilhas de Freio')).toBeTruthy();
+      expect(screen.getByText(/Faltam 400 km\./i)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Ativar avisos/i })).toBeNull();
+
+      unmount();
+
+      // When user turns Avisos de manutenção OFF, alert stays hidden
+      setMaintenanceAlertsEnabled('u1', false);
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={lancamentos}
+            manutencoes={soonMaint}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
+      expect(screen.queryByTestId('maintenance-alerts-section')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'Notification', {
+        value: originalNotification,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

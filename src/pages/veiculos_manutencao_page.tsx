@@ -17,6 +17,8 @@ interface VeiculosManutencaoPageProps {
   onBackToHome: () => void;
   forceOpenAdd?: boolean;
   onForceOpenReset?: () => void;
+  forceOpenManutencao?: boolean;
+  onForceOpenManutencaoReset?: () => void;
 }
 
 export function VeiculosManutencaoPage({ 
@@ -29,15 +31,26 @@ export function VeiculosManutencaoPage({
   onBack,
   onBackToHome,
   forceOpenAdd = false,
-  onForceOpenReset
+  onForceOpenReset,
+  forceOpenManutencao = false,
+  onForceOpenManutencaoReset,
 }: VeiculosManutencaoPageProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'veiculos' | 'manutencao'>('veiculos');
+  const [activeSubTab, setActiveSubTab] = useState<'veiculos' | 'manutencao'>(
+    forceOpenManutencao ? 'manutencao' : 'veiculos',
+  );
 
   useEffect(() => {
     if (forceOpenAdd) {
       setActiveSubTab('veiculos');
     }
   }, [forceOpenAdd]);
+
+  useEffect(() => {
+    if (forceOpenManutencao) {
+      setActiveSubTab('manutencao');
+      onForceOpenManutencaoReset?.();
+    }
+  }, [forceOpenManutencao, onForceOpenManutencaoReset]);
 
   return (
     <div className="space-y-6 pb-20">

@@ -8,7 +8,7 @@ import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfD
 import { ptBR } from 'date-fns/locale';
 import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
 
-import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp, MessageCircle } from 'lucide-react';
+import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp, MessageCircle, Bell, Wrench } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -32,6 +32,8 @@ import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
 import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
 import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
 import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
+import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
+import { formatRemainingKmText, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -54,6 +56,7 @@ interface DashboardProps {
   onNavigate?: (tab: string) => void;
   onNavigateToNewVehicle?: () => void;
   onNavigateToNewCategory?: () => void;
+  onNavigateToManutencao?: () => void;
 }
 
 const EMPTY_WORK_SHIFTS: WorkShift[] = [];
@@ -69,7 +72,8 @@ export function Dashboard({
   user, 
   onNavigate,
   onNavigateToNewVehicle,
-  onNavigateToNewCategory
+  onNavigateToNewCategory,
+  onNavigateToManutencao
 }: DashboardProps) {
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
@@ -576,30 +580,20 @@ export function Dashboard({
     return data;
   }, [lancamentos, monthsFilter, now]);
 
-  const maintenanceAlerts = useMemo(() => {
-    const alerts: { vehicle: Vehicle; manutencao: Manutencao; kmFaltante: number; status: 'warning' | 'danger'; currentOdometer: number }[] = [];
-    
-    manutencoes.forEach(m => {
-      const vehicle = vehicles.find(v => v.id === m.vehicle_id);
-      if (!vehicle) return;
+  const {
+    alerts: maintenanceAlerts,
+    alertsEnabled: maintenanceAlertsEnabled,
+    permission: notificationPermission,
+    requestPermissionAndNotify,
+  } = useMaintenanceAlerts({
+    userId: user.id,
+    manutencoes,
+    vehicles,
+    lancamentos,
+    workShifts,
+  });
 
-      // Find current odometer for this vehicle (lancamentos + shifts)
-      const currentOdometer = getVehicleCurrentOdometer(vehicle, lancamentos, workShifts);
-
-      const kmProximaManutencao = m.ultimo_km_realizado + m.intervalo_km;
-      const kmFaltante = kmProximaManutencao - currentOdometer;
-
-      if (kmFaltante <= 0) {
-        alerts.push({ vehicle, manutencao: m, kmFaltante, status: 'danger', currentOdometer });
-      } else if (kmFaltante <= (m.aviso_km_antes || 1000)) {
-        alerts.push({ vehicle, manutencao: m, kmFaltante, status: 'warning', currentOdometer });
-      }
-    });
-
-    return alerts.sort((a, b) => a.kmFaltante - b.kmFaltante);
-  }, [manutencoes, vehicles, lancamentos, workShifts]);
-
-  const handleOpenPerform = (alert: any) => {
+  const handleOpenPerform = (alert: UpcomingMaintenanceAlert) => {
     setPerformManutencao(alert.manutencao);
     setPerformVehicle(alert.vehicle);
     setPerformDate(format(new Date(), 'yyyy-MM-dd'));
@@ -853,11 +847,11 @@ export function Dashboard({
         />
       ) : null}
 
-      {maintenanceAlerts.length > 0 && preferences.alerta_manutencao && isPremium(user) && (
-        <div className="grid grid-cols-1 gap-3">
-          {maintenanceAlerts.map((alert, idx) => (
+      {maintenanceAlerts.length > 0 && maintenanceAlertsEnabled && (
+        <div data-testid="maintenance-alerts-section" className="grid grid-cols-1 gap-3">
+          {maintenanceAlerts.map((alert) => (
             <div 
-              key={idx} 
+              key={alert.manutencao.id} 
               className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border ${
                 alert.status === 'danger' 
                   ? 'bg-red-50 border-red-200 dark:bg-red-900/20 dark:border-red-800/50' 
@@ -868,25 +862,52 @@ export function Dashboard({
                 <AlertTriangle className={`h-6 w-6 shrink-0 ${alert.status === 'danger' ? 'text-red-500 dark:text-red-400' : 'text-yellow-500 dark:text-yellow-400'}`} />
                 <div>
                   <h4 className={`font-bold ${alert.status === 'danger' ? 'text-red-800 dark:text-red-300' : 'text-yellow-800 dark:text-yellow-300'}`}>
-                    {alert.status === 'danger' ? 'Manutenção Atrasada!' : 'Atenção: Manutenção Próxima'}
+                    {alert.status === 'danger' ? 'Manutenção Vencida!' : 'Atenção: Manutenção Próxima'}
                   </h4>
                   <p className={`text-sm ${alert.status === 'danger' ? 'text-red-600 dark:text-red-400' : 'text-yellow-700 dark:text-yellow-400'}`}>
-                    {alert.manutencao.tipo} do veículo <strong>{alert.vehicle.name}</strong>. 
-                    {alert.status === 'danger' 
-                      ? ` Passou ${Math.abs(alert.kmFaltante).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} km do limite.` 
-                      : ` Faltam apenas ${alert.kmFaltante.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} km.`}
+                    <strong>{alert.manutencao.tipo}</strong> do veículo <strong>{alert.vehicle.name}</strong>.{' '}
+                    {formatRemainingKmText(alert.kmFaltante)}
                   </p>
                 </div>
               </div>
-              <Button 
-                onClick={() => handleOpenPerform(alert)}
-                className={`shrink-0 self-start sm:self-auto ${alert.status === 'danger' ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-yellow-600 hover:bg-yellow-700 text-white'}`}
-              >
-                <CheckCircle className="h-4 w-4 mr-2" />
-                Realizar
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => (onNavigateToManutencao ? onNavigateToManutencao() : onNavigate?.('veiculos'))}
+                  className="bg-white/80 dark:bg-gray-900/80 border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-white dark:hover:bg-gray-800"
+                >
+                  <Wrench className="h-4 w-4 mr-2" />
+                  Abrir manutenções
+                </Button>
+                <Button 
+                  type="button"
+                  onClick={() => handleOpenPerform(alert)}
+                  className={`${alert.status === 'danger' ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-yellow-600 hover:bg-yellow-700 text-white'}`}
+                >
+                  <CheckCircle className="h-4 w-4 mr-2" />
+                  Realizar
+                </Button>
+              </div>
             </div>
           ))}
+          {notificationPermission === 'default' && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+              <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300">
+                Deseja receber notificação do navegador quando uma manutenção estiver próxima?
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void requestPermissionAndNotify()}
+                className="shrink-0 self-start sm:self-auto border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300 dark:hover:bg-amber-900/30"
+              >
+                <Bell className="h-4 w-4 mr-1.5" />
+                Ativar avisos
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
