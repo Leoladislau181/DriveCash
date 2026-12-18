@@ -42,6 +42,8 @@ import {
 } from '@/lib/safeStorage';
 import { buildReferralUrl } from '@/lib/referralShare';
 import { EmailAuthMode, translateFirebaseAuthError, validateEmailPasswordForm } from '@/lib/authErrors';
+import { useLegalSettings } from '@/hooks/useLegalSettings';
+import { navigateToPath, savePendingLegalAcceptance } from '@/lib/legal';
 
 export function Auth() {
   const [loading, setLoading] = useState(false);
@@ -54,8 +56,10 @@ export function Auth() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
   const [referredBy, setReferredBy] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const { legalSettings } = useLegalSettings(true);
 
   const iosEnvironment = useMemo(() => {
     if (typeof window === 'undefined') {
@@ -140,11 +144,28 @@ export function Auth() {
     }
   };
 
+  const handleLegalLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, path: '/privacidade' | '/termos') => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    navigateToPath(path);
+  };
+
   const handleGoogleSignIn = async () => {
+    if (authMode === 'signup' && !acceptedLegal) {
+      setError('Você precisa ler e concordar com os Termos de Uso e a Política de Privacidade para criar sua conta.');
+      setSuccessMsg(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     setSuccessMsg(null);
     try {
+      if (authMode === 'signup') {
+        savePendingLegalAcceptance({
+          version: legalSettings.version,
+          acceptedAt: new Date().toISOString(),
+        });
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (err: any) {
       setError(translateFirebaseAuthError(err));
@@ -170,6 +191,7 @@ export function Auth() {
       email,
       password,
       confirmPassword,
+      acceptedLegal,
     });
     if ('error' in check) {
       setError(check.error);
@@ -186,6 +208,10 @@ export function Auth() {
       }
 
       if (authMode === 'signup') {
+        savePendingLegalAcceptance({
+          version: legalSettings.version,
+          acceptedAt: new Date().toISOString(),
+        });
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         const cleanName = fullName.trim().slice(0, 120);
         if (cleanName) {
@@ -443,23 +469,56 @@ export function Auth() {
                 )}
 
                 {authMode === 'signup' && (
-                  <div className="space-y-1">
-                    <label htmlFor="auth-confirm-password" className="text-xs font-semibold text-gray-700 dark:text-gray-300">
-                      Confirmar senha
-                    </label>
-                    <div className="relative">
-                      <Lock className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <Input
-                        id="auth-confirm-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Repita a senha"
-                        className="pl-9 h-11"
-                      />
+                  <>
+                    <div className="space-y-1">
+                      <label htmlFor="auth-confirm-password" className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                        Confirmar senha
+                      </label>
+                      <div className="relative">
+                        <Lock className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Input
+                          id="auth-confirm-password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Repita a senha"
+                          className="pl-9 h-11"
+                        />
+                      </div>
                     </div>
-                  </div>
+
+                    <label
+                      htmlFor="auth-legal-accept"
+                      className="flex items-start gap-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/40 p-3 cursor-pointer select-none"
+                    >
+                      <input
+                        id="auth-legal-accept"
+                        type="checkbox"
+                        checked={acceptedLegal}
+                        onChange={(e) => setAcceptedLegal(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-gray-300 text-amber-600 focus:ring-amber-500 shrink-0"
+                      />
+                      <span className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                        Li e concordo com os{' '}
+                        <a
+                          href="/termos"
+                          onClick={(e) => handleLegalLinkClick(e, '/termos')}
+                          className="font-semibold text-amber-600 hover:underline dark:text-amber-400"
+                        >
+                          Termos de Uso
+                        </a>{' '}
+                        e a{' '}
+                        <a
+                          href="/privacidade"
+                          onClick={(e) => handleLegalLinkClick(e, '/privacidade')}
+                          className="font-semibold text-amber-600 hover:underline dark:text-amber-400"
+                        >
+                          Política de Privacidade
+                        </a>
+                      </span>
+                    </label>
+                  </>
                 )}
 
                 <Button
@@ -591,6 +650,24 @@ export function Auth() {
                 <span>
                   Seus lançamentos, veículos e relatórios ficam sincronizados na nuvem com criptografia e acesso rápido.
                 </span>
+              </div>
+
+              <div className="flex items-center justify-center gap-4 pt-1 text-xs text-gray-500 dark:text-gray-400">
+                <a
+                  href="/privacidade"
+                  onClick={(e) => handleLegalLinkClick(e, '/privacidade')}
+                  className="hover:text-amber-600 dark:hover:text-amber-400 underline-offset-4 hover:underline"
+                >
+                  Privacidade
+                </a>
+                <span aria-hidden="true">•</span>
+                <a
+                  href="/termos"
+                  onClick={(e) => handleLegalLinkClick(e, '/termos')}
+                  className="hover:text-amber-600 dark:hover:text-amber-400 underline-offset-4 hover:underline"
+                >
+                  Termos
+                </a>
               </div>
             </CardContent>
           </Card>

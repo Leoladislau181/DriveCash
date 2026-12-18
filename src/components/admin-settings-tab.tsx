@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import {
+  FileText,
   History,
   Megaphone,
   Save,
@@ -13,6 +14,7 @@ import {
   AppSettings,
   BannerAudience,
   BannerTone,
+  LegalSettings,
 } from '@/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -26,6 +28,11 @@ import {
   getYearlySavingsSummary,
   validateAppSettingsInput,
 } from '@/lib/appSettings';
+import {
+  DEFAULT_LEGAL_SETTINGS,
+  LEGAL_MAX_TEXT_LENGTH,
+  validateLegalSettingsInput,
+} from '@/lib/legal';
 import { formatCurrencyBRL } from '@/lib/adminPayments';
 
 interface AdminSettingsTabProps {
@@ -36,6 +43,9 @@ interface AdminSettingsTabProps {
     next: AppSettings,
     kind: 'banner' | 'pricing',
   ) => Promise<void> | void;
+  legalSettings?: LegalSettings;
+  savingLegal?: boolean;
+  onSaveLegalSettings?: (next: { privacy_text: string; terms_text: string }) => Promise<void> | void;
 }
 
 function AuditBadge({ action }: { action: AdminAuditAction }) {
@@ -65,6 +75,9 @@ export function AdminSettingsTab({
   auditLogs,
   saving,
   onSaveSettings,
+  legalSettings = DEFAULT_LEGAL_SETTINGS,
+  savingLegal = false,
+  onSaveLegalSettings,
 }: AdminSettingsTabProps) {
   const [bannerEnabled, setBannerEnabled] = useState(settings.banner_enabled);
   const [bannerTitle, setBannerTitle] = useState(settings.banner_title || '');
@@ -77,6 +90,9 @@ export function AdminSettingsTab({
   const [pixKeyLabel, setPixKeyLabel] = useState(settings.pix_key_label || '');
   const [pixKey, setPixKey] = useState(settings.pix_key);
   const [referralBonusDays, setReferralBonusDays] = useState(String(settings.referral_bonus_days));
+
+  const [privacyText, setPrivacyText] = useState(legalSettings.privacy_text);
+  const [termsText, setTermsText] = useState(legalSettings.terms_text);
 
   const [formError, setFormError] = useState('');
   const [actionFilter, setActionFilter] = useState<AuditActionFilter>('all');
@@ -94,6 +110,11 @@ export function AdminSettingsTab({
     setPixKey(settings.pix_key);
     setReferralBonusDays(String(settings.referral_bonus_days));
   }, [settings]);
+
+  useEffect(() => {
+    setPrivacyText(legalSettings.privacy_text);
+    setTermsText(legalSettings.terms_text);
+  }, [legalSettings]);
 
   const parsedMonthly = Number(monthlyPrice.replace(',', '.'));
   const parsedYearly = Number(yearlyPrice.replace(',', '.'));
@@ -132,6 +153,21 @@ export function AdminSettingsTab({
       },
       kind,
     );
+  };
+
+  const handleSaveLegal = async () => {
+    setFormError('');
+    const result = validateLegalSettingsInput({
+      privacy_text: privacyText,
+      terms_text: termsText,
+    });
+    if ('error' in result) {
+      setFormError(result.error);
+      return;
+    }
+    if (onSaveLegalSettings) {
+      await onSaveLegalSettings(result.normalized);
+    }
   };
 
   const actionOptions = [
@@ -399,6 +435,83 @@ export function AdminSettingsTab({
           </CardContent>
         </Card>
       </div>
+
+      {/* Textos Legais Card */}
+      <Card className="border-none shadow-sm bg-white dark:bg-gray-900">
+        <CardHeader className="border-b border-gray-100 dark:border-gray-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base font-bold flex items-center gap-2">
+                <FileText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                Textos legais
+              </CardTitle>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                Edite os textos públicos exibidos em /privacidade e /termos. Ao salvar, a data de atualização e a versão são atualizadas automaticamente.
+              </p>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-gray-800 text-xs font-semibold text-gray-600 dark:text-gray-300 tabular-nums">
+              Versão {legalSettings.version}
+            </span>
+          </div>
+        </CardHeader>
+        <CardContent className="p-5 space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="admin-legal-privacy"
+                  className="text-xs font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Política de Privacidade
+                </label>
+                <span className="text-[11px] text-gray-400 tabular-nums">
+                  Última atualização: {formatAuditDate(legalSettings.privacy_updated_at || legalSettings.updated_at || '')}
+                </span>
+              </div>
+              <textarea
+                id="admin-legal-privacy"
+                value={privacyText}
+                onChange={(e) => setPrivacyText(e.target.value.slice(0, LEGAL_MAX_TEXT_LENGTH))}
+                rows={10}
+                placeholder="Digite o texto completo da Política de Privacidade..."
+                className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2.5 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="admin-legal-terms"
+                  className="text-xs font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Termos de Uso
+                </label>
+                <span className="text-[11px] text-gray-400 tabular-nums">
+                  Última atualização: {formatAuditDate(legalSettings.terms_updated_at || legalSettings.updated_at || '')}
+                </span>
+              </div>
+              <textarea
+                id="admin-legal-terms"
+                value={termsText}
+                onChange={(e) => setTermsText(e.target.value.slice(0, LEGAL_MAX_TEXT_LENGTH))}
+                rows={10}
+                placeholder="Digite o texto completo dos Termos de Uso..."
+                className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2.5 text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+              />
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            disabled={savingLegal}
+            onClick={handleSaveLegal}
+            className="w-full sm:w-auto bg-amber-600 hover:bg-amber-700 text-white gap-2"
+          >
+            <Save className="h-4 w-4" />
+            {savingLegal ? 'Salvando...' : 'Salvar Textos Legais'}
+          </Button>
+        </CardContent>
+      </Card>
 
       {/* Admin Audit Trail Card */}
       <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">

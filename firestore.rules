@@ -55,6 +55,10 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is bool);
     }
 
+    function isOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
     function hasValidTimestampsOnCreate(data) {
       return data.createdAt == request.time && data.updatedAt == request.time;
     }
@@ -73,6 +77,7 @@ service cloud.firestore {
           'referral_code', 'referred_by', 'premium_until', 'premium_status',
           'premium_plan', 'payment_receipt_id', 'was_premium_before_renewal',
           'last_rewarded_referral_id', 'role', 'status', 'preferences',
+          'legal_accepted_version', 'legal_accepted_at',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -91,6 +96,8 @@ service cloud.firestore {
         && data.role in ['user', 'admin']
         && data.status in ['active', 'blocked']
         && (!('preferences' in data) || data.preferences == null || (data.preferences is map && data.preferences.keys().size() <= 15))
+        && isOptionalInt(data, 'legal_accepted_version', 1, 100000)
+        && isOptionalString(data, 'legal_accepted_at', 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -322,6 +329,21 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidLegalSettings(data) {
+      return data.keys().hasAll([
+          'privacy_text', 'terms_text', 'privacy_updated_at', 'terms_updated_at', 'version', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'privacy_text', 'terms_text', 'privacy_updated_at', 'terms_updated_at', 'version', 'updatedAt'
+        ])
+        && data.privacy_text is string && data.privacy_text.size() >= 1 && data.privacy_text.size() <= 40000
+        && data.terms_text is string && data.terms_text.size() >= 1 && data.terms_text.size() <= 40000
+        && data.privacy_updated_at is string && data.privacy_updated_at.size() >= 10 && data.privacy_updated_at.size() <= 40
+        && data.terms_updated_at is string && data.terms_updated_at.size() >= 10 && data.terms_updated_at.size() <= 40
+        && data.version is int && data.version >= 1 && data.version <= 100000
+        && data.updatedAt == request.time;
+    }
+
     function isValidAdminAuditLog(data) {
       return data.keys().hasAll(['action', 'actor_id', 'actor_email', 'details', 'createdAt'])
         && data.keys().hasOnly(['action', 'actor_id', 'actor_email', 'target_user_id', 'target_label', 'details', 'createdAt'])
@@ -331,7 +353,7 @@ service cloud.firestore {
           'user_blocked', 'user_unblocked', 'user_deleted',
           'admin_promoted', 'admin_demoted',
           'referral_bonus_released',
-          'settings_updated', 'banner_updated'
+          'settings_updated', 'banner_updated', 'legal_updated'
         ]
         && isValidId(data.actor_id)
         && data.actor_email is string && data.actor_email.size() <= 255
@@ -451,6 +473,17 @@ service cloud.firestore {
                 && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.lancamentos_count >= 10
                 && get(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == false
                 && getAfter(/databases/$(database)/documents/referrals/$(incoming().last_rewarded_referral_id)).data.rewarded == true
+              )
+              ||
+              // Action 4: Record legal terms acceptance version and timestamp
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['legal_accepted_version', 'legal_accepted_at', 'updatedAt'])
+                && incoming().legal_accepted_version is int
+                && incoming().legal_accepted_version >= 1
+                && incoming().legal_accepted_version <= 100000
+                && incoming().legal_accepted_at is string
+                && incoming().legal_accepted_at.size() >= 10
+                && incoming().legal_accepted_at.size() <= 40
               )
             )
           )
@@ -799,11 +832,13 @@ service cloud.firestore {
     }
 
     match /app_settings/{settingId} {
-      allow get: if isSignedIn() && settingId == 'global';
+      allow get: if (isSignedIn() && settingId == 'global') || settingId == 'legal';
       allow list: if isSignedIn() && isAdmin();
       allow create, update: if isAdmin()
-        && settingId == 'global'
-        && isValidAppSettings(incoming());
+        && (
+          (settingId == 'global' && isValidAppSettings(incoming()))
+          || (settingId == 'legal' && isValidLegalSettings(incoming()))
+        );
       allow delete: if false;
     }
 

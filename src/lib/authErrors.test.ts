@@ -45,6 +45,21 @@ describe('authErrors', () => {
         email: 'driver@example.com',
         password: 'password123',
         confirmPassword: 'password123',
+        acceptedLegal: false,
+      }),
+    ).toEqual({
+      valid: false,
+      error: 'Você precisa ler e concordar com os Termos de Uso e a Política de Privacidade para criar sua conta.',
+    });
+
+    expect(
+      validateEmailPasswordForm({
+        mode: 'signup',
+        name: 'Carlos Silva',
+        email: 'driver@example.com',
+        password: 'password123',
+        confirmPassword: 'password123',
+        acceptedLegal: true,
       }),
     ).toEqual({ valid: true });
 

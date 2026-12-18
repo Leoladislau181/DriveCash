@@ -146,6 +146,17 @@ export function UserDetailsModal({
               )}
             />
           </div>
+          <div className="col-span-2">
+            <DetailItem
+              icon={ShieldCheck}
+              label="Aceite Legal"
+              value={
+                user.legal_accepted_version && user.legal_accepted_at
+                  ? `Versão ${user.legal_accepted_version} em ${new Date(user.legal_accepted_at).toLocaleString('pt-BR')}`
+                  : 'Não registrado'
+              }
+            />
+          </div>
         </div>
 
         {user.premium_status === 'pending' && (

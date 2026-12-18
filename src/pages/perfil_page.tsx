@@ -7,7 +7,8 @@ import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { getAccountSecuritySummary } from '@/lib/authErrors';
 import { truncateString } from '@/lib/firestoreHelpers';
-import { ChevronLeft, X, Moon, Sun, ShieldCheck } from 'lucide-react';
+import { formatLegalDate, navigateToPath } from '@/lib/legal';
+import { ChevronLeft, X, Moon, Sun, ShieldCheck, FileText } from 'lucide-react';
 import { ProfilePhotoUpload } from '@/components/profile-photo-upload';
 import { useTheme } from '@/components/theme-provider';
 import { cn } from '@/lib/utils';
@@ -192,6 +193,45 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
                     {securitySummary.description}
                   </p>
                 </div>
+              </div>
+            </div>
+
+            {/* Legal Documents Section */}
+            <div className="mt-6 pt-6 border-t border-gray-100 dark:border-gray-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-black uppercase tracking-widest text-gray-400 dark:text-gray-500 ml-1">
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Documentos Legais</span>
+                </div>
+                {user.legal_accepted_version && user.legal_accepted_at && (
+                  <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                    Versão {user.legal_accepted_version} aceita em {formatLegalDate(user.legal_accepted_at)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href="/privacidade"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateToPath('/privacidade');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
+                >
+                  Privacidade
+                </a>
+                <a
+                  href="/termos"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    navigateToPath('/termos');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
+                >
+                  Termos
+                </a>
               </div>
             </div>
           </CardContent>

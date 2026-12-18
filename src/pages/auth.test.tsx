@@ -23,6 +23,20 @@ vi.mock('firebase/auth', () => ({
 vi.mock('@/lib/firebase', () => ({
   auth: {},
   googleProvider: {},
+  db: {},
+}));
+
+vi.mock('@/hooks/useLegalSettings', () => ({
+  useLegalSettings: () => ({
+    loading: false,
+    legalSettings: {
+      privacy_text: 'Privacidade',
+      terms_text: 'Termos',
+      privacy_updated_at: '2026-12-18T00:00:00.000Z',
+      terms_updated_at: '2026-12-18T00:00:00.000Z',
+      version: 2,
+    },
+  }),
 }));
 
 function mockMatchMedia(standalone: boolean) {
@@ -148,7 +162,7 @@ describe('Auth page iOS, Google & Email/Password flows', () => {
     expect(createUserWithEmailAndPasswordMock).not.toHaveBeenCalled();
   });
 
-  it('creates account with email/password, saves displayName, and sends verification email', async () => {
+  it('blocks signup when legal consent checkbox is unchecked, allows when checked, and exposes Privacidade/Termos links', async () => {
     const fakeUser = { uid: 'u-email-1', email: 'joao@example.com' };
     createUserWithEmailAndPasswordMock.mockResolvedValueOnce({ user: fakeUser });
     updateProfileMock.mockResolvedValueOnce(undefined);
@@ -156,11 +170,21 @@ describe('Auth page iOS, Google & Email/Password flows', () => {
 
     render(<Auth />);
 
+    expect(screen.getByRole('link', { name: 'Privacidade' }).getAttribute('href')).toBe('/privacidade');
+    expect(screen.getByRole('link', { name: 'Termos' }).getAttribute('href')).toBe('/termos');
+
     fireEvent.click(screen.getByRole('button', { name: 'Criar conta' }));
     fireEvent.change(screen.getByLabelText('Nome completo'), { target: { value: 'João Motorista' } });
     fireEvent.change(screen.getByLabelText('E-mail'), { target: { value: ' joao@example.com ' } });
     fireEvent.change(screen.getByLabelText('Senha'), { target: { value: 'segredo123' } });
     fireEvent.change(screen.getByLabelText('Confirmar senha'), { target: { value: 'segredo123' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar conta com e-mail' }));
+    expect(screen.getByText(/precisa ler e concordar com os Termos de Uso e a Política de Privacidade/i)).toBeTruthy();
+    expect(createUserWithEmailAndPasswordMock).not.toHaveBeenCalled();
+
+    const checkbox = screen.getByRole('checkbox', { name: /Li e concordo com os Termos de Uso e a Política de Privacidade/i });
+    fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('button', { name: 'Criar conta com e-mail' }));
 
     await waitFor(() => {

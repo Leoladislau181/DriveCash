@@ -6,6 +6,7 @@ export interface EmailFormInput {
   email: string;
   password?: string;
   confirmPassword?: string;
+  acceptedLegal?: boolean;
 }
 
 const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -36,6 +37,13 @@ export function validateEmailPasswordForm(
 
   if (input.mode === 'signup' && password !== (input.confirmPassword || '')) {
     return { valid: false, error: 'As senhas não coincidem.' };
+  }
+
+  if (input.mode === 'signup' && !input.acceptedLegal) {
+    return {
+      valid: false,
+      error: 'Você precisa ler e concordar com os Termos de Uso e a Política de Privacidade para criar sua conta.',
+    };
   }
 
   return { valid: true };

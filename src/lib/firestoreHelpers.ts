@@ -25,6 +25,13 @@ import {
   WorkShift,
 } from '@/types';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
+import {
+  clearPendingLegalAcceptance,
+  DEFAULT_LEGAL_SETTINGS,
+  docToLegalSettings,
+  LEGAL_SETTINGS_DOC_ID,
+  loadPendingLegalAcceptance,
+} from '@/lib/legal';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'leoladislau181@gmail.com';
 
@@ -144,6 +151,14 @@ export function docToProfile(id: string, data: Record<string, unknown>): User {
     role: (data.role as User['role']) || 'user',
     status: (data.status as User['status']) || 'active',
     preferences: (data.preferences as User['preferences']) || {},
+    legal_accepted_version:
+      typeof data.legal_accepted_version === 'number' && Number.isFinite(data.legal_accepted_version)
+        ? Math.trunc(data.legal_accepted_version)
+        : undefined,
+    legal_accepted_at:
+      typeof data.legal_accepted_at === 'string' && data.legal_accepted_at.trim().length > 0
+        ? data.legal_accepted_at
+        : undefined,
     created_at: tsToIso(data.createdAt),
   };
 }
@@ -396,6 +411,23 @@ export async function ensureUserProfile(
     }
   }
 
+  let acceptedVersion = DEFAULT_LEGAL_SETTINGS.version;
+  let acceptedAt = new Date().toISOString();
+  const pendingLegal = loadPendingLegalAcceptance();
+  if (pendingLegal) {
+    acceptedVersion = pendingLegal.version;
+    acceptedAt = pendingLegal.acceptedAt;
+  } else {
+    try {
+      const legalSnap = await getDoc(doc(db, 'app_settings', LEGAL_SETTINGS_DOC_ID));
+      if (legalSnap.exists()) {
+        acceptedVersion = docToLegalSettings(legalSnap.data()).version;
+      }
+    } catch {
+      // Fallback to default legal version
+    }
+  }
+
   const batch = writeBatch(db);
   const nowTs = serverTimestamp();
 
@@ -413,6 +445,8 @@ export async function ensureUserProfile(
     role: isBootstrapAdmin ? 'admin' : 'user',
     status: 'active',
     premium_status: 'none',
+    legal_accepted_version: acceptedVersion,
+    legal_accepted_at: truncateString(acceptedAt, 40),
     preferences: {
       modulo_pessoal: true,
       modulo_turnos: true,
@@ -450,6 +484,7 @@ export async function ensureUserProfile(
 
   try {
     await batch.commit();
+    clearPendingLegalAcceptance();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `profiles/${uid}`);
   }
@@ -465,6 +500,8 @@ export async function ensureUserProfile(
     premium_status: 'none',
     role: isBootstrapAdmin ? 'admin' : 'user',
     status: 'active',
+    legal_accepted_version: acceptedVersion,
+    legal_accepted_at: truncateString(acceptedAt, 40),
     preferences: profileData.preferences as User['preferences'],
     created_at: new Date().toISOString(),
   };

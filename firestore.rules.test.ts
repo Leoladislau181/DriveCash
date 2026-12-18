@@ -130,4 +130,15 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     });
     expect(rulesText).toContain("isOptionalString(data, 'observacao', 500)");
   });
+
+  it('enforces public read of legal settings without exposing global settings and restricts legal writes to admins', () => {
+    expect(blueprint.entities.LegalSettings).toBeDefined();
+    expect(blueprint.entities.Profile.properties.legal_accepted_version).toEqual({ type: 'integer' });
+    expect(blueprint.entities.Profile.properties.legal_accepted_at).toEqual({ type: 'string', maxLength: 40 });
+    expect(rulesText).toContain('function isValidLegalSettings(data)');
+    expect(rulesText).toContain("allow get: if (isSignedIn() && settingId == 'global') || settingId == 'legal';");
+    expect(rulesText).toContain("(settingId == 'legal' && isValidLegalSettings(incoming()))");
+    expect(rulesText).toContain("isOptionalInt(data, 'legal_accepted_version', 1, 100000)");
+    expect(rulesText).toContain("isOptionalString(data, 'legal_accepted_at', 40)");
+  });
 });

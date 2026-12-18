@@ -12,7 +12,9 @@ import {
 import { performSafeSignOut, syncOfflineQueue } from '@/lib/offlineSync';
 import { User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
+import { getLegalPageKindFromPath, LEGAL_NAVIGATE_EVENT, navigateToPath } from '@/lib/legal';
 import { Auth } from '@/pages/auth';
+import { LegalPage } from '@/pages/legal_page';
 import { EmailVerificationScreen } from '@/components/email-verification-screen';
 import { Layout } from '@/components/layout';
 import { useFinanceData } from '@/hooks/useFinanceData';
@@ -60,10 +62,23 @@ const CalculadoraGanhos = React.lazy(() =>
 const TurnosPage = React.lazy(() => import('@/pages/turnos_page').then((m) => ({ default: m.TurnosPage })));
 
 export default function App() {
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+  );
   const [authReady, setAuthReady] = useState(false);
   const [unverifiedUser, setUnverifiedUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    const syncPath = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', syncPath);
+    window.addEventListener(LEGAL_NAVIGATE_EVENT, syncPath);
+    return () => {
+      window.removeEventListener('popstate', syncPath);
+      window.removeEventListener(LEGAL_NAVIGATE_EVENT, syncPath);
+    };
+  }, []);
 
   const completeUserLogin = useCallback(async (firebaseUser: FirebaseUser) => {
     const refCode = safeSessionStorageGet('drivecash_referred_by');
@@ -166,6 +181,19 @@ export default function App() {
       document.getElementsByTagName('head')[0].appendChild(link);
     }
   }, [user?.foto_url]);
+
+  const legalKind = getLegalPageKindFromPath(pathname);
+  if (legalKind) {
+    return (
+      <ThemeProvider defaultTheme="light" storageKey="drivecash-theme">
+        <LegalPage
+          kind={legalKind}
+          onBack={() => navigateToPath('/')}
+          onSwitchKind={(next) => navigateToPath(next === 'privacidade' ? '/privacidade' : '/termos')}
+        />
+      </ThemeProvider>
+    );
+  }
 
   if (fatalError) {
     throw fatalError;

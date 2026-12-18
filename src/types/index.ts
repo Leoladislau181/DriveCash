@@ -159,6 +159,15 @@ export interface AppSettings {
   updated_at?: string;
 }
 
+export interface LegalSettings {
+  privacy_text: string;
+  terms_text: string;
+  privacy_updated_at: string;
+  terms_updated_at: string;
+  version: number;
+  updated_at?: string;
+}
+
 export type AdminAuditAction =
   | 'payment_approved'
   | 'payment_rejected'
@@ -172,7 +181,8 @@ export type AdminAuditAction =
   | 'admin_demoted'
   | 'referral_bonus_released'
   | 'settings_updated'
-  | 'banner_updated';
+  | 'banner_updated'
+  | 'legal_updated';
 
 export interface AdminAuditLog {
   id: string;
@@ -213,6 +223,8 @@ export interface User {
   role?: 'user' | 'admin';
   status?: 'active' | 'blocked';
   preferences?: UserPreferences;
+  legal_accepted_version?: number;
+  legal_accepted_at?: string;
   created_at?: string;
   vehicle_count?: number;
   lancamentos_count?: number;

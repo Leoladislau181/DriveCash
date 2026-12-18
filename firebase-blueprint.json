@@ -21,6 +21,8 @@
         "role": { "type": "string", "enum": ["user", "admin"] },
         "status": { "type": "string", "enum": ["active", "blocked"] },
         "preferences": { "type": "object" },
+        "legal_accepted_version": { "type": "integer" },
+        "legal_accepted_at": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -260,6 +262,20 @@
       },
       "required": ["monthly_price", "yearly_price", "pix_key", "referral_bonus_days", "banner_enabled", "banner_audience", "banner_tone", "updatedAt"]
     },
+    "LegalSettings": {
+      "title": "LegalSettings",
+      "description": "Publicly readable legal documents (Privacy Policy and Terms of Use) editable only by administrators.",
+      "type": "object",
+      "properties": {
+        "privacy_text": { "type": "string", "minLength": 1, "maxLength": 40000 },
+        "terms_text": { "type": "string", "minLength": 1, "maxLength": 40000 },
+        "privacy_updated_at": { "type": "string", "maxLength": 40 },
+        "terms_updated_at": { "type": "string", "maxLength": 40 },
+        "version": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["privacy_text", "terms_text", "privacy_updated_at", "terms_updated_at", "version", "updatedAt"]
+    },
     "AdminAuditLog": {
       "title": "AdminAuditLog",
       "description": "Immutable record of sensitive administrative actions.",
@@ -331,7 +347,7 @@
     },
     "/app_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSettings" },
-      "description": "Global dynamic application configuration readable by signed-in users and writable by admins."
+      "description": "Global dynamic configuration (global requires sign-in, legal is publicly readable) writable only by admins."
     },
     "/admin_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLog" },

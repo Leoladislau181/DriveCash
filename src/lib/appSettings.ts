@@ -45,6 +45,7 @@ export const AUDIT_ACTION_META: Record<
   referral_bonus_released: { label: 'Bônus indicação', tone: 'emerald' },
   settings_updated: { label: 'Configurações salvas', tone: 'slate' },
   banner_updated: { label: 'Banner atualizado', tone: 'slate' },
+  legal_updated: { label: 'Textos legais salvos', tone: 'slate' },
 };
 
 function roundPrice(value: number): number {

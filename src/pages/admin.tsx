@@ -12,7 +12,9 @@ import { AdminEngagementTab } from '@/components/admin-engagement-tab';
 import { AdminReferralsTab } from '@/components/admin-referrals-tab';
 import { AdminSettingsTab } from '@/components/admin-settings-tab';
 import { useAppSettings } from '@/hooks/useAppSettings';
+import { useLegalSettings } from '@/hooks/useLegalSettings';
 import { APP_SETTINGS_DOC_ID, docToAdminAuditLog, recordAdminAuditLog } from '@/lib/appSettings';
+import { LEGAL_SETTINGS_DOC_ID, saveLegalSettingsToCache } from '@/lib/legal';
 import { deleteUserAndData } from '@/lib/adminUserDeletion';
 import { PlatformTotals, extractLastLancamentoIso } from '@/lib/adminEngagement';
 import { EnrichedReferral, REFERRAL_GOAL_LANCAMENTOS } from '@/lib/adminReferrals';
@@ -65,7 +67,9 @@ export function Admin({ user, onBack }: AdminProps) {
   const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingLegal, setSavingLegal] = useState(false);
   const { settings: appSettings } = useAppSettings(user.role === 'admin');
+  const { legalSettings } = useLegalSettings(user.role === 'admin');
   const [processingReferralId, setProcessingReferralId] = useState<string | null>(null);
   const [processingReceiptId, setProcessingReceiptId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<RejectPaymentTarget | null>(null);
@@ -890,6 +894,52 @@ export function Admin({ user, onBack }: AdminProps) {
     }
   };
 
+  const handleSaveLegalSettings = async (next: { privacy_text: string; terms_text: string }) => {
+    setSavingLegal(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nowIso = new Date().toISOString();
+      const nextVersion = Math.max(1, Math.trunc(legalSettings.version || 0) + 1);
+      await setDoc(doc(db, 'app_settings', LEGAL_SETTINGS_DOC_ID), {
+        privacy_text: next.privacy_text,
+        terms_text: next.terms_text,
+        privacy_updated_at: nowIso,
+        terms_updated_at: nowIso,
+        version: nextVersion,
+        updatedAt: serverTimestamp(),
+      });
+
+      saveLegalSettingsToCache({
+        privacy_text: next.privacy_text,
+        terms_text: next.terms_text,
+        privacy_updated_at: nowIso,
+        terms_updated_at: nowIso,
+        version: nextVersion,
+        updated_at: nowIso,
+      });
+
+      await recordAdminAuditLog({
+        action: 'legal_updated',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetLabel: 'Textos Legais',
+        details: `Política de Privacidade e Termos de Uso atualizados (Versão ${nextVersion}).`,
+      });
+
+      setSuccessMsg(`Textos legais salvos com sucesso (Versão ${nextVersion})!`);
+      await fetchAdminData();
+    } catch (error: any) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `app_settings/${LEGAL_SETTINGS_DOC_ID}`);
+      } catch (handledErr: any) {
+        setErrorMsg(handledErr.message || 'Erro ao salvar textos legais.');
+      }
+    } finally {
+      setSavingLegal(false);
+    }
+  };
+
   const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'payments' | 'engagement' | 'referrals' | 'tickets' | 'settings'>('users');
   const pendingReceiptsCount = paymentReceipts.filter((r) => r.status === 'pending').length;
   const eligibleReferralsCount = referrals.filter((r) => {
@@ -1434,6 +1484,9 @@ export function Admin({ user, onBack }: AdminProps) {
           auditLogs={auditLogs}
           saving={savingSettings}
           onSaveSettings={handleSaveAppSettings}
+          legalSettings={legalSettings}
+          savingLegal={savingLegal}
+          onSaveLegalSettings={handleSaveLegalSettings}
         />
       ) : (() => {
         const ticketCounts = countTicketsByStatus(supportTickets);

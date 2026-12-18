@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Home, Plus, Star, Menu, User as UserIcon, X } from 'lucide-react';
 import { cn, isPremium } from '@/lib/utils';
 import { performSafeSignOut } from '@/lib/offlineSync';
+import { navigateToPath } from '@/lib/legal';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { User } from '@/types';
 
@@ -149,6 +150,32 @@ export function Layout({ children, activeTab, setActiveTab, onNewLancamento, onP
         <OfflineBanner userId={user?.id} />
         {children}
       </main>
+
+      <footer className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-4 border-t border-gray-100 dark:border-gray-800/80 text-xs text-gray-500 dark:text-gray-400 flex items-center justify-center gap-4">
+        <a
+          href="/privacidade"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            navigateToPath('/privacidade');
+          }}
+          className="hover:text-amber-600 dark:hover:text-amber-400 underline-offset-4 hover:underline"
+        >
+          Privacidade
+        </a>
+        <span aria-hidden="true">•</span>
+        <a
+          href="/termos"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            navigateToPath('/termos');
+          }}
+          className="hover:text-amber-600 dark:hover:text-amber-400 underline-offset-4 hover:underline"
+        >
+          Termos
+        </a>
+      </footer>
 
       {/* Floating Action Button for Mobile */}
       {activeTab !== 'lancamentos' && (
