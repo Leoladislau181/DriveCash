@@ -10,7 +10,6 @@ import {
 import {
   docToLancamento,
   docToManutencao,
-  docToVehicle,
   docToWorkShift,
 } from '@/lib/firestoreHelpers';
 
@@ -28,11 +27,9 @@ export interface OfflineSnapshot {
 
 export type OfflineQueueKind =
   | 'create_lancamento'
-  | 'update_lancamento'
   | 'create_work_shift'
   | 'update_work_shift'
-  | 'create_manutencao'
-  | 'update_vehicle';
+  | 'create_manutencao';
 
 export type OfflineQueueItemStatus = 'pending' | 'failed';
 
@@ -550,91 +547,6 @@ export async function upsertOfflineShiftUpdate(
   });
 }
 
-export async function upsertOfflineLancamentoUpdate(
-  userId: string,
-  lancamentoId: string,
-  fields: Record<string, unknown>,
-): Promise<OfflineQueueItem> {
-  const queue = await activeStorageAdapter.getQueue(userId);
-  const existingCreate = queue.find(
-    (item) => item.kind === 'create_lancamento' && item.docIds.includes(lancamentoId),
-  );
-
-  if (existingCreate) {
-    const idx = existingCreate.docIds.indexOf(lancamentoId);
-    const updatedPayloads = [...existingCreate.payloads];
-    updatedPayloads[idx] = {
-      ...(updatedPayloads[idx] || {}),
-      ...fields,
-    };
-    const updatedItem: OfflineQueueItem = {
-      ...existingCreate,
-      status: 'pending',
-      lastError: undefined,
-      updatedAt: new Date().toISOString(),
-      payloads: updatedPayloads,
-    };
-    await activeStorageAdapter.putQueueItem(updatedItem);
-    notifyOfflineStoreChange();
-    return updatedItem;
-  }
-
-  const existingUpdate = queue.find(
-    (item) => item.kind === 'update_lancamento' && item.targetDocId === lancamentoId,
-  );
-  if (existingUpdate) {
-    const updatedItem: OfflineQueueItem = {
-      ...existingUpdate,
-      status: 'pending',
-      lastError: undefined,
-      updatedAt: new Date().toISOString(),
-      payloads: [{ ...(existingUpdate.payloads[0] || {}), ...fields }],
-    };
-    await activeStorageAdapter.putQueueItem(updatedItem);
-    notifyOfflineStoreChange();
-    return updatedItem;
-  }
-
-  return enqueueOfflineItem({
-    userId,
-    kind: 'update_lancamento',
-    docIds: [lancamentoId],
-    targetDocId: lancamentoId,
-    payloads: [fields],
-  });
-}
-
-export async function upsertOfflineVehicleUpdate(
-  userId: string,
-  vehicleId: string,
-  fields: Record<string, unknown>,
-): Promise<OfflineQueueItem> {
-  const queue = await activeStorageAdapter.getQueue(userId);
-  const existingUpdate = queue.find(
-    (item) => item.kind === 'update_vehicle' && item.targetDocId === vehicleId,
-  );
-  if (existingUpdate) {
-    const updatedItem: OfflineQueueItem = {
-      ...existingUpdate,
-      status: 'pending',
-      lastError: undefined,
-      updatedAt: new Date().toISOString(),
-      payloads: [{ ...(existingUpdate.payloads[0] || {}), ...fields }],
-    };
-    await activeStorageAdapter.putQueueItem(updatedItem);
-    notifyOfflineStoreChange();
-    return updatedItem;
-  }
-
-  return enqueueOfflineItem({
-    userId,
-    kind: 'update_vehicle',
-    docIds: [vehicleId],
-    targetDocId: vehicleId,
-    payloads: [fields],
-  });
-}
-
 export async function updateOfflineQueueItem(item: OfflineQueueItem): Promise<void> {
   await activeStorageAdapter.putQueueItem(item);
   notifyOfflineStoreChange();
@@ -666,79 +578,38 @@ export function mergeCategoriasWithQueue(
   return Array.from(byId.values()).sort((a, b) => a.nome.localeCompare(b.nome));
 }
 
-export function mergeVehiclesWithQueue(
-  baseVehicles: Vehicle[],
-  queue: OfflineQueueItem[],
-): Vehicle[] {
-  const byId = new Map(baseVehicles.map((v) => [v.id, { ...v }]));
-
-  for (const item of queue) {
-    if (item.kind !== 'update_vehicle') continue;
-    const targetId = item.targetDocId || item.docIds[0];
-    const payload = item.payloads[0];
-    if (!targetId || !payload) continue;
-    const existing = byId.get(targetId);
-    if (!existing) continue;
-    const mergedRaw: Record<string, unknown> = {
-      ...existing,
-      ...payload,
-      createdAt: existing.created_at,
-    };
-    byId.set(targetId, docToVehicle(targetId, mergedRaw));
-  }
-
-  return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
-}
-
 export function mergeLancamentosWithQueue(
   baseLancamentos: Lancamento[],
   queue: OfflineQueueItem[],
   categorias: Categoria[],
   vehicles: Vehicle[],
 ): Lancamento[] {
-  const byId = new Map(baseLancamentos.map((l) => [l.id, { ...l }]));
+  const existingIds = new Set(baseLancamentos.map((l) => l.id));
   const catMap = new Map(categorias.map((c) => [c.id, c]));
   const vehMap = new Map(vehicles.map((v) => [v.id, v]));
+  const merged = [...baseLancamentos];
 
   for (const item of queue) {
-    if (item.kind === 'create_lancamento') {
-      item.docIds.forEach((docId, idx) => {
-        if (byId.has(docId)) return;
-        const payload = item.payloads[idx];
-        if (!payload) return;
-        const parsed = docToLancamento(docId, {
-          ...payload,
-          createdAt: item.createdAt,
-        });
-        if (parsed.categoria_id) parsed.categorias = catMap.get(parsed.categoria_id);
-        if (parsed.vehicle_id) parsed.vehicles = vehMap.get(parsed.vehicle_id);
-        parsed.syncStatus = item.status;
-        parsed.syncError = item.lastError;
-        parsed.offlineQueueId = item.id;
-        byId.set(docId, parsed);
-      });
-    } else if (item.kind === 'update_lancamento') {
-      const targetId = item.targetDocId || item.docIds[0];
-      const payload = item.payloads[0];
-      if (!targetId || !payload) continue;
-      const existing = byId.get(targetId);
-      if (!existing) continue;
-      const mergedRaw: Record<string, unknown> = {
-        ...existing,
+    if (item.kind !== 'create_lancamento') continue;
+    item.docIds.forEach((docId, idx) => {
+      if (existingIds.has(docId)) return;
+      const payload = item.payloads[idx];
+      if (!payload) return;
+      const parsed = docToLancamento(docId, {
         ...payload,
-        createdAt: existing.created_at,
-      };
-      const updated = docToLancamento(targetId, mergedRaw);
-      updated.categorias = updated.categoria_id ? catMap.get(updated.categoria_id) : existing.categorias;
-      updated.vehicles = updated.vehicle_id ? vehMap.get(updated.vehicle_id) : existing.vehicles;
-      updated.syncStatus = item.status;
-      updated.syncError = item.lastError;
-      updated.offlineQueueId = item.id;
-      byId.set(targetId, updated);
-    }
+        createdAt: item.createdAt,
+      });
+      if (parsed.categoria_id) parsed.categorias = catMap.get(parsed.categoria_id);
+      if (parsed.vehicle_id) parsed.vehicles = vehMap.get(parsed.vehicle_id);
+      parsed.syncStatus = item.status;
+      parsed.syncError = item.lastError;
+      parsed.offlineQueueId = item.id;
+      merged.push(parsed);
+      existingIds.add(docId);
+    });
   }
 
-  return Array.from(byId.values()).sort((a, b) => {
+  return merged.sort((a, b) => {
     if (b.data !== a.data) return b.data.localeCompare(a.data);
     return b.created_at.localeCompare(a.created_at);
   });

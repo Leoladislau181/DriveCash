@@ -130,19 +130,6 @@ export function sanitizeLancamentoInput(
   if (input.km_rodados !== undefined && input.km_rodados !== null && !Number.isNaN(Number(input.km_rodados))) {
     payload.km_rodados = Number(input.km_rodados);
   }
-  if (input.status === 'planned' || input.status === 'realized') {
-    payload.status = input.status;
-  }
-  if (
-    input.planned_source === 'manual' ||
-    input.planned_source === 'vehicle_rental' ||
-    input.planned_source === 'vehicle_financing'
-  ) {
-    payload.planned_source = input.planned_source;
-  }
-  if (input.planned_key) {
-    payload.planned_key = truncateString(input.planned_key, 128);
-  }
 
   return stripUndefined(payload);
 }
@@ -190,50 +177,36 @@ export function docToCategoria(id: string, data: Record<string, unknown>): Categ
 }
 
 export function docToVehicle(id: string, data: Record<string, unknown>): Vehicle {
-  const toOptionalNumber = (value: unknown): number | undefined =>
-    value !== undefined && value !== null ? Number(value) : undefined;
-  const rawOwnership = data.ownership_type;
-  const ownership_type: Vehicle['ownership_type'] =
-    rawOwnership === 'paid_off' || rawOwnership === 'financed' || rawOwnership === 'rented'
-      ? rawOwnership
-      : undefined;
-  const rawBillingPeriod = data.rental_billing_period;
-  const rental_billing_period: Vehicle['rental_billing_period'] =
-    rawBillingPeriod === 'weekly' || rawBillingPeriod === 'monthly'
-      ? rawBillingPeriod
-      : undefined;
-
   return {
     id,
     user_id: String(data.user_id || ''),
     name: String(data.name || ''),
     plate: String(data.plate || ''),
     type: (data.type as Vehicle['type']) || 'own',
-    ownership_type,
     vehicle_category: (data.vehicle_category as Vehicle['vehicle_category']) || 'car',
     status: (data.status as Vehicle['status']) || 'active',
     initial_odometer: Number(data.initial_odometer || 0),
     fuel_type: (data.fuel_type as Vehicle['fuel_type']) || undefined,
-    home_energy_rate: toOptionalNumber(data.home_energy_rate),
-    estimated_value: toOptionalNumber(data.estimated_value),
-    purchase_date: (data.purchase_date as string | undefined) || undefined,
-    installment_value: toOptionalNumber(data.installment_value),
-    installments_total: toOptionalNumber(data.installments_total),
-    installments_paid: toOptionalNumber(data.installments_paid),
-    payment_due_day: toOptionalNumber(data.payment_due_day),
-    down_payment: toOptionalNumber(data.down_payment),
-    total_vehicle_value: toOptionalNumber(data.total_vehicle_value),
-    contract_value: toOptionalNumber(data.contract_value),
+    home_energy_rate:
+      data.home_energy_rate !== undefined && data.home_energy_rate !== null
+        ? Number(data.home_energy_rate)
+        : undefined,
+    contract_value: data.contract_value !== undefined && data.contract_value !== null ? Number(data.contract_value) : undefined,
     contract_start_date: (data.contract_start_date as string | undefined) || undefined,
     contract_end_date: (data.contract_end_date as string | undefined) || undefined,
-    contract_initial_km: toOptionalNumber(data.contract_initial_km),
-    contract_km_limit: toOptionalNumber(data.contract_km_limit),
-    rental_billing_period,
-    rental_due_day: toOptionalNumber(data.rental_due_day),
-    excess_km_rate: toOptionalNumber(data.excess_km_rate),
-    rental_company: (data.rental_company as string | undefined) || undefined,
-    profit_goal: toOptionalNumber(data.profit_goal),
-    maintenance_reserve: toOptionalNumber(data.maintenance_reserve),
+    contract_initial_km:
+      data.contract_initial_km !== undefined && data.contract_initial_km !== null
+        ? Number(data.contract_initial_km)
+        : undefined,
+    contract_km_limit:
+      data.contract_km_limit !== undefined && data.contract_km_limit !== null
+        ? Number(data.contract_km_limit)
+        : undefined,
+    profit_goal: data.profit_goal !== undefined && data.profit_goal !== null ? Number(data.profit_goal) : undefined,
+    maintenance_reserve:
+      data.maintenance_reserve !== undefined && data.maintenance_reserve !== null
+        ? Number(data.maintenance_reserve)
+        : undefined,
     created_at: tsToIso(data.createdAt),
   };
 }
@@ -287,14 +260,6 @@ export function docToLancamento(id: string, data: Record<string, unknown>): Lanc
     valor: Number(data.valor || 0),
     data: String(data.data || ''),
     observacao: String(data.observacao || ''),
-    status: data.status === 'planned' ? 'planned' : 'realized',
-    planned_source:
-      data.planned_source === 'manual' ||
-      data.planned_source === 'vehicle_rental' ||
-      data.planned_source === 'vehicle_financing'
-        ? data.planned_source
-        : undefined,
-    planned_key: (data.planned_key as string | undefined) || undefined,
     created_at: tsToIso(data.createdAt),
     vehicle_id: (data.vehicle_id as string | undefined) || undefined,
     shift_id: (data.shift_id as string | undefined) || undefined,
