@@ -102,15 +102,12 @@ export function subscribeOfflineSyncComplete(
 function getCollectionForKind(kind: OfflineQueueKind): string {
   switch (kind) {
     case 'create_lancamento':
-    case 'update_lancamento':
       return 'lancamentos';
     case 'create_work_shift':
     case 'update_work_shift':
       return 'work_shifts';
     case 'create_manutencao':
       return 'manutencoes';
-    case 'update_vehicle':
-      return 'vehicles';
   }
 }
 
@@ -239,11 +236,7 @@ async function processSingleQueueItem(
 
   const col = getCollectionForKind(item.kind);
 
-  if (
-    item.kind === 'update_work_shift' ||
-    item.kind === 'update_lancamento' ||
-    item.kind === 'update_vehicle'
-  ) {
+  if (item.kind === 'update_work_shift') {
     const targetId = item.targetDocId || item.docIds[0];
     if (!targetId) return;
     const payload = item.payloads[0];

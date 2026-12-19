@@ -35,11 +35,6 @@ import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
 import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
 import { formatRemainingKmText, getMaintenanceAlertBannerSummary, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
 import {
-  calculateBalanceBreakdown,
-  getUpcomingPlannedTransactions,
-  isPlannedLancamento,
-} from '@/lib/plannedTransactions';
-import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
   DEFAULT_EV_ENERGY_RATE,
@@ -382,28 +377,31 @@ export function Dashboard({
   }, []);
 
   const stats = useMemo(() => {
-    const currentMonthLancamentos = lancamentos.filter((l) =>
-      isWithinInterval(parseLocalDate(l.data), { start, end }),
-    );
-    const monthBreakdown = calculateBalanceBreakdown(currentMonthLancamentos);
-    const allTimeBreakdown = calculateBalanceBreakdown(lancamentos);
+    let receitasMes = 0;
+    let despesasMes = 0;
+    let saldoGeral = 0;
+
+    lancamentos.forEach((l) => {
+      const valor = Number(l.valor);
+      const data = parseLocalDate(l.data);
+      const isCurrentMonth = isWithinInterval(data, { start, end });
+
+      if (l.tipo === 'receita') {
+        saldoGeral += valor;
+        if (isCurrentMonth) receitasMes += valor;
+      } else if (l.tipo === 'despesa') {
+        saldoGeral -= valor;
+        if (isCurrentMonth) despesasMes += valor;
+      }
+    });
 
     return {
-      receitasMes: monthBreakdown.realizedReceitas,
-      despesasMes: monthBreakdown.realizedDespesas,
-      lucroLiquido: monthBreakdown.realizedSaldo,
-      saldoGeral: allTimeBreakdown.realizedSaldo,
-      receitasPrevistasMes: monthBreakdown.plannedReceitas,
-      despesasPrevistasMes: monthBreakdown.plannedDespesas,
-      saldoPrevistoMes: monthBreakdown.projectedSaldo,
-      plannedCountMes: monthBreakdown.plannedCount,
+      receitasMes,
+      despesasMes,
+      lucroLiquido: receitasMes - despesasMes,
+      saldoGeral,
     };
   }, [lancamentos, start, end]);
-
-  const upcomingPlanned = useMemo(() => {
-    const todayStr = format(now, 'yyyy-MM-dd');
-    return getUpcomingPlannedTransactions(lancamentos, todayStr, 7);
-  }, [lancamentos, now]);
 
   const handleQuickEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -571,12 +569,11 @@ export function Dashboard({
       let despesas = 0;
 
       lancamentos.forEach((l) => {
-        if (isPlannedLancamento(l)) return;
         const valor = Number(l.valor);
         const dataLancamento = parseLocalDate(l.data);
         if (isWithinInterval(dataLancamento, { start: monthStart, end: monthEnd })) {
           if (l.tipo === 'receita') receitas += valor;
-          else if (l.tipo === 'despesa') despesas += valor;
+          else despesas += valor;
         }
       });
 
@@ -985,61 +982,6 @@ export function Dashboard({
         );
       })()}
 
-      {upcomingPlanned.length > 0 && (
-        <div
-          data-testid="dashboard-upcoming-planned"
-          onClick={() => onNavigate && onNavigate('lancamentos')}
-          className="cursor-pointer rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2.5 sm:px-4 sm:py-3 transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/40"
-        >
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-              <Clock className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {upcomingPlanned.length === 1
-                  ? '1 lançamento previsto nos próximos 7 dias'
-                  : `${upcomingPlanned.length} lançamentos previstos nos próximos 7 dias`}
-              </span>
-            </div>
-            <ChevronRight className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-          </div>
-          <div className="space-y-1">
-            {upcomingPlanned.slice(0, 3).map((item) => {
-              const label =
-                item.observacao?.trim() ||
-                item.categorias?.nome ||
-                categorias.find((c) => c.id === item.categoria_id)?.nome ||
-                'Lançamento previsto';
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 text-xs text-amber-900/90 dark:text-amber-100/90"
-                >
-                  <span className="truncate min-w-0">
-                    {format(parseLocalDate(item.data), 'dd/MM')} • {label}
-                  </span>
-                  <span
-                    className={cn(
-                      'font-semibold shrink-0 tabular-nums',
-                      item.tipo === 'receita'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-red-600 dark:text-red-400',
-                    )}
-                  >
-                    {item.tipo === 'receita' ? '+' : '-'}
-                    {formatCurrency(item.valor)}
-                  </span>
-                </div>
-              );
-            })}
-            {upcomingPlanned.length > 3 && (
-              <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
-                +{upcomingPlanned.length - 3} outro(s) no extrato
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
       <div
         data-testid="dashboard-summary-grid"
         className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6"
@@ -1058,7 +1000,7 @@ export function Dashboard({
             <div className="flex-1 text-left sm:text-center">
               <CardHeader className="flex flex-row items-center justify-start sm:justify-center gap-2 space-y-0 p-0 sm:pt-4 sm:pb-2">
                 <DollarSign className={`h-5 w-5 sm:h-6 sm:w-6 ${stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'}`} />
-                <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Saldo atual</CardTitle>
+                <CardTitle className="text-xs sm:text-lg font-medium text-gray-500 dark:text-gray-400">Saldo Total</CardTitle>
               </CardHeader>
               <CardContent className="p-0 sm:px-2 sm:pb-4">
                 <div
@@ -1067,26 +1009,6 @@ export function Dashboard({
                   }`}
                 >
                   {formatCurrency(stats.lucroLiquido)}
-                </div>
-                <div
-                  data-testid="dashboard-projected-balance"
-                  className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 pr-12 sm:pr-0"
-                >
-                  <span className="font-medium text-gray-600 dark:text-gray-300">
-                    Previsto do mês:{' '}
-                    <span
-                      className={
-                        stats.saldoPrevistoMes >= 0
-                          ? 'text-[#059568]/80 dark:text-[#10B981]/80 font-semibold'
-                          : 'text-[#EF4444]/80 dark:text-[#F87171]/80 font-semibold'
-                      }
-                    >
-                      {formatCurrency(stats.saldoPrevistoMes)}
-                    </span>
-                  </span>
-                  <span className="block text-[10px] text-gray-400 dark:text-gray-500">
-                    Saldo atual considera só realizados; o previsto soma os previstos do mês.
-                  </span>
                 </div>
               </CardContent>
             </div>

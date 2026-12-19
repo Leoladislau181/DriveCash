@@ -36,7 +36,6 @@ import {
   mergeCategoriasWithQueue,
   mergeLancamentosWithQueue,
   mergeManutencoesWithQueue,
-  mergeVehiclesWithQueue,
   mergeWorkShiftsWithQueue,
   saveOfflineSnapshot,
   subscribeOfflineStore,
@@ -58,7 +57,6 @@ const DEFAULT_CATEGORIES: Array<{
   { slug: 'recarga_energia', nome: ELECTRIC_CATEGORY_NAME, tipo: 'despesa', is_system_default: true, is_deductible: true },
   { slug: 'particular', nome: 'Particular', tipo: 'receita', is_system_default: true, is_deductible: false },
   { slug: 'aluguel', nome: 'Aluguel', tipo: 'despesa', is_system_default: true, is_deductible: true },
-  { slug: 'parcela_veiculo', nome: 'Parcela do veículo', tipo: 'despesa', is_system_default: true, is_deductible: false },
 ];
 
 export function useFinanceData(overrideUserId?: string, userProfile?: User) {
@@ -101,7 +99,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
     ) => {
       const queue = await loadOfflineQueue(uid);
       const mergedCats = mergeCategoriasWithQueue(base.categorias, queue);
-      const mergedVehs = mergeVehiclesWithQueue(base.vehicles, queue);
+      const mergedVehs = [...base.vehicles].sort((a, b) => a.name.localeCompare(b.name));
       const mergedMans = mergeManutencoesWithQueue(base.manutencoes, queue);
       const mergedLancs = mergeLancamentosWithQueue(base.lancamentos, queue, mergedCats, mergedVehs);
       const mergedShifts = mergeWorkShiftsWithQueue(base.workShifts, queue);
