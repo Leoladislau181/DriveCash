@@ -2,12 +2,18 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, AppSettings } from '@/types';
-import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToReferral, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
 import { getEffectivePremiumUntil, REVOKED_PREMIUM_SENTINEL } from '@/lib/utils';
-import { cleanupLegacyReferralCodes } from '@/lib/referralCodeCleanup';
-import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet, Zap } from 'lucide-react';
+import {
+  REFERRAL_CLEANUP_AUDIT_ERROR_LABEL,
+  REFERRAL_CLEANUP_AUDIT_LABEL,
+  cleanupLegacyReferralCodes,
+  formatReferralCleanupErrorMessage,
+  formatReferralCleanupSuccessMessage,
+} from '@/lib/referralCodeCleanup';
+import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet, Zap, X } from 'lucide-react';
 import { UserDetailsModal } from '@/components/user-details-modal';
 import { AdminPaymentsTab, RejectPaymentModal, RejectPaymentTarget } from '@/components/admin-payments-tab';
 import { AdminEngagementTab } from '@/components/admin-engagement-tab';
@@ -80,6 +86,12 @@ export function Admin({ user, onBack }: AdminProps) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [referralCleanupNotice, setReferralCleanupNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    checkedAt: string;
+    auditSaved: boolean;
+  } | null>(null);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isUpdatingUser, setIsUpdatingUser] = useState(false);
@@ -104,6 +116,7 @@ export function Admin({ user, onBack }: AdminProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const referralCleanupDoneRef = useRef(false);
+  const referralCleanupInFlightRef = useRef(false);
 
   const scrollToBottom = () => {
     setTimeout(() => {
@@ -252,7 +265,7 @@ export function Admin({ user, onBack }: AdminProps) {
         getDocs(query(collection(db, 'work_shifts'), limit(2000))),
         getDocs(query(collection(db, 'payment_receipts'), limit(500))),
         getDocs(query(collection(db, 'referrals'), limit(500))),
-        getDocs(query(collection(db, 'admin_audit_logs'), limit(200))),
+        getDocs(query(collection(db, 'admin_audit_logs'), orderBy('createdAt', 'desc'), limit(200))),
       ]);
       setReferrals(referralsSnap.docs.map((d) => docToReferral(d.id, d.data())));
       setAuditLogs(
@@ -345,20 +358,6 @@ export function Admin({ user, onBack }: AdminProps) {
         openShifts,
         totalLancamentos: lancSnap.size,
       });
-
-      if (!referralCleanupDoneRef.current) {
-        try {
-          const cleanupResult = await cleanupLegacyReferralCodes(db);
-          referralCleanupDoneRef.current = true;
-          if (cleanupResult.cleaned > 0) {
-            setSuccessMsg(
-              `Migração de segurança concluída: ${cleanupResult.cleaned} código(s) de indicação limpos sem alterar os links dos usuários.`,
-            );
-          }
-        } catch {
-          // Non-blocking: will retry next time the Admin panel loads (e.g. after rules deploy)
-        }
-      }
     } catch (error: any) {
       console.error('Erro ao buscar dados administrativos:', error);
       try {
@@ -366,9 +365,56 @@ export function Admin({ user, onBack }: AdminProps) {
       } catch (handledErr: any) {
         setErrorMsg(handledErr.message || 'Erro ao carregar dados do painel administrativo.');
       }
-    } finally {
-      setLoading(false);
     }
+
+    if (!referralCleanupDoneRef.current && !referralCleanupInFlightRef.current) {
+      referralCleanupInFlightRef.current = true;
+      const checkedAt = format(new Date(), "dd/MM/yyyy 'às' HH:mm:ss");
+      try {
+        const cleanupResult = await cleanupLegacyReferralCodes(db);
+        referralCleanupDoneRef.current = true;
+        const message = formatReferralCleanupSuccessMessage(cleanupResult);
+        const savedLog = await recordAdminAuditLog({
+          action: 'settings_updated',
+          actorId: user.id,
+          actorEmail: user.email || user.id,
+          targetLabel: REFERRAL_CLEANUP_AUDIT_LABEL,
+          details: message,
+        });
+        if (savedLog) {
+          setAuditLogs((prev) => [savedLog, ...prev]);
+        }
+        setReferralCleanupNotice({
+          type: 'success',
+          message,
+          checkedAt,
+          auditSaved: Boolean(savedLog),
+        });
+      } catch (cleanupError: unknown) {
+        console.error('Erro na verificação/limpeza de referral_codes:', cleanupError);
+        const errorMessage = formatReferralCleanupErrorMessage(cleanupError);
+        const savedLog = await recordAdminAuditLog({
+          action: 'settings_updated',
+          actorId: user.id,
+          actorEmail: user.email || user.id,
+          targetLabel: REFERRAL_CLEANUP_AUDIT_ERROR_LABEL,
+          details: errorMessage,
+        });
+        if (savedLog) {
+          setAuditLogs((prev) => [savedLog, ...prev]);
+        }
+        setReferralCleanupNotice({
+          type: 'error',
+          message: errorMessage,
+          checkedAt,
+          auditSaved: Boolean(savedLog),
+        });
+      } finally {
+        referralCleanupInFlightRef.current = false;
+      }
+    }
+
+    setLoading(false);
   };
 
   const handleAdjustPremiumDays = async (userId: string, deltaDays: number) => {
@@ -1039,6 +1085,50 @@ export function Admin({ user, onBack }: AdminProps) {
             : 'bg-emerald-50 border-emerald-100 text-emerald-600 dark:bg-emerald-900/20 dark:border-emerald-800/50 dark:text-emerald-400'
         }`}>
           <p className="text-sm font-medium whitespace-pre-wrap">{errorMsg || successMsg}</p>
+        </div>
+      )}
+
+      {referralCleanupNotice && (
+        <div
+          role="status"
+          className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-start justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-200 ${
+            referralCleanupNotice.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700 dark:bg-red-900/20 dark:border-red-800/50 dark:text-red-300'
+              : referralCleanupNotice.auditSaved
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800/50 dark:text-emerald-300'
+                : 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-900/20 dark:border-amber-800/50 dark:text-amber-300'
+          }`}
+        >
+          <div className="space-y-1 min-w-0">
+            <p className="text-sm font-semibold whitespace-pre-wrap break-words">
+              {referralCleanupNotice.message}
+            </p>
+            <p className="text-xs opacity-90 tabular-nums">
+              Verificado em {referralCleanupNotice.checkedAt}
+              {referralCleanupNotice.auditSaved
+                ? ' — registrado no Histórico de Ações Administrativas (aba Configurações).'
+                : ' — atenção: não foi possível gravar o registro no Histórico de Ações Administrativas.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setActiveAdminTab('settings')}
+              className="h-8 text-xs bg-white/70 dark:bg-gray-900/50 border-current/20"
+            >
+              Ver histórico
+            </Button>
+            <button
+              type="button"
+              onClick={() => setReferralCleanupNotice(null)}
+              aria-label="Fechar aviso de verificação"
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 

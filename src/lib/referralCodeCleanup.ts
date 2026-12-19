@@ -16,6 +16,39 @@ export interface ReferralCodeCleanupResult {
   scanned: number;
   cleaned: number;
   alreadyClean: number;
+  skipped: number;
+}
+
+export const REFERRAL_CLEANUP_AUDIT_LABEL = 'Verificação referral_codes';
+export const REFERRAL_CLEANUP_AUDIT_ERROR_LABEL = 'Verificação referral_codes (erro)';
+
+export function formatReferralCleanupSuccessMessage(
+  result: ReferralCodeCleanupResult,
+): string {
+  if (result.skipped > 0) {
+    return `Verificação de referral_codes concluída: ${result.scanned} examinado(s), ${result.cleaned} limpo(s), ${result.alreadyClean} já limpo(s) e ${result.skipped} ignorado(s) (ID fora do padrão).`;
+  }
+  return `Verificação de referral_codes concluída: ${result.scanned} examinado(s), ${result.cleaned} limpo(s) e ${result.alreadyClean} já limpo(s).`;
+}
+
+export function formatReferralCleanupErrorMessage(error: unknown): string {
+  const errObj =
+    error && typeof error === 'object'
+      ? (error as { code?: unknown; message?: unknown })
+      : null;
+  const code = typeof errObj?.code === 'string' && errObj.code.trim() ? errObj.code.trim() : '';
+  const rawMessage =
+    typeof errObj?.message === 'string' && errObj.message.trim()
+      ? errObj.message.trim()
+      : 'falha inesperada ao verificar os documentos.';
+
+  if (code === 'permission-denied') {
+    return `Erro na verificação/limpeza de referral_codes (permission-denied): permissão negada pelo Firestore. Confira se as regras atualizadas foram publicadas, se esta conta é administradora e se nenhum documento legado tem o campo code divergente do ID. Detalhe: ${rawMessage}`;
+  }
+
+  return code
+    ? `Erro na verificação/limpeza de referral_codes (${code}): ${rawMessage}`
+    : `Erro na verificação/limpeza de referral_codes: ${rawMessage}`;
 }
 
 export interface ReferralCodeDocLike {
@@ -102,6 +135,7 @@ export async function cleanupLegacyReferralCodes(
   let scanned = 0;
   let cleaned = 0;
   let alreadyClean = 0;
+  let skipped = 0;
   let cursor: ReferralCodeDocLike | undefined;
 
   const toClean: Array<{ id: string; payload: Record<string, unknown> }> = [];
@@ -114,7 +148,7 @@ export async function cleanupLegacyReferralCodes(
       scanned += 1;
       const data = d.data() || {};
       if (!VALID_DOC_ID_RE.test(d.id)) {
-        alreadyClean += 1;
+        skipped += 1;
         continue;
       }
       if (needsReferralCodeCleanup(d.id, data)) {
@@ -141,5 +175,5 @@ export async function cleanupLegacyReferralCodes(
     cleaned += chunk.length;
   }
 
-  return { scanned, cleaned, alreadyClean };
+  return { scanned, cleaned, alreadyClean, skipped };
 }

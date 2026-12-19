@@ -251,18 +251,36 @@ export async function recordAdminAuditLog(params: {
   targetUserId?: string;
   targetLabel?: string;
   details: string;
-}): Promise<void> {
+}): Promise<AdminAuditLog | null> {
+  const cleanActorId = truncateString(params.actorId, 128);
+  const cleanActorEmail = truncateString(params.actorEmail, 255);
+  const cleanTargetUserId = params.targetUserId ? truncateString(params.targetUserId, 128) : undefined;
+  const cleanTargetLabel = params.targetLabel ? truncateString(params.targetLabel, 255) : undefined;
+  const cleanDetails = truncateString(params.details, 600) || params.action;
+
   try {
-    await addDoc(collection(db, 'admin_audit_logs'), {
+    const docRef = await addDoc(collection(db, 'admin_audit_logs'), {
       action: params.action,
-      actor_id: truncateString(params.actorId, 128),
-      actor_email: truncateString(params.actorEmail, 255),
-      target_user_id: params.targetUserId ? truncateString(params.targetUserId, 128) : null,
-      target_label: params.targetLabel ? truncateString(params.targetLabel, 255) : null,
-      details: truncateString(params.details, 600) || params.action,
+      actor_id: cleanActorId,
+      actor_email: cleanActorEmail,
+      target_user_id: cleanTargetUserId ?? null,
+      target_label: cleanTargetLabel ?? null,
+      details: cleanDetails,
       createdAt: serverTimestamp(),
     });
+
+    return {
+      id: docRef.id,
+      action: params.action,
+      actor_id: cleanActorId,
+      actor_email: cleanActorEmail,
+      target_user_id: cleanTargetUserId,
+      target_label: cleanTargetLabel,
+      details: cleanDetails,
+      created_at: new Date().toISOString(),
+    };
   } catch (err) {
     console.error('Erro ao registrar auditoria administrativa:', err);
+    return null;
   }
 }

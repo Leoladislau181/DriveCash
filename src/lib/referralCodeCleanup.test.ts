@@ -3,6 +3,8 @@ import type { Firestore } from 'firebase/firestore';
 import {
   buildCleanedReferralCodePayload,
   cleanupLegacyReferralCodes,
+  formatReferralCleanupErrorMessage,
+  formatReferralCleanupSuccessMessage,
   needsReferralCodeCleanup,
   ReferralCodeDocLike,
 } from './referralCodeCleanup';
@@ -92,14 +94,54 @@ describe('referralCodeCleanup', () => {
     };
 
     const firstRun = await cleanupLegacyReferralCodes({} as Firestore, adapter);
-    expect(firstRun).toEqual({ scanned: 3, cleaned: 2, alreadyClean: 1 });
+    expect(firstRun).toEqual({ scanned: 3, cleaned: 2, alreadyClean: 1, skipped: 0 });
     expect(store.get('CODE0001')).toEqual({ code: 'CODE0001', createdAt: ts1 });
     expect(store.get('CODE0002')).toEqual({ code: 'CODE0002', createdAt: ts2 });
     expect(store.get('CODE0003')).toEqual({ code: 'CODE0003', createdAt: ts3 });
     expect(committedWrites).toHaveLength(2);
 
     const secondRun = await cleanupLegacyReferralCodes({} as Firestore, adapter);
-    expect(secondRun).toEqual({ scanned: 3, cleaned: 0, alreadyClean: 3 });
+    expect(secondRun).toEqual({ scanned: 3, cleaned: 0, alreadyClean: 3, skipped: 0 });
     expect(committedWrites).toHaveLength(2);
+  });
+
+  it('reports skipped invalid IDs honestly and formats zero, success, skipped, and error messages', async () => {
+    const ts = makeTs(1700000001);
+    const adapter = {
+      fetchPage: vi.fn(async () => [
+        { id: 'OK123456', data: () => ({ code: 'OK123456', createdAt: ts }) },
+        { id: 'BAD', data: () => ({ code: 'BAD', user_id: 'legacy' }) },
+      ]),
+      docRef: (_db: Firestore, docId: string) => docId,
+      createBatch: () => ({ set: vi.fn(), commit: vi.fn(async () => undefined) }),
+      serverTime: () => ts,
+    };
+
+    const result = await cleanupLegacyReferralCodes({} as Firestore, adapter);
+    expect(result).toEqual({ scanned: 2, cleaned: 0, alreadyClean: 1, skipped: 1 });
+
+    expect(
+      formatReferralCleanupSuccessMessage({ scanned: 0, cleaned: 0, alreadyClean: 0, skipped: 0 }),
+    ).toBe('Verificação de referral_codes concluída: 0 examinado(s), 0 limpo(s) e 0 já limpo(s).');
+
+    expect(formatReferralCleanupSuccessMessage(result)).toBe(
+      'Verificação de referral_codes concluída: 2 examinado(s), 0 limpo(s), 1 já limpo(s) e 1 ignorado(s) (ID fora do padrão).',
+    );
+
+    expect(
+      formatReferralCleanupErrorMessage({
+        code: 'permission-denied',
+        message: 'Missing or insufficient permissions.',
+      }),
+    ).toContain('permission-denied');
+    expect(
+      formatReferralCleanupErrorMessage({
+        code: 'permission-denied',
+        message: 'Missing or insufficient permissions.',
+      }),
+    ).toContain('regras atualizadas foram publicadas');
+    expect(formatReferralCleanupErrorMessage(new Error('Falha de rede'))).toBe(
+      'Erro na verificação/limpeza de referral_codes: Falha de rede',
+    );
   });
 });
