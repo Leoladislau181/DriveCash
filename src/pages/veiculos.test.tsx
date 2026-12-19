@@ -354,4 +354,61 @@ describe('Veiculos ownership types', () => {
     expect(payload.excess_km_rate).toBe(1.1);
     expect(payload.rental_company).toBe('Kovi');
   });
+
+  it('asks whether to delete future planned entries when deleting a vehicle and never shows it when none exist', () => {
+    const today = new Date();
+    const futureDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 10);
+    const futureStr = `${futureDate.getFullYear()}-${String(futureDate.getMonth() + 1).padStart(2, '0')}-${String(futureDate.getDate()).padStart(2, '0')}`;
+
+    const financed: Vehicle = {
+      id: 'v-fin-del',
+      user_id: 'u1',
+      name: 'Polo Financiado',
+      plate: 'POL-5555',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 1000,
+      installment_value: 1500,
+      installments_total: 24,
+      installments_paid: 2,
+      payment_due_day: 10,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    const listLancamentos: Lancamento[] = [
+      {
+        id: 'l-real',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c-parc',
+        vehicle_id: 'v-fin-del',
+        valor: 1500,
+        data: futureStr,
+        observacao: 'Realizado',
+        status: 'realized',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'l-plan',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c-parc',
+        vehicle_id: 'v-fin-del',
+        valor: 1500,
+        data: futureStr,
+        observacao: 'Previsto futuro',
+        status: 'planned',
+        planned_source: 'vehicle_financing',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    renderVeiculos([financed], listLancamentos);
+
+    fireEvent.click(screen.getByTitle('Excluir'));
+    expect(screen.getByTestId('delete-future-planned-checkbox')).toBeTruthy();
+    expect(screen.getByText(/1 lançamento previsto futuro/i)).toBeTruthy();
+    expect(screen.getByText(/realizados nunca são apagados/i)).toBeTruthy();
+  });
 });

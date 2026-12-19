@@ -89,6 +89,10 @@ export interface WorkShift {
 
 export type FuelType = 'gasolina' | 'etanol' | 'diesel' | 'flex' | 'gnv' | 'eletrico';
 
+export type LancamentoStatus = 'realized' | 'planned';
+
+export type PlannedTransactionSource = 'manual' | 'vehicle_rental' | 'vehicle_financing';
+
 export interface Lancamento {
   id: string;
   user_id: string;
@@ -97,6 +101,9 @@ export interface Lancamento {
   valor: number;
   data: string;
   observacao: string;
+  status?: LancamentoStatus;
+  planned_source?: PlannedTransactionSource;
+  planned_key?: string;
   created_at: string;
   categorias?: Categoria; // Joined data
   vehicle_id?: string;

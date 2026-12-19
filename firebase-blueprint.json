@@ -201,6 +201,9 @@
         "group_id": { "type": "string", "maxLength": 128 },
         "odometro_receita": { "type": "number" },
         "km_rodados": { "type": "number" },
+        "status": { "type": "string", "enum": ["realized", "planned"], "description": "Optional status; legacy entries without status are treated as realized." },
+        "planned_source": { "type": "string", "enum": ["manual", "vehicle_rental", "vehicle_financing"], "description": "Origin of planned transaction for lifecycle linking." },
+        "planned_key": { "type": "string", "maxLength": 128, "description": "Idempotency key for auto-generated planned entries." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

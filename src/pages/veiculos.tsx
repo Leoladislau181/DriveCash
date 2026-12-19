@@ -29,7 +29,12 @@ import {
 import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
-import { attachReferralProgressToBatch, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import { docToCategoria, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import {
+  generateMissingPlannedVehicleEntries,
+  getFuturePlannedLancamentosForVehicle,
+  isPlannedLancamento,
+} from '@/lib/plannedTransactions';
 import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap } from 'lucide-react';
 import { format } from 'date-fns';
 import { OnboardingGuide } from '@/components/onboarding-guide';
@@ -89,6 +94,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   const [loading, setLoading] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteFuturePlanned, setDeleteFuturePlanned] = useState(true);
   const [isFormOpen, setIsFormOpen] = useState(forceOpenAdd);
 
   useEffect(() => {
@@ -259,28 +265,36 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
           handleFirestoreError(err, OperationType.CREATE, 'vehicles');
         }
 
-        if (legacyType === 'rented' && newVehicleId) {
+        if ((ownershipType === 'rented' || ownershipType === 'financed') && newVehicleId) {
           const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
-          const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
-          if (rentCat) {
+          const userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
+          const newVehicleRecord: Vehicle = {
+            id: newVehicleId,
+            user_id: user.id,
+            ...vehiclePayload,
+            created_at: new Date().toISOString(),
+          } as Vehicle;
+          const drafts = generateMissingPlannedVehicleEntries({
+            userId: user.id,
+            vehicles: [newVehicleRecord],
+            categorias: userCats,
+            existingLancamentos: lancamentos,
+            todayStr: format(new Date(), 'yyyy-MM-dd'),
+            onlyVehicleId: newVehicleId,
+            firstOnly: true,
+          });
+          if (drafts.length > 0) {
             try {
-              const rentBatch = writeBatch(db);
-              const rentRef = doc(collection(db, 'lancamentos'));
-              rentBatch.set(rentRef, {
-                ...sanitizeLancamentoInput({
-                  user_id: user.id,
-                  tipo: 'despesa',
-                  categoria_id: rentCat.id,
-                  vehicle_id: newVehicleId,
-                  valor: contractValue ?? 0,
-                  data: contractStartDate || format(new Date(), 'yyyy-MM-dd'),
-                  observacao: `Pagamento inicial do contrato - ${name}`,
-                }),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
+              const plannedBatch = writeBatch(db);
+              const nowTs = serverTimestamp();
+              drafts.forEach(({ docId, payload: draftPayload }) => {
+                plannedBatch.set(doc(db, 'lancamentos', docId), {
+                  ...sanitizeLancamentoInput(draftPayload),
+                  createdAt: nowTs,
+                  updatedAt: nowTs,
+                });
               });
-              await attachReferralProgressToBatch(rentBatch, user.id, rentRef.id);
-              await rentBatch.commit();
+              await plannedBatch.commit();
             } catch (err) {
               handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
             }
@@ -470,6 +484,8 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
       if (rentCat) {
         try {
+          const todayStr = format(new Date(), 'yyyy-MM-dd');
+          const dueDate = renewStartDate && renewStartDate >= todayStr ? renewStartDate : todayStr;
           const renewBatch = writeBatch(db);
           const renewRef = doc(collection(db, 'lancamentos'));
           renewBatch.set(renewRef, {
@@ -479,13 +495,14 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
               categoria_id: rentCat.id,
               vehicle_id: renewingVehicle.id,
               valor: parseCurrency(renewContractValueStr),
-              data: renewStartDate || format(new Date(), 'yyyy-MM-dd'),
+              data: dueDate,
               observacao: `Pagamento de renovação de contrato - ${renewingVehicle.name}`,
+              status: 'planned',
+              planned_source: 'vehicle_rental',
             }),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          await attachReferralProgressToBatch(renewBatch, user.id, renewRef.id);
           await renewBatch.commit();
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
@@ -502,16 +519,35 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     }
   };
 
+  const futurePlannedForDeletingVehicle = deletingId
+    ? getFuturePlannedLancamentosForVehicle(lancamentos, deletingId, format(new Date(), 'yyyy-MM-dd'))
+    : [];
+
   const confirmDelete = (id: string) => {
     setDeletingId(id);
+    setDeleteFuturePlanned(true);
     setDeleteModalOpen(true);
   };
 
   const handleDelete = async () => {
     if (!deletingId) return;
     try {
+      const futurePlanned = getFuturePlannedLancamentosForVehicle(
+        lancamentos,
+        deletingId,
+        format(new Date(), 'yyyy-MM-dd'),
+      );
       try {
-        await deleteDoc(doc(db, 'vehicles', deletingId));
+        if (deleteFuturePlanned && futurePlanned.length > 0) {
+          const delBatch = writeBatch(db);
+          delBatch.delete(doc(db, 'vehicles', deletingId));
+          futurePlanned.forEach((item) => {
+            delBatch.delete(doc(db, 'lancamentos', item.id));
+          });
+          await delBatch.commit();
+        } else {
+          await deleteDoc(doc(db, 'vehicles', deletingId));
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `vehicles/${deletingId}`);
       }
@@ -524,7 +560,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   };
 
   const calculateMetrics = (vehicle: Vehicle) => {
-    const vLancamentos = lancamentos.filter(l => l.vehicle_id === vehicle.id);
+    const vLancamentos = lancamentos.filter(
+      (l) => l.vehicle_id === vehicle.id && !isPlannedLancamento(l),
+    );
     
     let totalReceitas = 0;
     let totalDespesas = 0;
@@ -1605,9 +1643,30 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         onClose={() => setDeleteModalOpen(false)}
         title="Confirmar Exclusão"
       >
-        <p className="mb-6 text-sm text-gray-600 dark:text-gray-400">
-          Tem certeza que deseja excluir este veículo? Os lançamentos atrelados a ele não serão apagados, apenas perderão o vínculo.
+        <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
+          Tem certeza que deseja excluir este veículo? Os lançamentos realizados nunca são apagados, apenas perdem o vínculo.
         </p>
+        {futurePlannedForDeletingVehicle.length > 0 && (
+          <label className="mb-6 flex items-start gap-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 p-3 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              data-testid="delete-future-planned-checkbox"
+              checked={deleteFuturePlanned}
+              onChange={(e) => setDeleteFuturePlanned(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[#F59E0B]"
+            />
+            <span className="text-amber-900 dark:text-amber-200">
+              Excluir também{' '}
+              <strong>
+                {futurePlannedForDeletingVehicle.length}{' '}
+                {futurePlannedForDeletingVehicle.length === 1
+                  ? 'lançamento previsto futuro'
+                  : 'lançamentos previstos futuros'}
+              </strong>{' '}
+              deste veículo.
+            </span>
+          </label>
+        )}
         <div className="flex flex-col sm:flex-row justify-end gap-2">
           <Button variant="outline" onClick={() => setDeleteModalOpen(false)} className="w-full sm:w-auto">
             Cancelar

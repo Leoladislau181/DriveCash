@@ -130,6 +130,19 @@ export function sanitizeLancamentoInput(
   if (input.km_rodados !== undefined && input.km_rodados !== null && !Number.isNaN(Number(input.km_rodados))) {
     payload.km_rodados = Number(input.km_rodados);
   }
+  if (input.status === 'planned' || input.status === 'realized') {
+    payload.status = input.status;
+  }
+  if (
+    input.planned_source === 'manual' ||
+    input.planned_source === 'vehicle_rental' ||
+    input.planned_source === 'vehicle_financing'
+  ) {
+    payload.planned_source = input.planned_source;
+  }
+  if (input.planned_key) {
+    payload.planned_key = truncateString(input.planned_key, 128);
+  }
 
   return stripUndefined(payload);
 }
@@ -274,6 +287,14 @@ export function docToLancamento(id: string, data: Record<string, unknown>): Lanc
     valor: Number(data.valor || 0),
     data: String(data.data || ''),
     observacao: String(data.observacao || ''),
+    status: data.status === 'planned' ? 'planned' : 'realized',
+    planned_source:
+      data.planned_source === 'manual' ||
+      data.planned_source === 'vehicle_rental' ||
+      data.planned_source === 'vehicle_financing'
+        ? data.planned_source
+        : undefined,
+    planned_key: (data.planned_key as string | undefined) || undefined,
     created_at: tsToIso(data.createdAt),
     vehicle_id: (data.vehicle_id as string | undefined) || undefined,
     shift_id: (data.shift_id as string | undefined) || undefined,

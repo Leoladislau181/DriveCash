@@ -275,6 +275,7 @@ service cloud.firestore {
           'user_id', 'tipo', 'categoria_id', 'valor', 'data', 'observacao',
           'vehicle_id', 'shift_id', 'odometer', 'fuel_liters', 'fuel_price_per_liter',
           'fuel_type', 'is_full_tank', 'group_id', 'odometro_receita', 'km_rodados',
+          'status', 'planned_source', 'planned_key',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.user_id)
@@ -293,6 +294,9 @@ service cloud.firestore {
         && isOptionalString(data, 'group_id', 128)
         && isOptionalNumber(data, 'odometro_receita')
         && isOptionalNumber(data, 'km_rodados')
+        && (!('status' in data) || data.status == null || data.status in ['realized', 'planned'])
+        && (!('planned_source' in data) || data.planned_source == null || data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing'])
+        && isOptionalString(data, 'planned_key', 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -817,7 +821,8 @@ service cloud.firestore {
               'tipo', 'categoria_id', 'valor', 'data', 'observacao',
               'vehicle_id', 'shift_id', 'odometer', 'fuel_liters',
               'fuel_price_per_liter', 'fuel_type', 'is_full_tank',
-              'group_id', 'odometro_receita', 'km_rodados', 'updatedAt'
+              'group_id', 'odometro_receita', 'km_rodados',
+              'status', 'planned_source', 'planned_key', 'updatedAt'
             ])
             && get(/databases/$(database)/documents/categorias/$(incoming().categoria_id)).data.user_id == request.auth.uid
             && (
