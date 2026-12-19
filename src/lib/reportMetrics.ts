@@ -24,6 +24,7 @@ import {
   calculateShiftDistanceKm,
   calculateShiftNetMinutes,
 } from '@/lib/workShifts';
+import { isPlannedLancamento } from '@/lib/plannedTransactions';
 
 export interface ReportDateRange {
   start: Date;
@@ -205,7 +206,9 @@ export function calculatePeriodEfficiency(params: {
   let despesas = 0;
   let lancamentoKm = 0;
 
-  lancamentos.forEach((l) => {
+  const realizedLancamentos = lancamentos.filter((l) => !isPlannedLancamento(l));
+
+  realizedLancamentos.forEach((l) => {
     if (!matchesVehicle(l.vehicle_id)) return;
     const data = parseLocalDate(l.data);
     if (!isWithinInterval(data, { start, end })) return;
@@ -222,7 +225,7 @@ export function calculatePeriodEfficiency(params: {
 
   const shiftAllocation = allocateRevenuesToShifts({
     workShifts,
-    lancamentos,
+    lancamentos: realizedLancamentos,
     selectedVehicleId,
     start,
     end,
@@ -276,6 +279,7 @@ export function buildMonthlyComparisonSeries(
     let despesas = 0;
 
     lancamentos.forEach((l) => {
+      if (isPlannedLancamento(l)) return;
       const lDate = parseLocalDate(l.data);
       const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
 

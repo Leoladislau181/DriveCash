@@ -37,6 +37,7 @@ import {
   calculateShiftFuelEstimate,
 } from '@/lib/reportVehiclesFuel';
 import { buildWhatsAppReportSummary, calculatePeriodTaxSummary } from '@/lib/reportTaxAndShare';
+import { calculateBalanceBreakdown, isPlannedLancamento } from '@/lib/plannedTransactions';
 import {
   ReportFilterType,
   ReportPeriodState,
@@ -227,7 +228,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const filteredLancamentos = useMemo(() => {
+  const allFilteredLancamentos = useMemo(() => {
     const { start, end } = periodRange;
     return lancamentos.filter((l) => {
       const data = parseLocalDate(l.data);
@@ -236,6 +237,26 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       return matchesDate && matchesVehicle;
     });
   }, [lancamentos, periodRange, selectedVehicleId]);
+
+  const filteredLancamentos = useMemo(
+    () => allFilteredLancamentos.filter((l) => !isPlannedLancamento(l)),
+    [allFilteredLancamentos],
+  );
+
+  const plannedLancamentosInPeriod = useMemo(
+    () => allFilteredLancamentos.filter((l) => isPlannedLancamento(l)),
+    [allFilteredLancamentos],
+  );
+
+  const plannedStats = useMemo(
+    () => calculateBalanceBreakdown(plannedLancamentosInPeriod),
+    [plannedLancamentosInPeriod],
+  );
+
+  const realizedAllLancamentos = useMemo(
+    () => lancamentos.filter((l) => !isPlannedLancamento(l)),
+    [lancamentos],
+  );
 
   const stats = useMemo(() => {
     let receitas = 0;
@@ -247,7 +268,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
 
     const endFilterDate = periodRange.end;
 
-    lancamentos.forEach((l) => {
+    realizedAllLancamentos.forEach((l) => {
       const data = parseLocalDate(l.data);
       const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
       
@@ -334,32 +355,32 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       })).sort((a, b) => b.saldo - a.saldo),
       porCombustivel: Object.entries(porCombustivel).map(([tipo, data]) => ({ tipo, ...data })).sort((a, b) => b.valor - a.valor)
     };
-  }, [filteredLancamentos, lancamentos, periodRange, selectedVehicleId, workShifts]);
+  }, [filteredLancamentos, realizedAllLancamentos, periodRange, selectedVehicleId, workShifts]);
 
   const fuelSummary = useMemo(
     () =>
       buildFuelSummaryCards({
         filteredLancamentos,
-        allLancamentos: lancamentos,
+        allLancamentos: realizedAllLancamentos,
         start: periodRange.start,
         end: periodRange.end,
         selectedVehicleId,
       }),
-    [filteredLancamentos, lancamentos, periodRange, selectedVehicleId],
+    [filteredLancamentos, realizedAllLancamentos, periodRange, selectedVehicleId],
   );
 
   const vehicleRows = useMemo(
     () =>
       buildVehicleReportRows({
         filteredLancamentos,
-        allLancamentos: lancamentos,
+        allLancamentos: realizedAllLancamentos,
         vehicles,
         workShifts,
         start: periodRange.start,
         end: periodRange.end,
         selectedVehicleId,
       }),
-    [filteredLancamentos, lancamentos, vehicles, workShifts, periodRange, selectedVehicleId],
+    [filteredLancamentos, realizedAllLancamentos, vehicles, workShifts, periodRange, selectedVehicleId],
   );
 
   const shiftStats = useMemo(() => {
@@ -367,7 +388,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
 
     const allocation = allocateRevenuesToShifts({
       workShifts,
-      lancamentos,
+      lancamentos: realizedAllLancamentos,
       selectedVehicleId,
       start,
       end,
@@ -385,7 +406,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
 
     const fuelEstimate = calculateShiftFuelEstimate({
       allocations: allocation.allocations,
-      lancamentos,
+      lancamentos: realizedAllLancamentos,
       vehicles,
       start,
       end,
@@ -395,7 +416,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
 
     let despesasTurno = 0;
 
-    lancamentos.forEach(l => {
+    realizedAllLancamentos.forEach(l => {
       const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
       if (!matchesVehicle) return;
 
@@ -1573,11 +1594,58 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   {formatCurrency(stats.saldoAcumulado)}
                 </div>
                 <p className="mt-1.5 hidden sm:block text-[11px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
-                  Até {format(periodRange.end, 'dd/MM/yyyy')}
+                  Realizados até {format(periodRange.end, 'dd/MM/yyyy')}
                 </p>
               </CardContent>
             </Card>
           </div>
+
+          {plannedStats.plannedCount > 0 && (
+            <Card
+              data-testid="reports-planned-summary"
+              className="border border-dashed border-amber-300/80 dark:border-amber-700/60 shadow-none rounded-2xl bg-amber-50/50 dark:bg-amber-950/20"
+            >
+              <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between space-y-0">
+                <div>
+                  <CardTitle className="text-sm font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    Previstos no período ({plannedStats.plannedCount})
+                  </CardTitle>
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                    Exibidos à parte — não entram nos totais realizados acima.
+                  </p>
+                </div>
+              </CardHeader>
+              <CardContent className="p-4 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="rounded-xl bg-white/80 dark:bg-gray-900/60 px-3 py-2 border border-amber-100 dark:border-amber-900/40">
+                    <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Receitas previstas</p>
+                    <p className="text-sm sm:text-base font-bold text-[#059568] dark:text-[#10B981] tabular-nums">
+                      {formatCurrency(plannedStats.plannedReceitas)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/80 dark:bg-gray-900/60 px-3 py-2 border border-amber-100 dark:border-amber-900/40">
+                    <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Despesas previstas</p>
+                    <p className="text-sm sm:text-base font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums">
+                      {formatCurrency(plannedStats.plannedDespesas)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/80 dark:bg-gray-900/60 px-3 py-2 border border-amber-100 dark:border-amber-900/40">
+                    <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Saldo previsto (só previstos)</p>
+                    <p
+                      className={`text-sm sm:text-base font-bold tabular-nums ${
+                        plannedStats.plannedSaldo >= 0
+                          ? 'text-[#059568] dark:text-[#10B981]'
+                          : 'text-[#EF4444] dark:text-[#F87171]'
+                      }`}
+                    >
+                      {formatCurrency(plannedStats.plannedSaldo)}
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden">
             <div className="px-4 sm:px-5 py-3 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-1">

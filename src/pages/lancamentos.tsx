@@ -6,8 +6,8 @@ import { Select } from '@/components/ui/select';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
 import { cn, formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, isPremiumFull, compressImage, getMostUsedVehicleId } from '@/lib/utils';
-import { Categoria, Lancamento, TipoLancamento, Vehicle, User, FuelType, WorkShift } from '@/types';
-import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
+import { Categoria, Lancamento, LancamentoStatus, TipoLancamento, Vehicle, User, FuelType, WorkShift } from '@/types';
+import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { attachReferralProgressToBatch, docToLancamento, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import {
@@ -17,9 +17,19 @@ import {
   isOfflineNetworkError,
   OfflineEnsureCategory,
   removeOfflineQueueItem,
+  upsertOfflineLancamentoUpdate,
+  upsertOfflineVehicleUpdate,
 } from '@/lib/offlineStore';
 import { SyncStatusBadge } from '@/components/OfflineBanner';
-import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check } from 'lucide-react';
+import {
+  getNextPaidInstallments,
+  getPreviousPaidInstallments,
+  isPlannedLancamento,
+  resolveLancamentoStatus,
+  shouldIncrementPaidInstallmentOnConfirm,
+  suggestStatusForDate,
+} from '@/lib/plannedTransactions';
+import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check, CheckCircle2, RotateCcw } from 'lucide-react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
@@ -87,6 +97,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [tipo, setTipo] = useState<TipoLancamento>('receita');
   const [items, setItems] = useState<LancamentoItem[]>([{ categoriaId: '', valorStr: '' }]);
   const [data, setData] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [entryStatus, setEntryStatus] = useState<LancamentoStatus>('realized');
+  const [isStatusManuallyEdited, setIsStatusManuallyEdited] = useState(false);
   const [observacao, setObservacao] = useState('');
   const [vehicleId, setVehicleId] = useState('');
   const useVehicle = vehicleId !== '';
@@ -100,6 +112,10 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [evKwhStr, setEvKwhStr] = useState('');
   const [isOdometerManuallyEdited, setIsOdometerManuallyEdited] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmingLancamento, setConfirmingLancamento] = useState<Lancamento | null>(null);
+  const [confirmValorStr, setConfirmValorStr] = useState('');
+  const [confirmData, setConfirmData] = useState('');
+  const [confirmLoading, setConfirmLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const lastProcessedVehicleRef = useRef<string | null>(null);
 
@@ -802,6 +818,15 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           valor: personalCalculatedValue,
           data,
           observacao,
+          status: entryStatus,
+          planned_source: editingId
+            ? lancamentos.find((l) => l.id === editingId)?.planned_source
+            : entryStatus === 'planned'
+              ? 'manual'
+              : undefined,
+          planned_key: editingId
+            ? lancamentos.find((l) => l.id === editingId)?.planned_key
+            : undefined,
           vehicle_id: vehicleId,
           odometer: Number(odometer),
           km_rodados: personalKmRodados,
@@ -873,6 +898,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   : ''
               : observacao;
 
+          const editingOriginal = editingId ? lancamentos.find((l) => l.id === editingId) : undefined;
           const payload: any = {
             user_id: user.id,
             tipo,
@@ -880,6 +906,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             valor: valorNum,
             data,
             observacao: resolvedObs,
+            status: entryStatus,
+            planned_source: editingOriginal?.planned_source ?? (entryStatus === 'planned' ? 'manual' : undefined),
+            planned_key: editingOriginal?.planned_key,
             vehicle_id: useVehicle ? vehicleId : null,
             group_id: groupId,
             odometro_receita: tipo === 'receita' && odoReceitaNum ? odoReceitaNum : null,
@@ -996,6 +1025,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       setTipo('despesa');
       setItems([{ categoriaId: '', valorStr: '' }]);
       setData(format(new Date(), 'yyyy-MM-dd'));
+      setEntryStatus('realized');
+      setIsStatusManuallyEdited(false);
       setObservacao('');
       setVehicleId('');
       setOdometer('');
@@ -1022,6 +1053,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     setIsFormOpen(true);
     setTipo(lancamento.tipo);
     setData(lancamento.data);
+    setEntryStatus(resolveLancamentoStatus(lancamento));
+    setIsStatusManuallyEdited(true);
     setObservacao(lancamento.observacao || '');
     setVehicleId(lancamento.vehicle_id || '');
     setOdometroReceita(lancamento.odometro_receita ? lancamento.odometro_receita.toString() : '');
@@ -1098,6 +1131,168 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       refetch();
     } catch (error: any) {
       setErrorMsg(error.message || 'Erro ao excluir lançamento.');
+    }
+  };
+
+  const openConfirmModal = (lancamento: Lancamento) => {
+    setConfirmingLancamento(lancamento);
+    setConfirmValorStr(formatCurrency(lancamento.valor));
+    setConfirmData(lancamento.data || format(new Date(), 'yyyy-MM-dd'));
+    setErrorMsg('');
+  };
+
+  const handleConfirmPlanned = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmingLancamento) return;
+    const newValor = parseCurrency(confirmValorStr);
+    if (newValor <= 0 || !confirmData) {
+      setErrorMsg('Informe um valor maior que zero e uma data válida.');
+      return;
+    }
+
+    setConfirmLoading(true);
+    setErrorMsg('');
+    try {
+      const target = confirmingLancamento;
+      const updates: Record<string, unknown> = {
+        status: 'realized',
+        valor: newValor,
+        data: confirmData,
+      };
+      const shouldIncrement = shouldIncrementPaidInstallmentOnConfirm(target);
+      const linkedVehicle = shouldIncrement
+        ? vehicles.find((v) => v.id === target.vehicle_id)
+        : undefined;
+      const nextPaid = linkedVehicle ? getNextPaidInstallments(linkedVehicle) : null;
+
+      if (!isNetworkOnline()) {
+        await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
+        if (linkedVehicle && nextPaid !== null) {
+          await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
+            installments_paid: nextPaid,
+          });
+        }
+      } else {
+        try {
+          if (target.group_id) {
+            const batch = writeBatch(db);
+            const groupItems = lancamentos.filter((i) => i.group_id === target.group_id);
+            groupItems.forEach((i) => {
+              batch.update(doc(db, 'lancamentos', i.id), {
+                status: 'realized',
+                data: confirmData,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          } else {
+            const batch = writeBatch(db);
+            batch.update(doc(db, 'lancamentos', target.id), {
+              ...updates,
+              updatedAt: serverTimestamp(),
+            });
+            if (linkedVehicle && nextPaid !== null) {
+              batch.update(doc(db, 'vehicles', linkedVehicle.id), {
+                installments_paid: nextPaid,
+                updatedAt: serverTimestamp(),
+              });
+            }
+            await batch.commit();
+          }
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
+            if (linkedVehicle && nextPaid !== null) {
+              await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
+                installments_paid: nextPaid,
+              });
+            }
+          } else {
+            handleFirestoreError(err, OperationType.UPDATE, `lancamentos/${target.id}`);
+          }
+        }
+      }
+
+      setSuccessMsg(
+        target.tipo === 'receita' ? 'Recebimento confirmado!' : 'Pagamento confirmado!',
+      );
+      setTimeout(() => setSuccessMsg(''), 3000);
+      setConfirmingLancamento(null);
+      refetch();
+    } catch (error: any) {
+      setErrorMsg(error.message || 'Erro ao confirmar lançamento.');
+    } finally {
+      setConfirmLoading(false);
+    }
+  };
+
+  const handleRevertToPlanned = async (target: Lancamento) => {
+    try {
+      const updates: Record<string, unknown> = { status: 'planned' };
+      const shouldDecrement =
+        !isPlannedLancamento(target) &&
+        target.planned_source === 'vehicle_financing' &&
+        Boolean(target.vehicle_id);
+      const linkedVehicle = shouldDecrement
+        ? vehicles.find((v) => v.id === target.vehicle_id)
+        : undefined;
+      const prevPaid = linkedVehicle ? getPreviousPaidInstallments(linkedVehicle) : null;
+
+      if (!isNetworkOnline()) {
+        await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
+        if (linkedVehicle && prevPaid !== null) {
+          await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
+            installments_paid: prevPaid,
+          });
+        }
+      } else {
+        try {
+          if (target.group_id) {
+            const batch = writeBatch(db);
+            const groupItems = lancamentos.filter((i) => i.group_id === target.group_id);
+            groupItems.forEach((i) => {
+              batch.update(doc(db, 'lancamentos', i.id), {
+                status: 'planned',
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          } else if (linkedVehicle && prevPaid !== null) {
+            const batch = writeBatch(db);
+            batch.update(doc(db, 'lancamentos', target.id), {
+              ...updates,
+              updatedAt: serverTimestamp(),
+            });
+            batch.update(doc(db, 'vehicles', linkedVehicle.id), {
+              installments_paid: prevPaid,
+              updatedAt: serverTimestamp(),
+            });
+            await batch.commit();
+          } else {
+            await updateDoc(doc(db, 'lancamentos', target.id), {
+              ...updates,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
+            if (linkedVehicle && prevPaid !== null) {
+              await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
+                installments_paid: prevPaid,
+              });
+            }
+          } else {
+            handleFirestoreError(err, OperationType.UPDATE, `lancamentos/${target.id}`);
+          }
+        }
+      }
+
+      setSuccessMsg('Lançamento marcado como previsto.');
+      setTimeout(() => setSuccessMsg(''), 3000);
+      refetch();
+    } catch (error: any) {
+      setErrorMsg(error.message || 'Erro ao atualizar status.');
     }
   };
 
@@ -1237,10 +1432,19 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const monthSummary = React.useMemo(() => {
     let receitas = 0;
     let despesas = 0;
+    let receitasPrevistas = 0;
+    let despesasPrevistas = 0;
+    let plannedCount = 0;
     let pessoalKm = 0;
     let pessoalCusto = 0;
     filteredLancamentos.forEach(l => {
       const valor = Number(l.valor);
+      if (isPlannedLancamento(l)) {
+        plannedCount += 1;
+        if (l.tipo === 'receita') receitasPrevistas += valor;
+        else if (l.tipo === 'despesa') despesasPrevistas += valor;
+        return;
+      }
       if (l.tipo === 'receita') receitas += valor;
       else if (l.tipo === 'despesa') despesas += valor;
       else if (l.tipo === 'pessoal') {
@@ -1248,7 +1452,16 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         pessoalKm += (l.km_rodados || 0);
       }
     });
-    return { receitas, despesas, saldo: receitas - despesas, pessoalKm, pessoalCusto };
+    return {
+      receitas,
+      despesas,
+      saldo: receitas - despesas,
+      receitasPrevistas,
+      despesasPrevistas,
+      plannedCount,
+      pessoalKm,
+      pessoalCusto,
+    };
   }, [filteredLancamentos]);
 
   const visibleLancamentos = groupedLancamentos.slice(0, visibleCount);
@@ -1603,7 +1816,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           step="transaction"
           title="Registre seu primeiro lançamento"
           description="Tudo pronto! Agora é só registrar seu primeiro gasto ou ganho para ver os gráficos."
-          onClick={() => setIsFormOpen(true)}
+          onClick={() => {
+            setEditingId(null);
+            setEntryStatus('realized');
+            setIsStatusManuallyEdited(false);
+            setIsFormOpen(true);
+          }}
           buttonText="Novo Lançamento"
         />
       )}
@@ -1674,6 +1892,23 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           </CardContent>
         </Card>
       </div>
+      {monthSummary.plannedCount > 0 && (
+        <div
+          data-testid="lancamentos-month-planned-note"
+          className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/25 border border-dashed border-amber-200 dark:border-amber-800/60 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="flex items-center gap-1.5 font-medium">
+            <Clock className="h-3.5 w-3.5 shrink-0" />
+            {monthSummary.plannedCount === 1
+              ? '1 previsto neste mês (fora dos totais realizados)'
+              : `${monthSummary.plannedCount} previstos neste mês (fora dos totais realizados)`}
+          </span>
+          <span className="tabular-nums text-[11px]">
+            {monthSummary.receitasPrevistas > 0 && `+${formatCurrency(monthSummary.receitasPrevistas)} `}
+            {monthSummary.despesasPrevistas > 0 && `-${formatCurrency(monthSummary.despesasPrevistas)}`}
+          </span>
+        </div>
+      )}
 
       {showFilters && (
         <Card className="border-none shadow-md bg-white dark:bg-gray-900 animate-in fade-in slide-in-from-top-4 duration-300">
@@ -1799,10 +2034,61 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               <Input
                 type="date"
                 value={data}
-                onChange={(e) => setData(e.target.value)}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setData(nextDate);
+                  if (!editingId && !isStatusManuallyEdited && nextDate) {
+                    setEntryStatus(suggestStatusForDate(nextDate, format(new Date(), 'yyyy-MM-dd')));
+                  }
+                }}
                 required
               />
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Situação do lançamento</label>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                data-testid="lancamento-status-realized"
+                variant={entryStatus === 'realized' ? 'default' : 'outline'}
+                className={cn(
+                  'h-10 text-xs font-bold uppercase tracking-wider',
+                  entryStatus === 'realized'
+                    ? 'bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 border-none text-white'
+                    : 'border-gray-200 text-gray-500',
+                )}
+                onClick={() => {
+                  setEntryStatus('realized');
+                  setIsStatusManuallyEdited(true);
+                }}
+              >
+                Realizado
+              </Button>
+              <Button
+                type="button"
+                data-testid="lancamento-status-planned"
+                variant={entryStatus === 'planned' ? 'default' : 'outline'}
+                className={cn(
+                  'h-10 text-xs font-bold uppercase tracking-wider',
+                  entryStatus === 'planned'
+                    ? 'bg-amber-500 hover:bg-amber-600 border-none text-white'
+                    : 'border-gray-200 text-gray-500',
+                )}
+                onClick={() => {
+                  setEntryStatus('planned');
+                  setIsStatusManuallyEdited(true);
+                }}
+              >
+                Previsto
+              </Button>
+            </div>
+            {entryStatus === 'planned' && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                Lançamentos previstos não entram no saldo atual até você confirmar o pagamento ou recebimento.
+              </p>
+            )}
           </div>
 
           {tipo === 'pessoal' ? (
@@ -2309,6 +2595,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                     const groupItems = isMultiple ? lancamentos.filter(item => item.group_id === l.group_id) : [];
                     const isExpanded = !selectionMode && expandedId === l.id;
                     const isSelected = selectionMode && selectedKeys.has(getRowSelectionKey(l));
+                    const isPlanned = isPlannedLancamento(l);
 
                     return (
                       <React.Fragment key={l.id}>
@@ -2316,6 +2603,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                           onClick={() => selectionMode ? toggleRowSelection(l) : setExpandedId(isExpanded ? null : l.id)}
                           className={cn(
                             "border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-gray-800/20 transition-colors group cursor-pointer",
+                            isPlanned && "opacity-80 bg-amber-50/30 dark:bg-amber-950/10",
                             isExpanded && "bg-gray-50 dark:bg-gray-800/40",
                             isSelected && "bg-amber-50/70 dark:bg-amber-900/15 hover:bg-amber-50 dark:hover:bg-amber-900/20"
                           )}
@@ -2338,17 +2626,25 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                             {format(parseLocalDate(l.data), 'dd/MM/yyyy')}
                           </td>
                           <td className="px-6 py-4">
-                          <span
-                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                              l.tipo === 'receita'
-                                ? 'bg-green-50 dark:bg-[#059568]/10 text-[#059568] dark:text-[#10B981]'
-                                : l.tipo === 'pessoal'
-                                ? 'bg-blue-50 dark:bg-blue-900/10 text-blue-600 dark:text-blue-400'
-                                : 'bg-red-50 dark:bg-[#EF4444]/10 text-[#EF4444] dark:text-[#F87171]'
-                            }`}
-                          >
-                            {l.tipo === 'receita' ? 'Receita' : l.tipo === 'pessoal' ? 'Pessoal' : 'Despesa'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                l.tipo === 'receita'
+                                  ? 'bg-green-50 dark:bg-[#059568]/10 text-[#059568] dark:text-[#10B981]'
+                                  : l.tipo === 'pessoal'
+                                  ? 'bg-blue-50 dark:bg-blue-900/10 text-blue-600 dark:text-blue-400'
+                                  : 'bg-red-50 dark:bg-[#EF4444]/10 text-[#EF4444] dark:text-[#F87171]'
+                              }`}
+                            >
+                              {l.tipo === 'receita' ? 'Receita' : l.tipo === 'pessoal' ? 'Pessoal' : 'Despesa'}
+                            </span>
+                            {isPlanned && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/30 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                                <Clock className="h-2.5 w-2.5" />
+                                Previsto
+                              </span>
+                            )}
+                          </div>
                           </td>
                           <td className="px-6 py-4 text-sm font-medium text-gray-900 dark:text-gray-100">
                             {isMultiple ? (
@@ -2391,14 +2687,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                             {l.tipo === 'receita' ? '+' : l.tipo === 'pessoal' ? 'ℹ ' : '-'}{formatCurrency(l.valor)}
                           </td>
                           <td className="px-6 py-4 text-center">
-                            <div className="flex items-center justify-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <div className={cn("flex items-center justify-center space-x-1 transition-opacity", isPlanned ? "opacity-100" : "opacity-0 group-hover:opacity-100")}>
+                              {isPlanned && (
+                                <button
+                                  type="button"
+                                  data-testid={`confirm-planned-${l.id}`}
+                                  title={l.tipo === 'receita' ? 'Confirmar recebimento' : 'Confirmar pagamento'}
+                                  onClick={(e) => { e.stopPropagation(); openConfirmModal(l); }}
+                                  className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-lg transition-colors flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  {l.tipo === 'receita' ? 'Recebi' : 'Paguei'}
+                                </button>
+                              )}
                               <button
+                                type="button"
                                 onClick={(e) => { e.stopPropagation(); handleEdit(l); }}
                                 className="p-2 text-gray-400 dark:text-gray-500 hover:text-[#F59E0B] dark:hover:text-[#FBBF24] hover:bg-orange-50 dark:hover:bg-[#F59E0B]/10 rounded-lg transition-colors"
                               >
                                 <Edit2 className="h-4 w-4" />
                               </button>
                               <button
+                                type="button"
                                 onClick={(e) => { e.stopPropagation(); confirmDelete(l.id); }}
                                 className="p-2 text-gray-400 dark:text-gray-500 hover:text-[#EF4444] dark:hover:text-[#F87171] hover:bg-red-50 dark:hover:bg-[#EF4444]/10 rounded-lg transition-colors"
                               >
@@ -2473,6 +2783,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                                       Obs: {l.observacao}
                                     </div>
                                   )}
+                                  <div className="ml-auto flex items-center gap-2">
+                                    {isPlanned ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); openConfirmModal(l); }}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+                                      >
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        {l.tipo === 'receita' ? 'Confirmar recebimento' : 'Confirmar pagamento'}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-testid={`revert-planned-${l.id}`}
+                                        onClick={(e) => { e.stopPropagation(); void handleRevertToPlanned(l); }}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/30 transition-colors"
+                                      >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                        Voltar para previsto
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             </td>
@@ -2498,12 +2830,14 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                 const groupItems = isMultiple ? lancamentos.filter(item => item.group_id === l.group_id) : [];
                 const isExpanded = !selectionMode && expandedId === l.id;
                 const isSelected = selectionMode && selectedKeys.has(getRowSelectionKey(l));
+                const isPlanned = isPlannedLancamento(l);
 
                 return (
                   <div 
                     key={l.id} 
                     className={cn(
                       "p-4 active:bg-gray-50 dark:active:bg-gray-800/50 transition-colors cursor-pointer",
+                      isPlanned && "opacity-80 bg-amber-50/30 dark:bg-amber-950/10",
                       isExpanded && "bg-gray-50 dark:bg-gray-800/40",
                       isSelected && "bg-amber-50/70 dark:bg-amber-900/15"
                     )}
@@ -2525,25 +2859,32 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                         ) : (
                           <div className={cn(
                             "w-2 h-2 rounded-full shrink-0",
+                            isPlanned ? "bg-amber-500" :
                             l.tipo === 'receita' ? "bg-[#10B981]" : 
                             l.tipo === 'pessoal' ? "bg-blue-500" :
                             "bg-[#EF4444]"
                           )} />
                         )}
                         <div>
-                          <p className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                          <p className="text-sm font-bold text-gray-900 dark:text-gray-100 flex flex-wrap items-center gap-1.5">
                             {isMultiple ? (
                               <span className="text-amber-600 dark:text-amber-400">Múltipla ({groupItems.length})</span>
                             ) : (
-                              l.categorias?.nome || 'N/A'
+                              <span>{l.categorias?.nome || 'N/A'}</span>
+                            )}
+                            {isPlanned && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                                <Clock className="h-2.5 w-2.5" />
+                                Previsto
+                              </span>
                             )}
                             {l.fuel_type && (
-                              <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-900/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                              <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-900/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                                 {formatFuelTypeLabel(l.fuel_type)}
                               </span>
                             )}
                             {l.syncStatus && (
-                              <SyncStatusBadge syncStatus={l.syncStatus} syncError={l.syncError} className="ml-2" />
+                              <SyncStatusBadge syncStatus={l.syncStatus} syncError={l.syncError} />
                             )}
                           </p>
                           <div className="flex items-center gap-2 text-[10px] font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mt-0.5">
@@ -2569,6 +2910,16 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                         )}>
                           {l.tipo === 'receita' ? '+' : l.tipo === 'pessoal' ? 'ℹ ' : '-'}{formatCurrency(l.valor)}
                         </p>
+                        {isPlanned && !selectionMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); openConfirmModal(l); }}
+                            className="mt-1 inline-flex items-center gap-1 rounded-md bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            {l.tipo === 'receita' ? 'Confirmar' : 'Pagar'}
+                          </button>
+                        )}
                       </div>
                     </div>
                     
@@ -2626,8 +2977,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                           <p className="text-xs text-gray-500 dark:text-gray-400 italic">"{l.observacao}"</p>
                         )}
 
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {isPlanned ? (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); openConfirmModal(l); }}
+                              className="flex items-center gap-1.5 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              {l.tipo === 'receita' ? 'Confirmar recebimento' : 'Confirmar pagamento'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); void handleRevertToPlanned(l); }}
+                              className="flex items-center gap-1.5 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/30 transition-colors"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Previsto
+                            </button>
+                          )}
                           <button
+                            type="button"
                             onClick={(e) => { e.stopPropagation(); handleEdit(l); }}
                             className="flex items-center gap-1.5 px-4 py-2 text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
                           >
@@ -2635,6 +3006,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                             Editar
                           </button>
                           <button
+                            type="button"
                             onClick={(e) => { e.stopPropagation(); confirmDelete(l.id); }}
                             className="flex items-center gap-1.5 px-4 py-2 text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
                           >
@@ -2681,6 +3053,70 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             Confirmar Exclusão
           </Button>
         </div>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(confirmingLancamento)}
+        onClose={() => {
+          if (!confirmLoading) setConfirmingLancamento(null);
+        }}
+        title={
+          confirmingLancamento?.tipo === 'receita'
+            ? 'Confirmar recebimento'
+            : 'Confirmar pagamento'
+        }
+      >
+        <form onSubmit={handleConfirmPlanned} className="space-y-4">
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Ajuste valor e data se necessário. Ao confirmar, o lançamento passa a ser{' '}
+            <strong>Realizado</strong> e entra no saldo atual.
+            {confirmingLancamento && shouldIncrementPaidInstallmentOnConfirm(confirmingLancamento) && (
+              <span className="block mt-1 text-amber-700 dark:text-amber-300">
+                A contagem de parcelas pagas do veículo financiado será atualizada automaticamente.
+              </span>
+            )}
+          </p>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor (R$)</label>
+            <Input
+              data-testid="confirm-planned-valor-input"
+              type="text"
+              inputMode="decimal"
+              value={confirmValorStr}
+              onChange={(e) => setConfirmValorStr(formatCurrencyInput(e.target.value))}
+              required
+            />
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data efetiva</label>
+            <Input
+              data-testid="confirm-planned-data-input"
+              type="date"
+              value={confirmData}
+              onChange={(e) => setConfirmData(e.target.value)}
+              required
+            />
+          </div>
+          <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={confirmLoading}
+              onClick={() => setConfirmingLancamento(null)}
+              className="w-full sm:w-auto"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              data-testid="confirm-planned-submit"
+              disabled={confirmLoading}
+              className="w-full sm:w-auto bg-[#059568] hover:bg-[#047857] text-white"
+            >
+              {confirmLoading ? 'Confirmando...' : 'Confirmar'}
+            </Button>
+          </div>
+        </form>
       </Modal>
 
       <PremiumModal
@@ -2751,6 +3187,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
             <Button 
               onClick={() => {
+                setEditingId(null);
+                setEntryStatus('realized');
+                setIsStatusManuallyEdited(false);
                 setTipo('receita');
                 setIsFormOpen(true);
               }}
