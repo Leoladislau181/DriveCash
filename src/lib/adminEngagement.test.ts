@@ -119,4 +119,24 @@ describe('adminEngagement', () => {
     expect(new Date(iso!).getDate()).toBe(10);
     expect(extractLastLancamentoIso('', null)).toBeNull();
   });
+
+  it('counts only activations with origin payment in growth chart when activations are supplied', () => {
+    const junDate = new Date(2026, 5, 16, 11, 0, 0).toISOString();
+    const mayDate = new Date(2026, 4, 10, 11, 0, 0).toISOString();
+    const receipts = [makeReceipt({ id: 'r_old', status: 'approved', reviewed_at: junDate })];
+
+    const series = buildGrowthSeries([], receipts, 'monthly', REF, 3, [
+      { displayOrigin: 'payment', displayDate: junDate },
+      { displayOrigin: 'referral', displayDate: junDate },
+      { displayOrigin: 'manual_bonus', displayDate: junDate },
+      { displayOrigin: 'test', displayDate: junDate },
+      { displayOrigin: 'unclassified', displayDate: mayDate },
+      { displayOrigin: 'payment', displayDate: mayDate },
+    ]);
+
+    expect(series[2].key).toBe('2026-06');
+    expect(series[2].premiumActivations).toBe(1);
+    expect(series[1].key).toBe('2026-05');
+    expect(series[1].premiumActivations).toBe(1);
+  });
 });

@@ -46,6 +46,7 @@ export const AUDIT_ACTION_META: Record<
   settings_updated: { label: 'Configurações salvas', tone: 'slate' },
   banner_updated: { label: 'Banner atualizado', tone: 'slate' },
   legal_updated: { label: 'Textos legais salvos', tone: 'slate' },
+  premium_origin_updated: { label: 'Origem Premium alterada', tone: 'amber' },
 };
 
 function roundPrice(value: number): number {

@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, AppSettings } from '@/types';
+import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, AppSettings, PremiumActivation } from '@/types';
 import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToReferral, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
@@ -13,9 +13,18 @@ import {
   formatReferralCleanupErrorMessage,
   formatReferralCleanupSuccessMessage,
 } from '@/lib/referralCodeCleanup';
+import {
+  ACTIVATION_ORIGIN_META,
+  DisplayPremiumActivation,
+  buildPremiumActivationFirestorePayload,
+  docToPremiumActivation,
+  getActivationDocIdForReceipt,
+  mergeLegacyReceiptsWithActivations,
+} from '@/lib/premiumActivations';
 import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet, Zap, X } from 'lucide-react';
-import { UserDetailsModal } from '@/components/user-details-modal';
+import { ManualPremiumGrantMeta, UserDetailsModal } from '@/components/user-details-modal';
 import { AdminPaymentsTab, RejectPaymentModal, RejectPaymentTarget } from '@/components/admin-payments-tab';
+import { AdminActivationsTab, ActivationOriginUpdateInput } from '@/components/admin-activations-tab';
 import { AdminEngagementTab } from '@/components/admin-engagement-tab';
 import { AdminReferralsTab } from '@/components/admin-referrals-tab';
 import { AdminSettingsTab } from '@/components/admin-settings-tab';
@@ -72,8 +81,10 @@ export function Admin({ user, onBack }: AdminProps) {
     totalLancamentos: 0,
   });
   const [paymentReceipts, setPaymentReceipts] = useState<PaymentReceipt[]>([]);
+  const [premiumActivations, setPremiumActivations] = useState<PremiumActivation[]>([]);
   const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [isUpdatingActivation, setIsUpdatingActivation] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingLegal, setSavingLegal] = useState(false);
   const { settings: appSettings } = useAppSettings(user.role === 'admin');
@@ -258,7 +269,7 @@ export function Admin({ user, onBack }: AdminProps) {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [profilesSnap, vehiclesSnap, lancSnap, shiftsSnap, receiptsSnap, referralsSnap, auditSnap] = await Promise.all([
+      const [profilesSnap, vehiclesSnap, lancSnap, shiftsSnap, receiptsSnap, referralsSnap, auditSnap, activationsSnap] = await Promise.all([
         getDocs(query(collection(db, 'profiles'), limit(200))),
         getDocs(query(collection(db, 'vehicles'), limit(1000))),
         getDocs(query(collection(db, 'lancamentos'), limit(2000))),
@@ -266,8 +277,10 @@ export function Admin({ user, onBack }: AdminProps) {
         getDocs(query(collection(db, 'payment_receipts'), limit(500))),
         getDocs(query(collection(db, 'referrals'), limit(500))),
         getDocs(query(collection(db, 'admin_audit_logs'), orderBy('createdAt', 'desc'), limit(200))),
+        getDocs(query(collection(db, 'premium_activations'), limit(1000))),
       ]);
       setReferrals(referralsSnap.docs.map((d) => docToReferral(d.id, d.data())));
+      setPremiumActivations(activationsSnap.docs.map((d) => docToPremiumActivation(d.id, d.data())));
       setAuditLogs(
         auditSnap.docs
           .map((d) => docToAdminAuditLog(d.id, d.data()))
@@ -417,7 +430,11 @@ export function Admin({ user, onBack }: AdminProps) {
     setLoading(false);
   };
 
-  const handleAdjustPremiumDays = async (userId: string, deltaDays: number) => {
+  const handleAdjustPremiumDays = async (
+    userId: string,
+    deltaDays: number,
+    grantMeta?: ManualPremiumGrantMeta,
+  ) => {
     const targetUser = adminUsers.find((u) => u.id === userId);
     const result = calculateAdjustedPremiumUntil(getEffectivePremiumUntil(targetUser), deltaDays);
     const persistedPremiumUntil =
@@ -428,14 +445,45 @@ export function Admin({ user, onBack }: AdminProps) {
     setErrorMsg('');
     setSuccessMsg('');
     try {
-      await updateDoc(doc(db, 'profiles', userId), {
+      const nowTs = serverTimestamp();
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'profiles', userId), {
         premium_until: persistedPremiumUntil,
         premium_status: result.premium_status,
-        updatedAt: serverTimestamp(),
+        updatedAt: nowTs,
       });
+
+      const chosenOrigin = grantMeta?.origin ?? 'manual_bonus';
+      if (deltaDays > 0) {
+        const activationRef = doc(collection(db, 'premium_activations'));
+        batch.set(
+          activationRef,
+          buildPremiumActivationFirestorePayload(
+            {
+              userId,
+              userLabel: targetUser?.nome || targetUser?.email || userId,
+              origin: chosenOrigin,
+              daysGranted: deltaDays,
+              newPremiumUntil: result.premium_until ?? undefined,
+              amount: chosenOrigin === 'payment' ? grantMeta?.amount ?? 0 : null,
+              plan: 'custom',
+              grantedBy: user.id,
+              grantedByEmail: user.email || user.id,
+              note: grantMeta?.note || undefined,
+              activatedAt: new Date().toISOString(),
+            },
+            { createdAt: nowTs, updatedAt: nowTs },
+          ),
+        );
+      }
+
+      await batch.commit();
+
       const label = deltaDays > 0 ? `+${deltaDays} dia(s) adicionados` : `${deltaDays} dia(s) ajustados`;
+      const originSuffix =
+        deltaDays > 0 ? ` • Origem: ${ACTIVATION_ORIGIN_META[chosenOrigin].label}` : '';
       const detailMsg = result.premium_until
-        ? `Assinatura atualizada (${label}, válida até ${new Date(result.premium_until).toLocaleDateString('pt-BR')}).`
+        ? `Assinatura atualizada (${label}${originSuffix}, válida até ${new Date(result.premium_until).toLocaleDateString('pt-BR')}).`
         : 'Assinatura encerrada após o ajuste de dias.';
       await recordAdminAuditLog({
         action: 'premium_adjusted',
@@ -455,6 +503,82 @@ export function Admin({ user, onBack }: AdminProps) {
       }
     } finally {
       setIsUpdatingUser(false);
+    }
+  };
+
+  const handleUpdateActivationOrigin = async (
+    item: DisplayPremiumActivation,
+    updates: ActivationOriginUpdateInput,
+  ) => {
+    setIsUpdatingActivation(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nowTs = serverTimestamp();
+      const safeAmount = updates.origin === 'payment' ? updates.amount ?? 0 : null;
+      const cleanNote = truncateString(updates.note, 500) || null;
+
+      if (item.isLegacy) {
+        const docId = item.receipt_id
+          ? getActivationDocIdForReceipt(item.receipt_id)
+          : `legacy_${item.id}`;
+        await setDoc(
+          doc(db, 'premium_activations', docId),
+          buildPremiumActivationFirestorePayload(
+            {
+              userId: item.user_id,
+              userLabel: item.user_name || item.user_label || item.user_email || item.user_id,
+              origin: updates.origin,
+              daysGranted: item.days_granted,
+              newPremiumUntil: item.new_premium_until,
+              amount: safeAmount,
+              plan: item.plan,
+              receiptId: item.receipt_id,
+              grantedBy: user.id,
+              grantedByEmail: item.granted_by_email || user.email || user.id,
+              note: cleanNote ?? undefined,
+              activatedAt: item.displayDate,
+            },
+            { createdAt: nowTs, updatedAt: nowTs },
+          ),
+        );
+      } else {
+        await updateDoc(doc(db, 'premium_activations', item.id), {
+          origin: updates.origin,
+          amount: safeAmount,
+          note: cleanNote,
+          updatedAt: nowTs,
+        });
+      }
+
+      const prevLabel = ACTIVATION_ORIGIN_META[item.displayOrigin].label;
+      const nextLabel = ACTIVATION_ORIGIN_META[updates.origin].label;
+      const amountSuffix =
+        updates.origin === 'payment' && safeAmount !== null
+          ? ` (${formatCurrencyBRL(safeAmount)})`
+          : '';
+      const noteSuffix = cleanNote ? ` • Obs.: ${cleanNote}` : '';
+      const details = `Origem alterada de "${prevLabel}" para "${nextLabel}"${amountSuffix}${noteSuffix}. Vencimento Premium inalterado.`;
+
+      await recordAdminAuditLog({
+        action: 'premium_origin_updated',
+        actorId: user.id,
+        actorEmail: user.email || user.id,
+        targetUserId: item.user_id,
+        targetLabel: item.user_name || item.user_label || item.user_email || item.user_id,
+        details,
+      });
+
+      setSuccessMsg('Origem da ativação atualizada com sucesso. O vencimento do usuário não foi alterado.');
+      await fetchAdminData();
+    } catch (error: any) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `premium_activations/${item.id}`);
+      } catch (handledErr: any) {
+        setErrorMsg(handledErr.message || 'Erro ao atualizar origem da ativação.');
+      }
+    } finally {
+      setIsUpdatingActivation(false);
     }
   };
 
@@ -724,10 +848,32 @@ export function Admin({ user, onBack }: AdminProps) {
         });
       }
 
-      await batch.commit();
-
       const planLabel = plan === 'yearly' ? 'Anual' : 'Mensal';
       const planValue = plan === 'yearly' ? appSettings.yearly_price : appSettings.monthly_price;
+      const activationRef = targetReceiptId
+        ? doc(db, 'premium_activations', getActivationDocIdForReceipt(targetReceiptId))
+        : doc(collection(db, 'premium_activations'));
+      batch.set(
+        activationRef,
+        buildPremiumActivationFirestorePayload(
+          {
+            userId,
+            userLabel: targetUser?.nome || targetUser?.email || userId,
+            origin: 'payment',
+            daysGranted: days,
+            newPremiumUntil: nextUntil,
+            amount: planValue,
+            plan: plan === 'yearly' ? 'yearly' : 'monthly',
+            receiptId: targetReceiptId || undefined,
+            grantedBy: user.id,
+            grantedByEmail: user.email || user.id,
+            activatedAt: new Date().toISOString(),
+          },
+          { createdAt: nowTs, updatedAt: nowTs },
+        ),
+      );
+
+      await batch.commit();
       await recordAdminAuditLog({
         action: 'payment_approved',
         actorId: user.id,
@@ -883,6 +1029,27 @@ export function Admin({ user, onBack }: AdminProps) {
           last_rewarded_referral_id: referral.id,
           updatedAt: nowTs,
         });
+        const activationRef = doc(collection(db, 'premium_activations'));
+        batch.set(
+          activationRef,
+          buildPremiumActivationFirestorePayload(
+            {
+              userId: referrer.id,
+              userLabel: referral.referrer_name || referral.referrer_email || referrer.id,
+              origin: 'referral',
+              daysGranted: bonusDays,
+              newPremiumUntil: nextUntil,
+              amount: null,
+              plan: 'custom',
+              referralId: referral.id,
+              grantedBy: user.id,
+              grantedByEmail: user.email || user.id,
+              note: `Bônus pela indicação de ${referral.referred_display_name}`,
+              activatedAt: new Date().toISOString(),
+            },
+            { createdAt: nowTs, updatedAt: nowTs },
+          ),
+        );
         await batch.commit();
 
         const releaseMsg = `Bônus de +${bonusDays} dias liberado para ${referral.referrer_name} pela indicação de ${referral.referred_display_name} (válido até ${new Date(nextUntil).toLocaleDateString('pt-BR')}).`;
@@ -1016,7 +1183,20 @@ export function Admin({ user, onBack }: AdminProps) {
     }
   };
 
-  const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'payments' | 'engagement' | 'referrals' | 'tickets' | 'settings'>('users');
+  const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'payments' | 'activations' | 'engagement' | 'referrals' | 'tickets' | 'settings'>('users');
+  const displayActivations = useMemo(
+    () =>
+      mergeLegacyReceiptsWithActivations(
+        premiumActivations,
+        paymentReceipts,
+        adminUsers,
+        { monthly: appSettings.monthly_price, yearly: appSettings.yearly_price },
+      ),
+    [premiumActivations, paymentReceipts, adminUsers, appSettings.monthly_price, appSettings.yearly_price],
+  );
+  const unclassifiedActivationsCount = displayActivations.filter(
+    (a) => a.displayOrigin === 'unclassified',
+  ).length;
   const pendingReceiptsCount = paymentReceipts.filter((r) => r.status === 'pending').length;
   const eligibleReferralsCount = referrals.filter((r) => {
     if (r.rewarded) return false;
@@ -1156,6 +1336,21 @@ export function Admin({ user, onBack }: AdminProps) {
           {pendingReceiptsCount > 0 && (
             <span className="bg-amber-500 text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums">
               {pendingReceiptsCount}
+            </span>
+          )}
+        </button>
+        <button
+          onClick={() => setActiveAdminTab('activations')}
+          className={`pb-2 px-1 font-medium text-sm transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeAdminTab === 'activations'
+              ? 'border-b-2 border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+              : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+          }`}
+        >
+          Ativações
+          {unclassifiedActivationsCount > 0 && (
+            <span className="bg-amber-500 text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-full tabular-nums">
+              {unclassifiedActivationsCount}
             </span>
           )}
         </button>
@@ -1567,6 +1762,7 @@ export function Admin({ user, onBack }: AdminProps) {
       ) : activeAdminTab === 'payments' ? (
         <AdminPaymentsTab
           receipts={paymentReceipts}
+          activations={displayActivations}
           users={adminUsers}
           totalUsers={adminMetrics?.totalUsers || 0}
           activePremiumUsers={adminMetrics?.premiumUsers || 0}
@@ -1582,11 +1778,19 @@ export function Admin({ user, onBack }: AdminProps) {
               plan: receipt.plan,
             })
           }
+          onOpenActivations={() => setActiveAdminTab('activations')}
+        />
+      ) : activeAdminTab === 'activations' ? (
+        <AdminActivationsTab
+          activations={displayActivations}
+          isUpdating={isUpdatingActivation}
+          onUpdateOrigin={handleUpdateActivationOrigin}
         />
       ) : activeAdminTab === 'engagement' ? (
         <AdminEngagementTab
           users={adminUsers}
           receipts={paymentReceipts}
+          activations={displayActivations}
           platformTotals={platformTotals}
           onSelectUser={openUserDetails}
         />

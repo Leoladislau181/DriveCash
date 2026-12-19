@@ -34,10 +34,12 @@ import {
   computeEngagementSummary,
   filterEngagementRows,
 } from '@/lib/adminEngagement';
+import { DisplayPremiumActivation } from '@/lib/premiumActivations';
 
 interface AdminEngagementTabProps {
   users: User[];
   receipts: PaymentReceipt[];
+  activations?: DisplayPremiumActivation[];
   platformTotals: PlatformTotals;
   onSelectUser: (user: User) => void;
 }
@@ -76,6 +78,7 @@ function formatDaysAgo(days: number | null): string {
 export function AdminEngagementTab({
   users,
   receipts,
+  activations,
   platformTotals,
   onSelectUser,
 }: AdminEngagementTabProps) {
@@ -85,8 +88,8 @@ export function AdminEngagementTab({
   const [search, setSearch] = useState('');
 
   const growthSeries = useMemo(
-    () => buildGrowthSeries(users, receipts, granularity),
-    [users, receipts, granularity],
+    () => buildGrowthSeries(users, receipts, granularity, new Date(), granularity === 'weekly' ? 8 : 6, activations),
+    [users, receipts, granularity, activations],
   );
 
   const periodTotals = useMemo(
@@ -212,7 +215,7 @@ export function AdminEngagementTab({
             Evolução de Cadastros e Ativações Premium
           </h3>
           <p className="text-xs text-gray-500 dark:text-gray-400">
-            {granularity === 'weekly' ? 'Últimas 8 semanas' : 'Últimos 6 meses'} • Ativações contabilizadas por comprovantes aprovados
+            {granularity === 'weekly' ? 'Últimas 8 semanas' : 'Últimos 6 meses'} • Ativações contabilizadas somente com origem Pagamento
           </p>
         </div>
         <div className="inline-flex rounded-xl bg-gray-100 dark:bg-gray-800 p-1 self-start sm:self-auto">

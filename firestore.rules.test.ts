@@ -30,11 +30,12 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
       'messages/{messageId}',
       'app_settings/{settingId}',
       'admin_audit_logs/{logId}',
+      'premium_activations/{activationId}',
     ];
     for (const col of collections) {
       expect(rulesText).toContain(`match /${col}`);
     }
-    expect(Object.keys(blueprint.firestore)).toHaveLength(15);
+    expect(Object.keys(blueprint.firestore)).toHaveLength(16);
   });
 
   it('Dirty Dozen #1 & #2: blocks self-escalation to admin and arbitrary premium_until updates', () => {
@@ -62,6 +63,7 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
       'isValidAdmin',
       'isValidAppSettings',
       'isValidAdminAuditLog',
+      'isValidPremiumActivation',
     ];
     for (const fn of entityValidators) {
       expect(rulesText).toContain(`function ${fn}(data)`);
@@ -220,5 +222,34 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     const referralsDeleteStart = rulesText.indexOf('allow delete:', referralsUpdateStart);
     const referralsUpdateBlock = rulesText.slice(referralsUpdateStart, referralsDeleteStart);
     expect(referralsUpdateBlock).toContain('isAdmin()');
+  });
+
+  it('restricts premium_activations strictly to admins and validates origins and audit action', () => {
+    expect(blueprint.entities.PremiumActivation).toBeDefined();
+    expect(blueprint.firestore['/premium_activations/{activationId}']).toBeDefined();
+
+    const auditStart = rulesText.indexOf('function isValidAdminAuditLog(data)');
+    const auditEnd = rulesText.indexOf('function isValidPremiumActivation(data)');
+    const auditBlock = rulesText.slice(auditStart, auditEnd);
+    expect(auditBlock).toContain("'premium_origin_updated'");
+
+    const validatorStart = auditEnd;
+    const validatorEnd = rulesText.indexOf('// Collection Rules', validatorStart);
+    const validatorBlock = rulesText.slice(validatorStart, validatorEnd);
+    expect(validatorBlock).toContain("data.origin in ['payment', 'referral', 'manual_bonus', 'test']");
+    expect(validatorBlock).toContain("data.keys().hasAll(['user_id', 'origin', 'days_granted', 'granted_by', 'createdAt', 'updatedAt'])");
+    expect(validatorBlock).toContain('data.days_granted is int && data.days_granted >= 0 && data.days_granted <= 3650');
+
+    const matchStart = rulesText.indexOf('match /premium_activations/{activationId}');
+    const matchEnd = rulesText.indexOf('\n  }', matchStart);
+    const matchBlock = rulesText.slice(matchStart, matchEnd);
+    expect(matchBlock).toContain('allow get: if isSignedIn() && isAdmin() && isValidId(activationId);');
+    expect(matchBlock).toContain('allow list: if isSignedIn() && isAdmin();');
+    expect(matchBlock).toContain('allow create: if isAdmin()');
+    expect(matchBlock).toContain('incoming().granted_by == request.auth.uid');
+    expect(matchBlock).toContain('allow update: if isAdmin()');
+    expect(matchBlock).toContain('incoming().user_id == existing().user_id');
+    expect(matchBlock).toContain('allow delete: if false;');
+    expect(matchBlock).not.toContain('isOwner(');
   });
 });

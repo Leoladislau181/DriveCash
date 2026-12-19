@@ -2,6 +2,7 @@ import { format, startOfMonth, startOfWeek, subMonths, subWeeks } from 'date-fns
 import { ptBR } from 'date-fns/locale';
 import { PaymentReceipt, User } from '@/types';
 import { tsToIso } from '@/lib/firestoreHelpers';
+import { DisplayPremiumActivation } from '@/lib/premiumActivations';
 
 export type GrowthGranularity = 'weekly' | 'monthly';
 export type InactivityWindowDays = 7 | 15 | 30 | 60;
@@ -77,6 +78,7 @@ export function buildGrowthSeries(
   granularity: GrowthGranularity,
   referenceDate: Date = new Date(),
   bucketCount: number = granularity === 'weekly' ? 8 : 6,
+  activations?: Pick<DisplayPremiumActivation, 'displayOrigin' | 'displayDate'>[],
 ): GrowthBucket[] {
   const buckets: GrowthBucket[] = [];
   const bucketMap = new Map<string, GrowthBucket>();
@@ -119,14 +121,26 @@ export function buildGrowthSeries(
     }
   }
 
-  for (const receipt of receipts) {
-    if (receipt.status !== 'approved') continue;
-    const rawDate = receipt.reviewed_at || receipt.updated_at || receipt.created_at;
-    const parsed = parseDateFlexible(rawDate);
-    if (!parsed) continue;
-    const target = bucketMap.get(toBucketKey(parsed));
-    if (target) {
-      target.premiumActivations += 1;
+  if (activations) {
+    for (const act of activations) {
+      if (act.displayOrigin !== 'payment') continue;
+      const parsed = parseDateFlexible(act.displayDate);
+      if (!parsed) continue;
+      const target = bucketMap.get(toBucketKey(parsed));
+      if (target) {
+        target.premiumActivations += 1;
+      }
+    }
+  } else {
+    for (const receipt of receipts) {
+      if (receipt.status !== 'approved') continue;
+      const rawDate = receipt.reviewed_at || receipt.updated_at || receipt.created_at;
+      const parsed = parseDateFlexible(rawDate);
+      if (!parsed) continue;
+      const target = bucketMap.get(toBucketKey(parsed));
+      if (target) {
+        target.premiumActivations += 1;
+      }
     }
   }
 

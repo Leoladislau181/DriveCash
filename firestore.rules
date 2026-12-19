@@ -387,7 +387,8 @@ service cloud.firestore {
           'user_blocked', 'user_unblocked', 'user_deleted',
           'admin_promoted', 'admin_demoted',
           'referral_bonus_released',
-          'settings_updated', 'banner_updated', 'legal_updated'
+          'settings_updated', 'banner_updated', 'legal_updated',
+          'premium_origin_updated'
         ]
         && isValidId(data.actor_id)
         && data.actor_email is string && data.actor_email.size() <= 255
@@ -395,6 +396,30 @@ service cloud.firestore {
         && isOptionalString(data, 'target_label', 255)
         && data.details is string && data.details.size() >= 1 && data.details.size() <= 600
         && data.createdAt == request.time;
+    }
+
+    function isValidPremiumActivation(data) {
+      return data.keys().hasAll(['user_id', 'origin', 'days_granted', 'granted_by', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'user_id', 'user_label', 'origin', 'days_granted', 'new_premium_until',
+          'amount', 'plan', 'receipt_id', 'referral_id', 'granted_by',
+          'granted_by_email', 'note', 'activated_at', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && isOptionalString(data, 'user_label', 255)
+        && data.origin in ['payment', 'referral', 'manual_bonus', 'test']
+        && data.days_granted is int && data.days_granted >= 0 && data.days_granted <= 3650
+        && isOptionalString(data, 'new_premium_until', 40)
+        && (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= 0 && data.amount <= 100000))
+        && (!('plan' in data) || data.plan == null || data.plan in ['monthly', 'yearly', 'custom'])
+        && isOptionalString(data, 'receipt_id', 128)
+        && isOptionalString(data, 'referral_id', 128)
+        && isValidId(data.granted_by)
+        && isOptionalString(data, 'granted_by_email', 255)
+        && isOptionalString(data, 'note', 500)
+        && isOptionalString(data, 'activated_at', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -895,6 +920,22 @@ service cloud.firestore {
         && isValidAdminAuditLog(incoming())
         && incoming().actor_id == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    match /premium_activations/{activationId} {
+      allow get: if isSignedIn() && isAdmin() && isValidId(activationId);
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isAdmin()
+        && isValidId(activationId)
+        && isValidPremiumActivation(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().granted_by == request.auth.uid;
+      allow update: if isAdmin()
+        && isValidId(activationId)
+        && isValidPremiumActivation(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id;
+      allow delete: if false;
     }
   }
 }

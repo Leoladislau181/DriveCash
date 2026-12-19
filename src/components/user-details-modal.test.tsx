@@ -127,4 +127,45 @@ describe('UserDetailsModal', () => {
     expect(screen.getByText('Sem vencimento')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Remover Premium' })).toBeNull();
   });
+
+  it('requires choosing an origin before confirming manual positive day grants', () => {
+    const onAdjustPremiumDays = vi.fn();
+    render(
+      <UserDetailsModal
+        isOpen={true}
+        onClose={() => {}}
+        user={targetUser}
+        currentAdminId="admin_1"
+        onToggleStatus={() => {}}
+        onAdjustPremiumDays={onAdjustPremiumDays}
+        onSetExactPremiumDate={() => {}}
+        onRemovePremium={() => {}}
+        onToggleAdminRole={() => {}}
+        onDeleteUser={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '+30d' }));
+    const confirmBtn = screen.getByRole('button', { name: 'Confirmar +30d' }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    expect(onAdjustPremiumDays).not.toHaveBeenCalled();
+
+    // Select Pagamento origin
+    fireEvent.click(screen.getByRole('button', { name: 'Selecione a origem...' }));
+    fireEvent.click(screen.getByRole('button', { name: /Pagamento \(Entra na receita\)/i }));
+
+    fireEvent.change(screen.getByLabelText('Valor pago (R$)'), { target: { value: '12,50' } });
+    fireEvent.change(screen.getByLabelText('Observação (opcional)'), {
+      target: { value: 'Pix recebido fora do fluxo' },
+    });
+
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+
+    expect(onAdjustPremiumDays).toHaveBeenCalledWith('u_driver_1', 30, {
+      origin: 'payment',
+      amount: 12.5,
+      note: 'Pix recebido fora do fluxo',
+    });
+  });
 });

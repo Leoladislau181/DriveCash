@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Modal } from '@/components/ui/modal';
-import { User } from '@/types';
+import { PremiumActivationOrigin, User } from '@/types';
 import {
   AlertCircle,
   Calendar,
@@ -27,6 +27,18 @@ import {
   toDateInputValue,
 } from '@/lib/adminUsers';
 import { getEffectivePremiumUntil } from '@/lib/utils';
+import { CustomSelect } from '@/components/ui/custom-select';
+import {
+  ACTIVATION_ORIGIN_META,
+  SELECTABLE_MANUAL_ORIGINS,
+  parseCurrencyInput,
+} from '@/lib/premiumActivations';
+
+export interface ManualPremiumGrantMeta {
+  origin: PremiumActivationOrigin;
+  amount: number | null;
+  note: string;
+}
 
 interface UserDetailsModalProps {
   isOpen: boolean;
@@ -36,7 +48,7 @@ interface UserDetailsModalProps {
   isUpdating?: boolean;
   errorMsg?: string;
   onToggleStatus: (userId: string, currentStatus: string) => void;
-  onAdjustPremiumDays: (userId: string, deltaDays: number) => void;
+  onAdjustPremiumDays: (userId: string, deltaDays: number, grantMeta?: ManualPremiumGrantMeta) => void;
   onSetExactPremiumDate: (userId: string, dateInput: string) => void;
   onRemovePremium: (userId: string) => void;
   onToggleAdminRole: (targetUser: User) => void;
@@ -63,11 +75,21 @@ export function UserDetailsModal({
 }: UserDetailsModalProps) {
   const [customDays, setCustomDays] = useState('');
   const [exactDate, setExactDate] = useState('');
+  const [pendingGrantDays, setPendingGrantDays] = useState<number | null>(null);
+  const [grantOrigin, setGrantOrigin] = useState<PremiumActivationOrigin | ''>('');
+  const [grantAmount, setGrantAmount] = useState('');
+  const [grantNote, setGrantNote] = useState('');
+  const [grantError, setGrantError] = useState('');
 
   useEffect(() => {
     if (user) {
       setCustomDays('');
       setExactDate(toDateInputValue(getEffectivePremiumUntil(user)));
+      setPendingGrantDays(null);
+      setGrantOrigin('');
+      setGrantAmount('');
+      setGrantNote('');
+      setGrantError('');
     }
   }, [user]);
 
@@ -85,6 +107,40 @@ export function UserDetailsModal({
     Math.abs(parsedCustomDays) <= MAX_CUSTOM_DAYS_ADJUSTMENT;
 
   const presetLabel = (days: number) => (days === 365 ? '+1 ano' : `+${days}d`);
+
+  const handleRequestDaysChange = (days: number) => {
+    if (days > 0) {
+      setPendingGrantDays(days);
+      setGrantOrigin('');
+      setGrantAmount('');
+      setGrantNote('');
+      setGrantError('');
+      return;
+    }
+    onAdjustPremiumDays(user.id, days);
+  };
+
+  const handleConfirmGrant = () => {
+    if (!pendingGrantDays || !grantOrigin) {
+      setGrantError('Escolha a origem da concessão antes de confirmar.');
+      return;
+    }
+    let parsedAmount: number | null = null;
+    if (grantOrigin === 'payment') {
+      parsedAmount = parseCurrencyInput(grantAmount);
+      if (parsedAmount === null) {
+        setGrantError('Informe um valor válido em R$ para origem Pagamento.');
+        return;
+      }
+    }
+    setGrantError('');
+    onAdjustPremiumDays(user.id, pendingGrantDays, {
+      origin: grantOrigin,
+      amount: parsedAmount,
+      note: grantNote.trim(),
+    });
+    setPendingGrantDays(null);
+  };
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Detalhes do Usuário" className="max-w-lg">
@@ -224,10 +280,10 @@ export function UserDetailsModal({
               <Button
                 key={days}
                 type="button"
-                variant="outline"
+                variant={pendingGrantDays === days ? 'default' : 'outline'}
                 size="sm"
                 disabled={isUpdating}
-                onClick={() => onAdjustPremiumDays(user.id, days)}
+                onClick={() => handleRequestDaysChange(days)}
                 className="text-xs font-semibold tabular-nums"
               >
                 {presetLabel(days)}
@@ -260,7 +316,7 @@ export function UserDetailsModal({
                   variant="outline"
                   size="sm"
                   disabled={isUpdating || !canApplyCustomDays}
-                  onClick={() => canApplyCustomDays && onAdjustPremiumDays(user.id, parsedCustomDays)}
+                  onClick={() => canApplyCustomDays && handleRequestDaysChange(parsedCustomDays)}
                   className="h-9 px-3 shrink-0 text-xs"
                 >
                   Aplicar
@@ -296,6 +352,100 @@ export function UserDetailsModal({
               </div>
             </div>
           </div>
+
+          {pendingGrantDays !== null && (
+            <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/70 dark:border-blue-800/60 dark:bg-blue-900/20 space-y-3">
+              <p className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                Confirmar +{pendingGrantDays} dia(s) Premium — escolha a origem
+              </p>
+
+              {grantError && (
+                <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {grantError}
+                </p>
+              )}
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="manual-grant-origin"
+                  className="text-[11px] font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Origem obrigatória
+                </label>
+                <CustomSelect
+                  value={grantOrigin}
+                  onChange={(val) => {
+                    setGrantOrigin(val as PremiumActivationOrigin);
+                    setGrantError('');
+                  }}
+                  options={[
+                    { value: '', label: 'Selecione a origem...' },
+                    ...SELECTABLE_MANUAL_ORIGINS.map((origin) => ({
+                      value: origin,
+                      label: `${ACTIVATION_ORIGIN_META[origin].label} (${ACTIVATION_ORIGIN_META[origin].description})`,
+                    })),
+                  ]}
+                />
+              </div>
+
+              {grantOrigin === 'payment' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="manual-grant-amount"
+                    className="text-[11px] font-semibold text-gray-700 dark:text-gray-300"
+                  >
+                    Valor pago (R$)
+                  </label>
+                  <Input
+                    id="manual-grant-amount"
+                    inputMode="decimal"
+                    placeholder="Ex.: 9,99"
+                    value={grantAmount}
+                    onChange={(e) => setGrantAmount(e.target.value)}
+                    className="h-9 text-sm bg-white dark:bg-gray-900"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="manual-grant-note"
+                  className="text-[11px] font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Observação (opcional)
+                </label>
+                <Input
+                  id="manual-grant-note"
+                  placeholder="Ex.: Conta de teste ou cortesia de suporte"
+                  value={grantNote}
+                  onChange={(e) => setGrantNote(e.target.value.slice(0, 500))}
+                  className="h-9 text-sm bg-white dark:bg-gray-900"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-0.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isUpdating}
+                  onClick={() => setPendingGrantDays(null)}
+                  className="flex-1 h-8 text-xs bg-white dark:bg-gray-900"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isUpdating || !grantOrigin}
+                  onClick={handleConfirmGrant}
+                  className="flex-1 h-8 text-xs bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  Confirmar +{pendingGrantDays}d
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Admin Role Management */}

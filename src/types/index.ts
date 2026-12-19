@@ -186,7 +186,8 @@ export type AdminAuditAction =
   | 'referral_bonus_released'
   | 'settings_updated'
   | 'banner_updated'
-  | 'legal_updated';
+  | 'legal_updated'
+  | 'premium_origin_updated';
 
 export interface AdminAuditLog {
   id: string;
@@ -197,6 +198,28 @@ export interface AdminAuditLog {
   target_label?: string;
   details: string;
   created_at: string;
+}
+
+export type PremiumActivationOrigin = 'payment' | 'referral' | 'manual_bonus' | 'test';
+export type PremiumActivationDisplayOrigin = PremiumActivationOrigin | 'unclassified';
+
+export interface PremiumActivation {
+  id: string;
+  user_id: string;
+  user_label?: string;
+  origin: PremiumActivationOrigin;
+  days_granted: number;
+  new_premium_until?: string;
+  amount?: number | null;
+  plan?: 'monthly' | 'yearly' | 'custom';
+  receipt_id?: string;
+  referral_id?: string;
+  granted_by: string;
+  granted_by_email?: string;
+  note?: string;
+  activated_at?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface UserPreferences {

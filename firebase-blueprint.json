@@ -293,6 +293,29 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["action", "actor_id", "actor_email", "details", "createdAt"]
+    },
+    "PremiumActivation": {
+      "title": "PremiumActivation",
+      "description": "Admin-only record of each Premium activation and its revenue classification origin.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "user_label": { "type": "string", "maxLength": 255 },
+        "origin": { "type": "string", "enum": ["payment", "referral", "manual_bonus", "test"] },
+        "days_granted": { "type": "integer" },
+        "new_premium_until": { "type": "string", "maxLength": 40 },
+        "amount": { "type": "number" },
+        "plan": { "type": "string", "enum": ["monthly", "yearly", "custom"] },
+        "receipt_id": { "type": "string", "maxLength": 128 },
+        "referral_id": { "type": "string", "maxLength": 128 },
+        "granted_by": { "type": "string", "maxLength": 128 },
+        "granted_by_email": { "type": "string", "maxLength": 255 },
+        "note": { "type": "string", "maxLength": 500 },
+        "activated_at": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "origin", "days_granted", "granted_by", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -355,6 +378,10 @@
     "/admin_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLog" },
       "description": "Immutable audit trail of admin actions."
+    },
+    "/premium_activations/{activationId}": {
+      "schema": { "$ref": "#/entities/PremiumActivation" },
+      "description": "Admin-only history and origin classification of Premium activations."
     }
   }
 }

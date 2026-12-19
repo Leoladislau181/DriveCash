@@ -33,9 +33,14 @@ import {
   getPlanLabel,
   isSafeReceiptImageUrl,
 } from '@/lib/adminPayments';
+import {
+  DisplayPremiumActivation,
+  calculateActivationRevenueMetrics,
+} from '@/lib/premiumActivations';
 
 interface AdminPaymentsTabProps {
   receipts: PaymentReceipt[];
+  activations?: DisplayPremiumActivation[];
   users: User[];
   totalUsers: number;
   activePremiumUsers: number;
@@ -43,6 +48,7 @@ interface AdminPaymentsTabProps {
   planPrices?: Record<'monthly' | 'yearly', number>;
   onApprove: (userId: string, plan: 'monthly' | 'yearly', receiptId: string) => Promise<void> | void;
   onRequestReject: (receipt: EnrichedPaymentReceipt) => void;
+  onOpenActivations?: () => void;
 }
 
 function formatDateTime(iso: string | undefined): string {
@@ -79,6 +85,7 @@ function StatusBadge({ status }: { status: PaymentReceipt['status'] }) {
 
 export function AdminPaymentsTab({
   receipts,
+  activations,
   users,
   totalUsers,
   activePremiumUsers,
@@ -86,6 +93,7 @@ export function AdminPaymentsTab({
   planPrices = PLAN_PRICES,
   onApprove,
   onRequestReject,
+  onOpenActivations,
 }: AdminPaymentsTabProps) {
   const [statusFilter, setStatusFilter] = useState<PaymentStatusFilter>('all');
   const [planFilter, setPlanFilter] = useState<PaymentPlanFilter>('all');
@@ -98,9 +106,26 @@ export function AdminPaymentsTab({
     [receipts, users, planPrices],
   );
 
-  const metrics = useMemo(
-    () => calculatePaymentMetrics(receipts, totalUsers, activePremiumUsers, new Date(), planPrices),
-    [receipts, totalUsers, activePremiumUsers, planPrices],
+  const metrics = useMemo(() => {
+    if (activations) {
+      return calculateActivationRevenueMetrics(
+        receipts,
+        activations,
+        totalUsers,
+        activePremiumUsers,
+        new Date(),
+        planPrices,
+      );
+    }
+    return {
+      ...calculatePaymentMetrics(receipts, totalUsers, activePremiumUsers, new Date(), planPrices),
+      unclassifiedCount: 0,
+    };
+  }, [receipts, activations, totalUsers, activePremiumUsers, planPrices]);
+
+  const approvedReceiptsCount = useMemo(
+    () => receipts.filter((r) => r.status === 'approved').length,
+    [receipts],
   );
 
   const filteredReceipts = useMemo(
@@ -111,7 +136,7 @@ export function AdminPaymentsTab({
   const statusTabs: { value: PaymentStatusFilter; label: string; count: number }[] = [
     { value: 'all', label: 'Todos', count: receipts.length },
     { value: 'pending', label: 'Pendentes', count: metrics.pendingCount },
-    { value: 'approved', label: 'Aprovados', count: metrics.approvedCount },
+    { value: 'approved', label: 'Aprovados', count: approvedReceiptsCount },
     { value: 'rejected', label: 'Rejeitados', count: metrics.rejectedCount },
   ];
 
@@ -219,6 +244,25 @@ export function AdminPaymentsTab({
           </CardContent>
         </Card>
       </div>
+
+      {metrics.unclassifiedCount > 0 && (
+        <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-800/60 dark:bg-amber-900/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
+          <span>
+            Existem <strong>{metrics.unclassifiedCount}</strong> comprovante(s) aprovado(s) antigo(s) sem origem definida. Eles não entram na receita até serem classificados como <strong>Pagamento</strong>.
+          </span>
+          {onOpenActivations && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onOpenActivations}
+              className="h-8 text-xs shrink-0 bg-white/70 dark:bg-gray-900/50 border-amber-300 dark:border-amber-700"
+            >
+              Classificar agora
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Queue & History Table */}
       <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">
