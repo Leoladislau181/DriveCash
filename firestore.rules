@@ -109,6 +109,19 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidReferralCodeCleanup(data, oldData, code) {
+      return data.keys().hasAll(['code', 'createdAt'])
+        && data.keys().hasOnly(['code', 'createdAt'])
+        && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 16
+        && data.code == code
+        && (!('code' in oldData) || data.code == oldData.code)
+        && (
+          ('createdAt' in oldData && oldData.createdAt is timestamp && data.createdAt == oldData.createdAt)
+          || (!('createdAt' in oldData) && data.createdAt == request.time)
+          || (('createdAt' in oldData) && !(oldData.createdAt is timestamp) && data.createdAt == request.time)
+        );
+    }
+
     function isValidReferral(data) {
       return data.keys().hasAll(['referred_id', 'referred_name', 'lancamentos_count', 'rewarded', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -504,7 +517,7 @@ service cloud.firestore {
 
     match /referral_codes/{code} {
       allow get: if isSignedIn() && isValidId(code);
-      allow list: if false;
+      allow list: if isSignedIn() && isAdmin();
       allow create: if isVerified()
         && isValidId(code)
         && isValidReferralCode(incoming())
@@ -512,7 +525,9 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
         && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid))
         && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.referral_code == code;
-      allow update: if false;
+      allow update: if isAdmin()
+        && isValidId(code)
+        && isValidReferralCodeCleanup(incoming(), existing(), code);
       allow delete: if isAdmin() && isValidId(code);
     }
 

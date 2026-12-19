@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { User } from '@/types';
+import { REVOKED_PREMIUM_SENTINEL } from './utils';
 import {
   buildExactPremiumUntilIso,
   buildUsersCsv,
@@ -138,5 +139,34 @@ describe('adminUsers', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain("'=HYPERLINK(\"\"evil\"\")");
     expect(csv).toContain('1234,50');
+  });
+
+  it('treats referred users within 15 days as premium and respects revoked sentinel', () => {
+    const referredActive = makeUser({
+      id: 'ref_active',
+      referred_by: 'code_123',
+      created_at: '2026-06-10T12:00:00.000Z',
+      premium_until: undefined,
+    });
+    const referredRevoked = makeUser({
+      id: 'ref_revoked',
+      referred_by: 'code_123',
+      created_at: '2026-06-10T12:00:00.000Z',
+      premium_until: REVOKED_PREMIUM_SENTINEL,
+    });
+
+    const premiumList = filterAndSortAdminUsers(
+      [referredActive, referredRevoked],
+      { search: '', dateFilter: 'all', planFilter: 'premium', sortBy: 'newest' },
+      NOW,
+    );
+    expect(premiumList.map((u) => u.id)).toEqual(['ref_active']);
+
+    const freeList = filterAndSortAdminUsers(
+      [referredActive, referredRevoked],
+      { search: '', dateFilter: 'all', planFilter: 'free', sortBy: 'newest' },
+      NOW,
+    );
+    expect(freeList.map((u) => u.id)).toEqual(['ref_revoked']);
   });
 });

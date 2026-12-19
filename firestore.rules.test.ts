@@ -182,7 +182,7 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(referralsBlock).not.toContain('existing().lancamentos_count + 100');
   });
 
-  it('keeps referral_codes lookup working without exposing owner user_id', () => {
+  it('keeps referral_codes lookup working without exposing owner user_id and restricts cleanup to admins', () => {
     expect(blueprint.entities.ReferralCode.properties.user_id).toBeUndefined();
     expect(blueprint.entities.ReferralCode.required).toEqual(['code', 'createdAt']);
 
@@ -191,11 +191,21 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     const fnBlock = rulesText.slice(fnStart, fnEnd);
     expect(fnBlock).not.toContain('user_id');
 
+    const cleanupStart = rulesText.indexOf('function isValidReferralCodeCleanup(');
+    const cleanupEnd = rulesText.indexOf('\n    function ', cleanupStart + 10);
+    const cleanupBlock = rulesText.slice(cleanupStart, cleanupEnd);
+    expect(cleanupBlock).toContain("data.keys().hasAll(['code', 'createdAt'])");
+    expect(cleanupBlock).toContain("data.keys().hasOnly(['code', 'createdAt'])");
+    expect(cleanupBlock).toContain('data.code == code');
+    expect(cleanupBlock).not.toContain('user_id');
+
     const matchStart = rulesText.indexOf('match /referral_codes/{code}');
     const matchEnd = rulesText.indexOf('match /referrals/', matchStart);
     const matchBlock = rulesText.slice(matchStart, matchEnd);
     expect(matchBlock).toContain('allow get: if isSignedIn() && isValidId(code);');
-    expect(matchBlock).toContain('allow list: if false;');
+    expect(matchBlock).toContain('allow list: if isSignedIn() && isAdmin();');
+    expect(matchBlock).toContain('isValidReferralCodeCleanup(incoming(), existing(), code)');
+    expect(matchBlock).toContain('allow delete: if isAdmin() && isValidId(code);');
   });
 
   it('still permits isAdmin() to grant or extend premium_until and release referral bonuses', () => {

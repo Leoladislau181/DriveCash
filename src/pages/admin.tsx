@@ -5,7 +5,8 @@ import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, App
 import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToReferral, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
-import { getEffectivePremiumUntil } from '@/lib/utils';
+import { getEffectivePremiumUntil, REVOKED_PREMIUM_SENTINEL } from '@/lib/utils';
+import { cleanupLegacyReferralCodes } from '@/lib/referralCodeCleanup';
 import { Shield, User as UserIcon, Users, Star, Database, RefreshCw, Search, Filter, Download, FileSpreadsheet, Zap } from 'lucide-react';
 import { UserDetailsModal } from '@/components/user-details-modal';
 import { AdminPaymentsTab, RejectPaymentModal, RejectPaymentTarget } from '@/components/admin-payments-tab';
@@ -102,6 +103,7 @@ export function Admin({ user, onBack }: AdminProps) {
   const [isReplying, setIsReplying] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const referralCleanupDoneRef = useRef(false);
 
   const scrollToBottom = () => {
     setTimeout(() => {
@@ -343,6 +345,20 @@ export function Admin({ user, onBack }: AdminProps) {
         openShifts,
         totalLancamentos: lancSnap.size,
       });
+
+      if (!referralCleanupDoneRef.current) {
+        try {
+          const cleanupResult = await cleanupLegacyReferralCodes(db);
+          referralCleanupDoneRef.current = true;
+          if (cleanupResult.cleaned > 0) {
+            setSuccessMsg(
+              `Migração de segurança concluída: ${cleanupResult.cleaned} código(s) de indicação limpos sem alterar os links dos usuários.`,
+            );
+          }
+        } catch {
+          // Non-blocking: will retry next time the Admin panel loads (e.g. after rules deploy)
+        }
+      }
     } catch (error: any) {
       console.error('Erro ao buscar dados administrativos:', error);
       try {
@@ -358,12 +374,16 @@ export function Admin({ user, onBack }: AdminProps) {
   const handleAdjustPremiumDays = async (userId: string, deltaDays: number) => {
     const targetUser = adminUsers.find((u) => u.id === userId);
     const result = calculateAdjustedPremiumUntil(getEffectivePremiumUntil(targetUser), deltaDays);
+    const persistedPremiumUntil =
+      result.premium_until === null && targetUser?.referred_by
+        ? REVOKED_PREMIUM_SENTINEL
+        : result.premium_until;
     setIsUpdatingUser(true);
     setErrorMsg('');
     setSuccessMsg('');
     try {
       await updateDoc(doc(db, 'profiles', userId), {
-        premium_until: result.premium_until,
+        premium_until: persistedPremiumUntil,
         premium_status: result.premium_status,
         updatedAt: serverTimestamp(),
       });
@@ -438,7 +458,7 @@ export function Admin({ user, onBack }: AdminProps) {
     setSuccessMsg('');
     try {
       await updateDoc(doc(db, 'profiles', userId), {
-        premium_until: targetUser?.referred_by ? '1970-01-01T00:00:00.000Z' : null,
+        premium_until: targetUser?.referred_by ? REVOKED_PREMIUM_SENTINEL : null,
         premium_status: 'none',
         updatedAt: serverTimestamp(),
       });

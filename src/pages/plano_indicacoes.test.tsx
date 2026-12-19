@@ -95,4 +95,38 @@ describe('PlanoIndicacoesPage referral tracking', () => {
     expect(screen.getByText(/Em andamento \(4\/10 lançamentos\)/i)).toBeTruthy();
     expect(screen.getByText(/Meta atingida \(10\/10\)/i)).toBeTruthy();
   });
+
+  it('shows derived 15-day welcome bonus as active Premium and respects admin manual revocation', () => {
+    const recentSignup = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const referredActive: User = {
+      ...sampleUser,
+      id: 'u_new_referred',
+      referred_by: 'OUTRO123',
+      premium_until: undefined,
+      premium_status: 'none',
+      created_at: recentSignup,
+    };
+
+    const { rerender } = render(
+      <PlanoIndicacoesPage
+        user={referredActive}
+        onBack={() => {}}
+        onNavigateToPremium={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('Plano Premium Ativo')).toBeTruthy();
+    expect(screen.getByText(/Expira em:/i)).toBeTruthy();
+
+    rerender(
+      <PlanoIndicacoesPage
+        user={{ ...referredActive, premium_until: '1970-01-01T00:00:00.000Z' }}
+        onBack={() => {}}
+        onNavigateToPremium={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('Plano Gratuito')).toBeTruthy();
+    expect(screen.queryByText(/Expira em:/i)).toBeNull();
+  });
 });

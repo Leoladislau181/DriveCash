@@ -53,6 +53,7 @@ export function getMostUsedVehicleId(allVehicles: Vehicle[], lancamentos: Lancam
 }
 
 export const REFERRAL_WELCOME_DAYS = 15;
+export const REVOKED_PREMIUM_SENTINEL = '1970-01-01T00:00:00.000Z';
 
 export function getEffectivePremiumUntil(
   user: Pick<User, 'premium_until' | 'referred_by' | 'created_at' | 'status'> | null | undefined,

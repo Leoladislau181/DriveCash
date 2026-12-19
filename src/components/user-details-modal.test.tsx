@@ -81,4 +81,50 @@ describe('UserDetailsModal', () => {
 
     expect((screen.getByRole('button', { name: 'Excluir Usuário' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('displays derived 15-day welcome trial with Remover Premium action and switches to Gratis when revoked', () => {
+    const referredActive: User = {
+      ...targetUser,
+      referred_by: 'JOAO1234',
+      premium_until: undefined,
+      created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+
+    const { rerender } = render(
+      <UserDetailsModal
+        isOpen={true}
+        onClose={() => {}}
+        user={referredActive}
+        currentAdminId="admin_1"
+        onToggleStatus={() => {}}
+        onAdjustPremiumDays={() => {}}
+        onSetExactPremiumDate={() => {}}
+        onRemovePremium={() => {}}
+        onToggleAdminRole={() => {}}
+        onDeleteUser={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('Premium')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remover Premium' })).toBeTruthy();
+
+    rerender(
+      <UserDetailsModal
+        isOpen={true}
+        onClose={() => {}}
+        user={{ ...referredActive, premium_until: '1970-01-01T00:00:00.000Z' }}
+        currentAdminId="admin_1"
+        onToggleStatus={() => {}}
+        onAdjustPremiumDays={() => {}}
+        onSetExactPremiumDate={() => {}}
+        onRemovePremium={() => {}}
+        onToggleAdminRole={() => {}}
+        onDeleteUser={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('Grátis')).toBeTruthy();
+    expect(screen.getByText('Sem vencimento')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Remover Premium' })).toBeNull();
+  });
 });
