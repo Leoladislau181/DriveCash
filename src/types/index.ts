@@ -10,22 +10,41 @@ export interface Categoria {
   created_at: string;
 }
 
+export type VehicleOwnershipType = 'paid_off' | 'financed' | 'rented';
+export type RentalBillingPeriod = 'weekly' | 'monthly';
+
 export interface Vehicle {
   id: string;
   user_id: string;
   name: string;
   plate: string;
   type: 'own' | 'rented';
+  ownership_type?: VehicleOwnershipType;
   vehicle_category?: 'car' | 'motorcycle' | 'truck' | 'other';
   status: 'active' | 'sold' | 'deactivated';
   initial_odometer: number;
   fuel_type?: FuelType;
   home_energy_rate?: number;
+  // Paid-off optional fields
+  estimated_value?: number;
+  purchase_date?: string;
+  // Financed fields
+  installment_value?: number;
+  installments_total?: number;
+  installments_paid?: number;
+  payment_due_day?: number;
+  down_payment?: number;
+  total_vehicle_value?: number;
+  // Rented contract fields
   contract_value?: number;
   contract_start_date?: string;
   contract_end_date?: string;
   contract_initial_km?: number;
   contract_km_limit?: number;
+  rental_billing_period?: RentalBillingPeriod;
+  rental_due_day?: number;
+  excess_km_rate?: number;
+  rental_company?: string;
   profit_goal?: number;
   maintenance_reserve?: number;
   created_at: string;

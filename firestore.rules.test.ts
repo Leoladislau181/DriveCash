@@ -252,4 +252,56 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(matchBlock).toContain('allow delete: if false;');
     expect(matchBlock).not.toContain('isOwner(');
   });
+
+  it('validates the 13 new optional vehicle ownership fields and preserves owner-only isolation', () => {
+    const newFields = [
+      'ownership_type',
+      'estimated_value',
+      'purchase_date',
+      'installment_value',
+      'installments_total',
+      'installments_paid',
+      'payment_due_day',
+      'down_payment',
+      'total_vehicle_value',
+      'rental_billing_period',
+      'rental_due_day',
+      'excess_km_rate',
+      'rental_company',
+    ];
+
+    const validatorStart = rulesText.indexOf('function isValidVehicle(data)');
+    const validatorEnd = rulesText.indexOf('\n    function ', validatorStart + 10);
+    const validatorBlock = rulesText.slice(validatorStart, validatorEnd);
+
+    const matchStart = rulesText.indexOf('match /vehicles/{vehicleId}');
+    const matchEnd = rulesText.indexOf('match /manutencoes/', matchStart);
+    const matchBlock = rulesText.slice(matchStart, matchEnd);
+
+    for (const field of newFields) {
+      expect(blueprint.entities.Vehicle.properties[field]).toBeDefined();
+      expect(validatorBlock).toContain(`'${field}'`);
+      expect(matchBlock).toContain(`'${field}'`);
+    }
+
+    expect(validatorBlock).toContain("data.ownership_type in ['paid_off', 'financed', 'rented']");
+    expect(validatorBlock).toContain("data.rental_billing_period in ['weekly', 'monthly']");
+    expect(validatorBlock).toContain("isOptionalInt(data, 'installments_total', 0, 600)");
+    expect(validatorBlock).toContain("isOptionalInt(data, 'installments_paid', 0, 600)");
+    expect(validatorBlock).toContain('data.installments_paid <= data.installments_total');
+    expect(validatorBlock).toContain("isOptionalInt(data, 'payment_due_day', 1, 31)");
+    expect(validatorBlock).toContain("isOptionalInt(data, 'rental_due_day', 1, 31)");
+    expect(validatorBlock).toContain('data.estimated_value is number && data.estimated_value >= 0');
+    expect(validatorBlock).toContain('data.installment_value is number && data.installment_value >= 0');
+    expect(validatorBlock).toContain('data.down_payment is number && data.down_payment >= 0');
+    expect(validatorBlock).toContain('data.total_vehicle_value is number && data.total_vehicle_value >= 0');
+    expect(validatorBlock).toContain('data.excess_km_rate is number && data.excess_km_rate >= 0');
+    expect(validatorBlock).toContain("isOptionalString(data, 'purchase_date', 20)");
+    expect(validatorBlock).toContain("isOptionalString(data, 'rental_company', 100)");
+
+    // Owner-only isolation and strict extra-field rejection
+    expect(matchBlock).toContain('incoming().user_id == request.auth.uid');
+    expect(matchBlock).toContain('existing().user_id == request.auth.uid');
+    expect(matchBlock).toContain('incoming().diff(existing()).affectedKeys().hasOnly([');
+  });
 });

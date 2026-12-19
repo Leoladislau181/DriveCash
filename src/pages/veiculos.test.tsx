@@ -1,30 +1,46 @@
 import React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FeatureProvider } from '@/contexts/FeatureContext';
 import { Veiculos } from './veiculos';
 import type { Lancamento, User, Vehicle } from '@/types';
 
+const mockAddDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => ({ id: 'new-vehicle-id' }));
+const mockUpdateDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => {});
+
 vi.mock('@/lib/firebase', () => ({
   db: {},
   auth: {},
-  handleFirestoreError: vi.fn(),
+  handleFirestoreError: vi.fn((err: unknown) => {
+    throw err;
+  }),
   OperationType: { GET: 'GET', WRITE: 'WRITE', LIST: 'LIST', CREATE: 'CREATE', UPDATE: 'UPDATE', DELETE: 'DELETE' },
-  stripUndefined: (v: unknown) => v,
+  stripUndefined: (v: Record<string, unknown>) => v,
 }));
 
 vi.mock('firebase/firestore', () => ({
-  addDoc: vi.fn(),
-  collection: vi.fn(),
+  addDoc: (ref: unknown, data: Record<string, unknown>) => mockAddDoc(ref, data),
+  collection: vi.fn((_db: unknown, name: string) => ({ name })),
   deleteDoc: vi.fn(),
-  doc: vi.fn(),
+  doc: vi.fn((_db: unknown, name: string, id: string) => ({ name, id })),
+  getDoc: vi.fn(async () => ({ exists: () => false, data: () => ({}) })),
   getDocs: vi.fn(async () => ({ docs: [] })),
   limit: vi.fn(),
   query: vi.fn(),
-  serverTimestamp: vi.fn(),
-  updateDoc: vi.fn(),
+  serverTimestamp: vi.fn(() => 'SERVER_TS'),
+  updateDoc: (ref: unknown, data: Record<string, unknown>) => mockUpdateDoc(ref, data),
   where: vi.fn(),
+  writeBatch: vi.fn(() => ({
+    set: vi.fn(),
+    commit: vi.fn(async () => {}),
+  })),
 }));
+
+beforeEach(() => {
+  mockAddDoc.mockClear();
+  mockUpdateDoc.mockClear();
+  window.scrollTo = vi.fn();
+});
 
 afterEach(() => {
   cleanup();
@@ -96,25 +112,246 @@ const lancamentos: Lancamento[] = [
   },
 ];
 
+function renderVeiculos(list: Vehicle[] = vehicles, listLancamentos: Lancamento[] = lancamentos) {
+  return render(
+    <FeatureProvider user={user}>
+      <Veiculos
+        vehicles={list}
+        lancamentos={listLancamentos}
+        manutencoes={[]}
+        workShifts={[]}
+        refetch={vi.fn()}
+        user={user}
+      />
+    </FeatureProvider>,
+  );
+}
+
 describe('Veiculos consumption display', () => {
   it('displays 12.00 km/l for both Média Consumo and Gasolina breakdown without showing 6.00 km/l', () => {
-    render(
-      <FeatureProvider user={user}>
-        <Veiculos
-          vehicles={vehicles}
-          lancamentos={lancamentos}
-          manutencoes={[]}
-          workShifts={[]}
-          refetch={vi.fn()}
-          user={user}
-        />
-      </FeatureProvider>,
-    );
+    renderVeiculos();
 
     fireEvent.click(screen.getByText('Onix TESTE'));
 
     expect(screen.getByText('12.00 km/l')).toBeTruthy();
     expect(screen.getByText('Gasolina: 12.00 km/l')).toBeTruthy();
     expect(screen.queryByText(/6\.00 km\/l/i)).toBeNull();
+  });
+});
+
+describe('Veiculos ownership types', () => {
+  it('treats legacy "own" vehicle as "Quitado" on card and opens/saves as "paid_off"', async () => {
+    renderVeiculos();
+
+    expect(screen.getByText('Quitado')).toBeTruthy();
+
+    fireEvent.click(screen.getByTitle('Editar'));
+    expect(screen.getByText('Próprio quitado')).toBeTruthy();
+    expect(screen.getByLabelText(/Valor estimado do veículo/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+    });
+    const payload = mockUpdateDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.type).toBe('own');
+    expect(payload.ownership_type).toBe('paid_off');
+  });
+
+  it('creates a paid_off vehicle with optional fields without requiring them', async () => {
+    renderVeiculos([]);
+
+    fireEvent.click(screen.getByText('Adicionar Veículo'));
+    fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'Corolla Quitado' } });
+    fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'QUI-1000' } });
+    fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '42000' } });
+    fireEvent.change(screen.getByLabelText(/Valor estimado do veículo/i), { target: { value: '6500000' } });
+    fireEvent.change(screen.getByLabelText(/Data de compra/i), { target: { value: '2024-02-10' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockAddDoc).toHaveBeenCalledTimes(1);
+    });
+    const payload = mockAddDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.type).toBe('own');
+    expect(payload.ownership_type).toBe('paid_off');
+    expect(payload.estimated_value).toBe(65000);
+    expect(payload.purchase_date).toBe('2024-02-10');
+  });
+
+  it('creates a financed vehicle, validates fields, and displays remaining installments/amount on card', async () => {
+    renderVeiculos([]);
+
+    fireEvent.click(screen.getByText('Adicionar Veículo'));
+    fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'HB20 Financiado' } });
+    fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'FIN-2000' } });
+    fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '10000' } });
+
+    // Switch Posse to Próprio financiado
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+
+    // Fill invalid paid > total first
+    fireEvent.change(screen.getByLabelText(/Valor da parcela/i), { target: { value: '120000' } });
+    fireEvent.change(screen.getByLabelText(/Número total de parcelas/i), { target: { value: '48' } });
+    fireEvent.change(screen.getByLabelText(/Parcelas já pagas/i), { target: { value: '60' } });
+    fireEvent.change(screen.getByLabelText(/Dia de vencimento da parcela/i), { target: { value: '10' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+    expect(screen.getByText('As parcelas já pagas não podem ser maiores que o total de parcelas.')).toBeTruthy();
+    expect(mockAddDoc).not.toHaveBeenCalled();
+
+    // Fix paid installments & check live preview
+    fireEvent.change(screen.getByLabelText(/Parcelas já pagas/i), { target: { value: '12' } });
+    expect(screen.getByText(/43\.200,00/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockAddDoc).toHaveBeenCalledTimes(1);
+    });
+    const payload = mockAddDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.type).toBe('own');
+    expect(payload.ownership_type).toBe('financed');
+    expect(payload.installment_value).toBe(1200);
+    expect(payload.installments_total).toBe(48);
+    expect(payload.installments_paid).toBe(12);
+    expect(payload.payment_due_day).toBe(10);
+
+    cleanup();
+
+    renderVeiculos(
+      [
+        {
+          id: 'v-fin',
+          user_id: 'u1',
+          name: 'HB20 Financiado',
+          plate: 'FIN-2000',
+          type: 'own',
+          ownership_type: 'financed',
+          status: 'active',
+          initial_odometer: 10000,
+          installment_value: 1200,
+          installments_total: 48,
+          installments_paid: 12,
+          payment_due_day: 10,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      [],
+    );
+
+    expect(screen.getByText('Financiado')).toBeTruthy();
+    expect(screen.getByText('36 parcelas restantes')).toBeTruthy();
+    expect(screen.getByText(/43\.200,00/)).toBeTruthy();
+  });
+
+  it('creates a rented vehicle with dynamic periodicity label and new contract fields', async () => {
+    renderVeiculos([]);
+
+    fireEvent.click(screen.getByText('Adicionar Veículo'));
+    fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'Kwid Alugado' } });
+    fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'ALU-3000' } });
+    fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '15000' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Alugado' }));
+
+    // Initially neutral contract value label
+    expect(screen.getByText('Valor do Contrato')).toBeTruthy();
+
+    // Select Semanal -> label updates to por semana
+    fireEvent.click(screen.getByRole('button', { name: 'Selecione...' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Semanal' }));
+    expect(screen.getByText('Valor do Contrato (por semana)')).toBeTruthy();
+
+    // Select Mensal -> label updates to por mês
+    fireEvent.click(screen.getByRole('button', { name: 'Semanal' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mensal' }));
+    expect(screen.getByText('Valor do Contrato (por mês)')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/Valor do Contrato \(por mês\)/i), { target: { value: '240000' } });
+    fireEvent.change(screen.getByLabelText(/Dia de vencimento \(1 a 31\)/i), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText(/Nome da locadora/i), { target: { value: 'Localiza' } });
+    fireEvent.change(screen.getByLabelText(/Valor do km excedente/i), { target: { value: '85' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockAddDoc).toHaveBeenCalledTimes(1);
+    });
+    const payload = mockAddDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.type).toBe('rented');
+    expect(payload.ownership_type).toBe('rented');
+    expect(payload.rental_billing_period).toBe('monthly');
+    expect(payload.contract_value).toBe(2400);
+    expect(payload.rental_due_day).toBe(5);
+    expect(payload.rental_company).toBe('Localiza');
+    expect(payload.excess_km_rate).toBe(0.85);
+  });
+
+  it('preserves filled fields of other ownership types when switching ownership while editing', async () => {
+    const rentedVehicle: Vehicle = {
+      id: 'v-rent-1',
+      user_id: 'u1',
+      name: 'Argo Locado',
+      plate: 'LOC-9999',
+      type: 'rented',
+      ownership_type: 'rented',
+      vehicle_category: 'car',
+      status: 'active',
+      initial_odometer: 20000,
+      contract_value: 700,
+      rental_billing_period: 'weekly',
+      rental_due_day: 3,
+      excess_km_rate: 1.1,
+      rental_company: 'Kovi',
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    renderVeiculos([rentedVehicle], []);
+
+    fireEvent.click(screen.getByTitle('Editar'));
+
+    // Switch to Próprio financiado and fill financing fields
+    fireEvent.click(screen.getByRole('button', { name: 'Alugado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+    fireEvent.change(screen.getByLabelText(/Valor da parcela/i), { target: { value: '110000' } });
+    fireEvent.change(screen.getByLabelText(/Número total de parcelas/i), { target: { value: '36' } });
+    fireEvent.change(screen.getByLabelText(/Parcelas já pagas/i), { target: { value: '6' } });
+    fireEvent.change(screen.getByLabelText(/Dia de vencimento da parcela/i), { target: { value: '15' } });
+
+    // Switch back to Alugado -> rental fields still intact
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Alugado' }));
+    expect((screen.getByLabelText(/Nome da locadora/i) as HTMLInputElement).value).toBe('Kovi');
+
+    // Switch to Próprio quitado and save -> BOTH rented and financed fields remain preserved in payload!
+    fireEvent.click(screen.getByRole('button', { name: 'Alugado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+    fireEvent.change(screen.getByLabelText(/Valor estimado do veículo/i), { target: { value: '5500000' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+    });
+    const payload = mockUpdateDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.ownership_type).toBe('paid_off');
+    expect(payload.type).toBe('own');
+    expect(payload.estimated_value).toBe(55000);
+    // Financed fields preserved
+    expect(payload.installment_value).toBe(1100);
+    expect(payload.installments_total).toBe(36);
+    expect(payload.installments_paid).toBe(6);
+    expect(payload.payment_due_day).toBe(15);
+    // Rented fields preserved
+    expect(payload.contract_value).toBe(700);
+    expect(payload.rental_billing_period).toBe('weekly');
+    expect(payload.rental_due_day).toBe(3);
+    expect(payload.excess_km_rate).toBe(1.1);
+    expect(payload.rental_company).toBe('Kovi');
   });
 });

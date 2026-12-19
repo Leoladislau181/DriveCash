@@ -186,25 +186,44 @@ service cloud.firestore {
     function isValidVehicle(data) {
       return data.keys().hasAll(['user_id', 'name', 'plate', 'type', 'status', 'initial_odometer', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'user_id', 'name', 'plate', 'type', 'vehicle_category', 'status',
-          'initial_odometer', 'fuel_type', 'home_energy_rate', 'contract_value', 'contract_start_date',
-          'contract_end_date', 'contract_initial_km', 'contract_km_limit',
+          'user_id', 'name', 'plate', 'type', 'ownership_type', 'vehicle_category', 'status',
+          'initial_odometer', 'fuel_type', 'home_energy_rate',
+          'estimated_value', 'purchase_date',
+          'installment_value', 'installments_total', 'installments_paid',
+          'payment_due_day', 'down_payment', 'total_vehicle_value',
+          'contract_value', 'contract_start_date', 'contract_end_date',
+          'contract_initial_km', 'contract_km_limit',
+          'rental_billing_period', 'rental_due_day', 'excess_km_rate', 'rental_company',
           'profit_goal', 'maintenance_reserve', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.user_id)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.plate is string && data.plate.size() >= 1 && data.plate.size() <= 20
         && data.type in ['own', 'rented']
+        && (!('ownership_type' in data) || data.ownership_type == null || data.ownership_type in ['paid_off', 'financed', 'rented'])
         && (!('vehicle_category' in data) || data.vehicle_category == null || data.vehicle_category in ['car', 'motorcycle', 'truck', 'other'])
         && data.status in ['active', 'sold', 'deactivated']
         && data.initial_odometer is number && data.initial_odometer >= 0
         && isOptionalString(data, 'fuel_type', 20)
         && (!('home_energy_rate' in data) || data.home_energy_rate == null || (data.home_energy_rate is number && data.home_energy_rate >= 0))
+        && (!('estimated_value' in data) || data.estimated_value == null || (data.estimated_value is number && data.estimated_value >= 0))
+        && isOptionalString(data, 'purchase_date', 20)
+        && (!('installment_value' in data) || data.installment_value == null || (data.installment_value is number && data.installment_value >= 0))
+        && isOptionalInt(data, 'installments_total', 0, 600)
+        && isOptionalInt(data, 'installments_paid', 0, 600)
+        && (!('installments_total' in data) || data.installments_total == null || !('installments_paid' in data) || data.installments_paid == null || data.installments_paid <= data.installments_total)
+        && isOptionalInt(data, 'payment_due_day', 1, 31)
+        && (!('down_payment' in data) || data.down_payment == null || (data.down_payment is number && data.down_payment >= 0))
+        && (!('total_vehicle_value' in data) || data.total_vehicle_value == null || (data.total_vehicle_value is number && data.total_vehicle_value >= 0))
         && isOptionalNumber(data, 'contract_value')
         && isOptionalString(data, 'contract_start_date', 20)
         && isOptionalString(data, 'contract_end_date', 20)
         && isOptionalNumber(data, 'contract_initial_km')
         && isOptionalNumber(data, 'contract_km_limit')
+        && (!('rental_billing_period' in data) || data.rental_billing_period == null || data.rental_billing_period in ['weekly', 'monthly'])
+        && isOptionalInt(data, 'rental_due_day', 1, 31)
+        && (!('excess_km_rate' in data) || data.excess_km_rate == null || (data.excess_km_rate is number && data.excess_km_rate >= 0))
+        && isOptionalString(data, 'rental_company', 100)
         && isOptionalNumber(data, 'profit_goal')
         && isOptionalNumber(data, 'maintenance_reserve')
         && data.createdAt is timestamp
@@ -691,10 +710,15 @@ service cloud.firestore {
           || (
             existing().user_id == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'plate', 'type', 'vehicle_category', 'status',
-              'initial_odometer', 'fuel_type', 'home_energy_rate', 'contract_value',
-              'contract_start_date', 'contract_end_date', 'contract_initial_km',
-              'contract_km_limit', 'profit_goal', 'maintenance_reserve', 'updatedAt'
+              'name', 'plate', 'type', 'ownership_type', 'vehicle_category', 'status',
+              'initial_odometer', 'fuel_type', 'home_energy_rate',
+              'estimated_value', 'purchase_date',
+              'installment_value', 'installments_total', 'installments_paid',
+              'payment_due_day', 'down_payment', 'total_vehicle_value',
+              'contract_value', 'contract_start_date', 'contract_end_date',
+              'contract_initial_km', 'contract_km_limit',
+              'rental_billing_period', 'rental_due_day', 'excess_km_rate', 'rental_company',
+              'profit_goal', 'maintenance_reserve', 'updatedAt'
             ])
           )
         );
