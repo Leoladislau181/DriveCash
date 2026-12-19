@@ -4,11 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { CalculadoraGanhos } from './calculadora_ganhos';
 import { CalculatorGoal, Lancamento, User, Vehicle } from '@/types';
 
+const mockAddDoc = vi.fn(async (..._args: unknown[]) => ({ id: 'new-goal' }));
 const mockDeleteDoc = vi.fn(async (..._args: unknown[]) => {});
 let mockStoredGoals: CalculatorGoal[] = [];
 
 afterEach(() => {
   cleanup();
+  mockAddDoc.mockClear();
   mockDeleteDoc.mockClear();
   mockStoredGoals = [];
 });
@@ -21,7 +23,7 @@ vi.mock('@/lib/firebase', () => ({
 }));
 
 vi.mock('firebase/firestore', () => ({
-  addDoc: vi.fn(async () => ({ id: 'new-goal' })),
+  addDoc: (...args: unknown[]) => mockAddDoc(...args),
   collection: vi.fn(),
   deleteDoc: (...args: unknown[]) => mockDeleteDoc(...args),
   doc: vi.fn((_db, _col, id) => ({ id })),
@@ -117,5 +119,54 @@ describe('CalculadoraGanhos goals', () => {
     await waitFor(() => {
       expect(mockDeleteDoc).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('keeps the goal start-date dialog open on date selection, updates Início/Término accurately, and saves chosen dates', async () => {
+    render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[vehicle]}
+        lancamentos={[]}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+
+    const activateBtn = await screen.findByRole('button', { name: 'ATIVAR META' });
+    fireEvent.click(activateBtn);
+
+    expect(screen.getByText('Quando a meta começa?')).toBeTruthy();
+    expect(screen.getByText(/Você pode escolher qualquer dia da semana/i)).toBeTruthy();
+
+    const dateInput = screen.getByLabelText('Data de Início') as HTMLInputElement;
+    // Simulate clicking inside the date input wrapper (must not close modal)
+    fireEvent.mouseDown(dateInput);
+    fireEvent.click(dateInput);
+    expect(screen.getByText('Quando a meta começa?')).toBeTruthy();
+
+    // Change date to 2026-12-20 and verify exact summary without shifting or closing
+    fireEvent.change(dateInput, { target: { value: '2026-12-20' } });
+    expect(screen.getByText('Quando a meta começa?')).toBeTruthy();
+    expect(dateInput.value).toBe('2026-12-20');
+    expect(screen.getByText(/20\/12\/2026/)).toBeTruthy();
+    expect(screen.getByText(/26\/12\/2026/)).toBeTruthy();
+
+    // Empty/invalid date disables confirmation without crashing or closing modal
+    fireEvent.change(dateInput, { target: { value: '' } });
+    const confirmBtn = screen.getByRole('button', { name: 'Confirmar e Ativar' }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    expect(screen.getAllByText('Data inválida')).toHaveLength(2);
+
+    // Restore 2026-12-20 and confirm
+    fireEvent.change(dateInput, { target: { value: '2026-12-20' } });
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(mockAddDoc).toHaveBeenCalledTimes(1);
+    });
+    const savedPayload = mockAddDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(savedPayload.start_date).toBe('2026-12-20');
+    expect(savedPayload.end_date).toBe('2026-12-26');
   });
 });

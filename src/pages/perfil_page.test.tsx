@@ -91,3 +91,52 @@ describe('PerfilPage maintenance alerts toggle', () => {
     }
   });
 });
+
+describe('PerfilPage legal acceptance display', () => {
+  it('displays accepted version and formatted date/time when present', () => {
+    render(
+      <ThemeProvider defaultTheme="light" storageKey="drivecash-theme">
+        <PerfilPage
+          user={{
+            ...sampleUser,
+            legal_accepted_version: 2,
+            legal_accepted_at: '2026-12-19T14:30:00.000Z',
+          }}
+          refetch={vi.fn()}
+          onBackToConfig={vi.fn()}
+          onBackToHome={vi.fn()}
+        />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByText(/Versão 2 aceita em/i)).toBeTruthy();
+    expect(screen.getByText(/2026/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Privacidade' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Termos' })).toBeTruthy();
+  });
+
+  it('shows discreet non-blocking notice when older user has no legal acceptance yet', () => {
+    render(
+      <ThemeProvider defaultTheme="light" storageKey="drivecash-theme">
+        <PerfilPage
+          user={{
+            ...sampleUser,
+            legal_accepted_version: undefined,
+            legal_accepted_at: undefined,
+          }}
+          refetch={vi.fn()}
+          onBackToConfig={vi.fn()}
+          onBackToHome={vi.fn()}
+        />
+      </ThemeProvider>,
+    );
+
+    expect(
+      screen.getByText(/Aceite ainda não registrado — será solicitado em breve\./i),
+    ).toBeTruthy();
+    // Profile form remains enabled and usable
+    expect(
+      (screen.getByRole('button', { name: 'SALVAR DADOS DO PERFIL' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+});

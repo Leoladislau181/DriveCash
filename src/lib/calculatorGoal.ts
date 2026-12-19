@@ -67,3 +67,71 @@ export function calculateGoalProgressStatus({
     barLabelPercent: String(fallbackPct),
   };
 }
+
+export interface GoalPeriodSummary {
+  startDate: Date;
+  endDate: Date;
+  startDateStr: string;
+  endDateStr: string;
+  durationDays: number;
+}
+
+/**
+ * Strictly parses a YYYY-MM-DD value at local noon so timezone/DST offsets
+ * never shift the chosen calendar day backwards or forwards.
+ */
+export function parseGoalDateInput(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((value || '').trim());
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+
+  return date;
+}
+
+function toIsoDateOnly(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getGoalPeriodSummary(
+  startDateInput: string,
+  mode: 'weekly' | 'monthly',
+): GoalPeriodSummary | null {
+  const startDate = parseGoalDateInput(startDateInput);
+  if (!startDate) return null;
+
+  const durationDays = mode === 'weekly' ? 7 : 30;
+  const endDate = new Date(
+    startDate.getFullYear(),
+    startDate.getMonth(),
+    startDate.getDate() + (durationDays - 1),
+    12,
+    0,
+    0,
+    0,
+  );
+
+  return {
+    startDate,
+    endDate,
+    startDateStr: toIsoDateOnly(startDate),
+    endDateStr: toIsoDateOnly(endDate),
+    durationDays,
+  };
+}
+

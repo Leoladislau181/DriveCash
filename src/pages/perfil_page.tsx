@@ -310,11 +310,24 @@ export function PerfilPage({ user, refetch, onBackToConfig, onBackToHome }: Perf
                   <FileText className="h-3.5 w-3.5" />
                   <span>Documentos Legais</span>
                 </div>
-                {user.legal_accepted_version && user.legal_accepted_at && (
-                  <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                    Versão {user.legal_accepted_version} aceita em {formatLegalDate(user.legal_accepted_at)}
-                  </span>
-                )}
+                {(() => {
+                  const acceptedDateLabel =
+                    user.legal_accepted_version && user.legal_accepted_at
+                      ? formatLegalDate(user.legal_accepted_at)
+                      : '—';
+                  if (user.legal_accepted_version && acceptedDateLabel !== '—') {
+                    return (
+                      <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                        Versão {user.legal_accepted_version} aceita em {acceptedDateLabel}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span className="text-[11px] text-gray-400 dark:text-gray-500">
+                      Aceite ainda não registrado — será solicitado em breve.
+                    </span>
+                  );
+                })()}
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <a

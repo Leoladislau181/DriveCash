@@ -632,7 +632,16 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       const { default: autoTable } = await import('jspdf-autotable');
       const { default: html2canvas } = await import('html2canvas');
 
-      const doc = new jsPDF();
+      const {
+        PDF_CHART_JPEG_QUALITY,
+        PDF_CHART_SCALE,
+        PDF_IMAGE_COMPRESSION,
+        canvasToCompressedJpeg,
+        createOptimizedPdfDoc,
+        imageToOptimizedJpegDataUrl,
+      } = await import('@/lib/pdfExport');
+
+      const doc = createOptimizedPdfDoc(jsPDF);
       const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();
       
@@ -640,7 +649,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       doc.setFillColor(245, 158, 11); // #F59E0B
       doc.rect(0, 0, pageWidth, 45, 'F');
       
-      // User Photo as Logo in PDF
+      // User Photo as Logo in PDF (downscaled & compressed JPEG)
       if (user.foto_url) {
         try {
           const img = new Image();
@@ -650,7 +659,10 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
             img.onload = resolve;
             img.onerror = reject;
           });
-          doc.addImage(img, 'JPEG', 15, 7, 30, 30);
+          const optimizedAvatar = imageToOptimizedJpegDataUrl(img);
+          if (optimizedAvatar) {
+            doc.addImage(optimizedAvatar, 'JPEG', 15, 7, 30, 30, 'user-avatar', PDF_IMAGE_COMPRESSION);
+          }
         } catch (e) {
           console.error("Error adding image to PDF", e);
         }
@@ -690,7 +702,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       if (reportChartRef.current) {
         try {
           const canvas = await html2canvas(reportChartRef.current, {
-            scale: 3, // Higher scale for better quality (less "print" look)
+            scale: PDF_CHART_SCALE, // Balanced resolution: crisp on A4 without bloated bitmaps
             backgroundColor: '#ffffff',
             logging: false,
             useCORS: true,
@@ -747,7 +759,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               }
             }
           });
-          const imgData = canvas.toDataURL('image/png');
+          const imgData = canvasToCompressedJpeg(canvas, PDF_CHART_JPEG_QUALITY);
           
           // Check if we need a new page for the chart
           if (currentY + 80 > pageHeight) {
@@ -762,7 +774,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           doc.setDrawColor(240, 240, 240);
           doc.rect(15, currentY + 5, pageWidth - 30, 70);
           
-          doc.addImage(imgData, 'PNG', 15, currentY + 5, pageWidth - 30, 70);
+          doc.addImage(imgData, 'JPEG', 15, currentY + 5, pageWidth - 30, 70, 'period-chart', PDF_IMAGE_COMPRESSION);
           currentY += 85;
         } catch (e) {
           console.error("Error adding chart to PDF", e);

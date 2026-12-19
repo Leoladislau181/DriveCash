@@ -19,7 +19,7 @@ import {
   isEnergyExpenseCategoryName,
 } from '@/lib/vehicleEnergy';
 import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
-import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
+import { calculateGoalProgressStatus, getGoalPeriodSummary } from '@/lib/calculatorGoal';
 
 interface CalculadoraGanhosProps {
   user: User;
@@ -106,8 +106,8 @@ export function CalculadoraGanhos({
     setErrorMsg('');
     setSuccessMsg('');
 
-    const startDate = new Date(selectedGoalDate + 'T00:00:00');
-    if (isNaN(startDate.getTime())) {
+    const periodSummary = getGoalPeriodSummary(selectedGoalDate, calcMode);
+    if (!periodSummary) {
       setErrorMsg('Data de início inválida.');
       return;
     }
@@ -115,9 +115,6 @@ export function CalculadoraGanhos({
     setIsActivating(true);
 
     try {
-      const daysToAdd = calcMode === 'weekly' ? 6 : 29;
-      const endDate = addDays(startDate, daysToAdd);
-
       try {
         await addDoc(collection(db, 'calculator_goals'), {
           user_id: user.id,
@@ -132,8 +129,8 @@ export function CalculadoraGanhos({
           min_price_per_km: Math.max(0, calculatorResults.minPricePerKm),
           total_revenue_needed: Math.max(0, calculatorResults.totalRevenueNeeded),
           daily_gross_target: Math.max(0, calculatorResults.dailyGrossTarget),
-          start_date: format(startDate, 'yyyy-MM-dd'),
-          end_date: format(endDate, 'yyyy-MM-dd'),
+          start_date: periodSummary.startDateStr,
+          end_date: periodSummary.endDateStr,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -238,6 +235,10 @@ export function CalculadoraGanhos({
     [vehicles, calcVehicleId],
   );
   const isCalcVehicleElectric = isElectricVehicle(selectedCalcVehicle);
+  const selectedGoalPeriod = useMemo(
+    () => getGoalPeriodSummary(selectedGoalDate, calcMode),
+    [selectedGoalDate, calcMode],
+  );
 
   // Auto-pull vehicle analysis when vehicle changes
   useEffect(() => {
@@ -560,6 +561,7 @@ export function CalculadoraGanhos({
                     )}
                     <Button 
                       onClick={() => {
+                        setErrorMsg('');
                         setSelectedGoalDate(format(new Date(), 'yyyy-MM-dd'));
                         setIsDateModalOpen(true);
                       }}
@@ -587,34 +589,32 @@ export function CalculadoraGanhos({
         <div className="space-y-6">
           <div className="space-y-4">
             <p className="text-sm text-gray-500 dark:text-gray-400">
-              Selecione o dia de início da sua meta {calcMode === 'weekly' ? 'semanal' : 'mensal'}. 
-              O sistema incluirá todos os lançamentos desse dia.
+              Você pode escolher qualquer dia da semana. A meta {calcMode === 'weekly' ? 'semanal cobre 7 dias seguidos' : 'mensal cobre 30 dias seguidos'} a partir da data escolhida, incluindo todos os lançamentos desses dias.
             </p>
             
             <div className="space-y-2">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Data de Início</label>
-              <div 
-                className="relative cursor-pointer"
-                onClick={(e) => {
-                  try {
-                    const input = (e.currentTarget as HTMLElement).querySelector('input');
-                    if (input && 'showPicker' in input) {
-                      (input as any).showPicker();
-                    } else if (input) {
-                      input.focus();
-                    }
-                  } catch (err) {
-                    console.warn('Erro ao abrir seletor de data:', err);
-                  }
-                }}
+              <label
+                htmlFor="goal-start-date"
+                className="text-xs font-bold text-gray-400 uppercase tracking-wider"
+              >
+                Data de Início
+              </label>
+              <div
+                className="relative"
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
               >
                 <Input
+                  id="goal-start-date"
                   type="date"
                   value={selectedGoalDate}
-                  onChange={(e) => setSelectedGoalDate(e.target.value)}
-                  className="pl-10 h-12 rounded-xl cursor-pointer"
+                  onChange={(e) => {
+                    setSelectedGoalDate(e.target.value);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  className="pl-10 h-12 rounded-xl"
                 />
-                <CalendarIcon className="h-5 w-5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <CalendarIcon className="h-5 w-5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
             </div>
 
@@ -622,21 +622,17 @@ export function CalculadoraGanhos({
               <div className="flex justify-between text-xs">
                 <span className="text-gray-500">Início:</span>
                 <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                  {(() => {
-                    const d = new Date(selectedGoalDate + 'T12:00:00');
-                    return isNaN(d.getTime()) ? 'Data inválida' : format(d, "dd/MM/yyyy (EEEE)", { locale: ptBR });
-                  })()}
+                  {selectedGoalPeriod
+                    ? format(selectedGoalPeriod.startDate, "dd/MM/yyyy (EEEE)", { locale: ptBR })
+                    : 'Data inválida'}
                 </span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-gray-500">Término:</span>
                 <span className="font-bold text-indigo-600 dark:text-indigo-400 text-right">
-                  {(() => {
-                    const d = new Date(selectedGoalDate + 'T12:00:00');
-                    if (isNaN(d.getTime())) return 'Data inválida';
-                    const endDate = addDays(d, calcMode === 'weekly' ? 6 : 29);
-                    return format(endDate, "dd/MM/yyyy (EEEE)", { locale: ptBR });
-                  })()}
+                  {selectedGoalPeriod
+                    ? format(selectedGoalPeriod.endDate, "dd/MM/yyyy (EEEE)", { locale: ptBR })
+                    : 'Data inválida'}
                 </span>
               </div>
             </div>
@@ -650,7 +646,7 @@ export function CalculadoraGanhos({
             )}
             <Button 
               onClick={handleActivateGoal}
-              disabled={isActivating}
+              disabled={isActivating || !selectedGoalPeriod}
               className="w-full h-12 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold"
             >
               {isActivating ? 'Salvando...' : 'Confirmar e Ativar'}
