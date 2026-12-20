@@ -512,3 +512,26 @@ export function getPreviousPaidInstallments(vehicle: Vehicle | undefined | null)
   if (currentPaid <= 0) return null;
   return currentPaid - 1;
 }
+
+export function getFinancingInstallmentAdjustment(
+  original: Pick<Lancamento, 'status' | 'planned_source' | 'vehicle_id'> | null | undefined,
+  nextStatus: LancamentoStatus,
+  vehicles: Vehicle[],
+): { vehicleId: string; nextPaid: number } | null {
+  if (!original) return null;
+  if (original.planned_source !== 'vehicle_financing' || !original.vehicle_id) return null;
+
+  const wasPlanned = isPlannedLancamento(original);
+  const willBePlanned = nextStatus === 'planned';
+  if (wasPlanned === willBePlanned) return null;
+
+  const linkedVehicle = vehicles.find((v) => v.id === original.vehicle_id);
+  if (!linkedVehicle) return null;
+
+  const nextPaid = willBePlanned
+    ? getPreviousPaidInstallments(linkedVehicle)
+    : getNextPaidInstallments(linkedVehicle);
+
+  if (nextPaid === null) return null;
+  return { vehicleId: linkedVehicle.id, nextPaid };
+}

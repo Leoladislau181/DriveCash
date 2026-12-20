@@ -22,6 +22,7 @@ import {
 } from '@/lib/offlineStore';
 import { SyncStatusBadge } from '@/components/OfflineBanner';
 import {
+  getFinancingInstallmentAdjustment,
   getNextPaidInstallments,
   getPreviousPaidInstallments,
   isPlannedLancamento,
@@ -112,6 +113,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [evKwhStr, setEvKwhStr] = useState('');
   const [isOdometerManuallyEdited, setIsOdometerManuallyEdited] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const statusAdjustmentInFlightRef = useRef<Set<string>>(new Set());
   const [confirmingLancamento, setConfirmingLancamento] = useState<Lancamento | null>(null);
   const [confirmValorStr, setConfirmValorStr] = useState('');
   const [confirmData, setConfirmData] = useState('');
@@ -732,6 +734,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       }
     }
 
+    const inFlightKey = editingId ? `lan:${editingId}` : null;
+    if (inFlightKey) {
+      if (statusAdjustmentInFlightRef.current.has(inFlightKey)) return;
+      statusAdjustmentInFlightRef.current.add(inFlightKey);
+    }
+
     setLoading(true);
     try {
       if (!isPremium(user)) {
@@ -964,6 +972,45 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       }
       
       const sanitizedPayloads = finalPayloads.map((rawPayload) => sanitizeLancamentoInput(rawPayload));
+      const editingOriginal = editingId ? lancamentos.find(l => l.id === editingId) : undefined;
+      const financingAdjustment = editingId
+        ? getFinancingInstallmentAdjustment(editingOriginal, entryStatus, vehicles)
+        : null;
+
+      const buildOfflineEditPayload = (
+        sanitized: Record<string, unknown>,
+        original?: Lancamento,
+      ): Record<string, unknown> => {
+        const payload: Record<string, unknown> = { ...sanitized };
+        if (original) {
+          const clearableFields: Array<keyof Lancamento> = [
+            'vehicle_id',
+            'odometer',
+            'fuel_liters',
+            'fuel_price_per_liter',
+            'fuel_type',
+            'is_full_tank',
+            'odometro_receita',
+            'km_rodados',
+          ];
+          for (const field of clearableFields) {
+            if (original[field] !== undefined && original[field] !== null && !(field in payload)) {
+              payload[field] = null;
+            }
+          }
+          if (original.planned_source && !('planned_source' in payload)) {
+            payload.planned_source = original.planned_source;
+          }
+          if (original.planned_key && !('planned_key' in payload)) {
+            payload.planned_key = original.planned_key;
+          }
+        }
+        return payload;
+      };
+
+      const canQueueSingleOfflineEdit = Boolean(
+        editingId && !editingOriginal?.group_id && sanitizedPayloads.length === 1,
+      );
 
       if (!editingId && !isNetworkOnline()) {
         await enqueueOfflineItem({
@@ -973,18 +1020,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           payloads: sanitizedPayloads,
           ensureCategory: offlineEnsureCategory,
         });
+      } else if (canQueueSingleOfflineEdit && editingId && !isNetworkOnline()) {
+        await upsertOfflineLancamentoUpdate(
+          user.id,
+          editingId,
+          buildOfflineEditPayload(sanitizedPayloads[0], editingOriginal),
+        );
+        if (financingAdjustment) {
+          await upsertOfflineVehicleUpdate(user.id, financingAdjustment.vehicleId, {
+            installments_paid: financingAdjustment.nextPaid,
+          });
+        }
       } else {
         const nowTs = serverTimestamp();
         const saveBatch = writeBatch(db);
 
         if (editingId) {
-          const original = lancamentos.find(l => l.id === editingId);
-          if (original?.group_id) {
+          if (editingOriginal?.group_id) {
             const userLancSnap = await getDocs(
               query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
             );
             userLancSnap.docs
-              .filter(d => d.data().group_id === original.group_id)
+              .filter(d => d.data().group_id === editingOriginal.group_id)
               .forEach(d => saveBatch.delete(d.ref));
           } else {
             saveBatch.delete(doc(db, 'lancamentos', editingId));
@@ -1001,6 +1058,13 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           });
         });
 
+        if (editingId && financingAdjustment) {
+          saveBatch.update(doc(db, 'vehicles', financingAdjustment.vehicleId), {
+            installments_paid: financingAdjustment.nextPaid,
+            updatedAt: nowTs,
+          });
+        }
+
         if (!editingId && docIds.length > 0) {
           await attachReferralProgressToBatch(saveBatch, user.id, docIds[0]);
         }
@@ -1016,6 +1080,17 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               payloads: sanitizedPayloads,
               ensureCategory: offlineEnsureCategory,
             });
+          } else if (canQueueSingleOfflineEdit && editingId && isOfflineNetworkError(saveErr)) {
+            await upsertOfflineLancamentoUpdate(
+              user.id,
+              editingId,
+              buildOfflineEditPayload(sanitizedPayloads[0], editingOriginal),
+            );
+            if (financingAdjustment) {
+              await upsertOfflineVehicleUpdate(user.id, financingAdjustment.vehicleId, {
+                installments_paid: financingAdjustment.nextPaid,
+              });
+            }
           } else {
             handleFirestoreError(saveErr, OperationType.WRITE, 'lancamentos');
           }
@@ -1044,6 +1119,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     } catch (error: any) {
       setErrorMsg(error.message || 'Erro ao salvar lançamento.');
     } finally {
+      if (inFlightKey) {
+        statusAdjustmentInFlightRef.current.delete(inFlightKey);
+      }
       setLoading(false);
     }
   };
@@ -1150,6 +1228,10 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       return;
     }
 
+    const inFlightKey = `lan:${confirmingLancamento.id}`;
+    if (statusAdjustmentInFlightRef.current.has(inFlightKey)) return;
+    statusAdjustmentInFlightRef.current.add(inFlightKey);
+
     setConfirmLoading(true);
     setErrorMsg('');
     try {
@@ -1184,6 +1266,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                 updatedAt: serverTimestamp(),
               });
             });
+            if (linkedVehicle && nextPaid !== null) {
+              batch.update(doc(db, 'vehicles', linkedVehicle.id), {
+                installments_paid: nextPaid,
+                updatedAt: serverTimestamp(),
+              });
+            }
             await batch.commit();
           } else {
             const batch = writeBatch(db);
@@ -1222,11 +1310,16 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     } catch (error: any) {
       setErrorMsg(error.message || 'Erro ao confirmar lançamento.');
     } finally {
+      statusAdjustmentInFlightRef.current.delete(inFlightKey);
       setConfirmLoading(false);
     }
   };
 
   const handleRevertToPlanned = async (target: Lancamento) => {
+    const inFlightKey = `lan:${target.id}`;
+    if (statusAdjustmentInFlightRef.current.has(inFlightKey)) return;
+    statusAdjustmentInFlightRef.current.add(inFlightKey);
+
     try {
       const updates: Record<string, unknown> = { status: 'planned' };
       const shouldDecrement =
@@ -1256,6 +1349,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                 updatedAt: serverTimestamp(),
               });
             });
+            if (linkedVehicle && prevPaid !== null) {
+              batch.update(doc(db, 'vehicles', linkedVehicle.id), {
+                installments_paid: prevPaid,
+                updatedAt: serverTimestamp(),
+              });
+            }
             await batch.commit();
           } else if (linkedVehicle && prevPaid !== null) {
             const batch = writeBatch(db);
@@ -1293,6 +1392,8 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       refetch();
     } catch (error: any) {
       setErrorMsg(error.message || 'Erro ao atualizar status.');
+    } finally {
+      statusAdjustmentInFlightRef.current.delete(inFlightKey);
     }
   };
 

@@ -211,4 +211,127 @@ describe('offlineSync', () => {
       installments_paid: 5,
     });
   });
+
+  it('coalesces offline confirm (12->13), revert (13->12), and re-confirm (12->13) without duplicate adjustments on reconnect', async () => {
+    const baseLanc = [
+      {
+        id: 'lan-fin-1',
+        user_id: 'u1',
+        tipo: 'despesa' as const,
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'veh-fin-1',
+        valor: 1500,
+        data: '2026-12-20',
+        observacao: 'Parcela 13/48',
+        status: 'planned' as const,
+        planned_source: 'vehicle_financing' as const,
+        planned_key: 'financing_veh-fin-1_2026-12-20',
+        created_at: '2026-12-01T10:00:00Z',
+      },
+    ];
+    const baseVehicles = [
+      {
+        id: 'veh-fin-1',
+        user_id: 'u1',
+        name: 'Corolla',
+        plate: 'FIN-1213',
+        type: 'own' as const,
+        ownership_type: 'financed' as const,
+        status: 'active' as const,
+        initial_odometer: 1000,
+        installment_value: 1500,
+        installments_total: 48,
+        installments_paid: 12,
+        payment_due_day: 20,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    // Step 1: confirm offline (12 -> 13)
+    await upsertOfflineLancamentoUpdate('u1', 'lan-fin-1', { status: 'realized' });
+    await upsertOfflineVehicleUpdate('u1', 'veh-fin-1', { installments_paid: 13 });
+    let queue = await loadOfflineQueue('u1');
+    expect(mergeLancamentosWithQueue(baseLanc, queue, [], [])[0].status).toBe('realized');
+    expect(mergeVehiclesWithQueue(baseVehicles, queue)[0].installments_paid).toBe(13);
+
+    // Step 2: revert offline (13 -> 12)
+    await upsertOfflineLancamentoUpdate('u1', 'lan-fin-1', { status: 'planned' });
+    await upsertOfflineVehicleUpdate('u1', 'veh-fin-1', { installments_paid: 12 });
+    queue = await loadOfflineQueue('u1');
+    expect(mergeLancamentosWithQueue(baseLanc, queue, [], [])[0].status).toBe('planned');
+    expect(mergeVehiclesWithQueue(baseVehicles, queue)[0].installments_paid).toBe(12);
+
+    // Step 3: confirm again offline (12 -> 13)
+    await upsertOfflineLancamentoUpdate('u1', 'lan-fin-1', { status: 'realized' });
+    await upsertOfflineVehicleUpdate('u1', 'veh-fin-1', { installments_paid: 13 });
+    queue = await loadOfflineQueue('u1');
+    // Only 2 coalesced items exist (1 lancamento update + 1 vehicle update)
+    expect(queue).toHaveLength(2);
+    expect(mergeLancamentosWithQueue(baseLanc, queue, [], [])[0].status).toBe('realized');
+    expect(mergeVehiclesWithQueue(baseVehicles, queue)[0].installments_paid).toBe(13);
+
+    const adapter: OfflineSyncFirestoreAdapter = {
+      docExists: vi.fn(async () => true),
+      setDocCreate: vi.fn(async () => undefined),
+      setDocsBatchCreate: vi.fn(async () => undefined),
+      updateDocFields: vi.fn(async () => undefined),
+    };
+
+    const res = await syncOfflineQueue('u1', { adapter, isOnlineFn: () => true });
+    expect(res.syncedCount).toBe(2);
+    expect(adapter.updateDocFields).toHaveBeenCalledTimes(2);
+    expect(adapter.updateDocFields).toHaveBeenCalledWith('lancamentos', 'lan-fin-1', {
+      status: 'realized',
+    });
+    expect(adapter.updateDocFields).toHaveBeenCalledWith('vehicles', 'veh-fin-1', {
+      installments_paid: 13,
+    });
+
+    // Subsequent sync does nothing (no duplicate adjustment)
+    const secondRes = await syncOfflineQueue('u1', { adapter, isOnlineFn: () => true });
+    expect(secondRes.syncedCount).toBe(0);
+    expect(adapter.updateDocFields).toHaveBeenCalledTimes(2);
+  });
+
+  it('syncs offline revert (13->12) to Firestore once upon reconnect', async () => {
+    const baseVehicles = [
+      {
+        id: 'veh-fin-2',
+        user_id: 'u1',
+        name: 'Onix',
+        plate: 'REV-0013',
+        type: 'own' as const,
+        ownership_type: 'financed' as const,
+        status: 'active' as const,
+        initial_odometer: 5000,
+        installment_value: 1200,
+        installments_total: 36,
+        installments_paid: 13,
+        payment_due_day: 10,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    await upsertOfflineLancamentoUpdate('u1', 'lan-fin-2', { status: 'planned' });
+    await upsertOfflineVehicleUpdate('u1', 'veh-fin-2', { installments_paid: 12 });
+
+    const queue = await loadOfflineQueue('u1');
+    expect(mergeVehiclesWithQueue(baseVehicles, queue)[0].installments_paid).toBe(12);
+
+    const adapter: OfflineSyncFirestoreAdapter = {
+      docExists: vi.fn(async () => true),
+      setDocCreate: vi.fn(async () => undefined),
+      setDocsBatchCreate: vi.fn(async () => undefined),
+      updateDocFields: vi.fn(async () => undefined),
+    };
+
+    const res = await syncOfflineQueue('u1', { adapter, isOnlineFn: () => true });
+    expect(res.syncedCount).toBe(2);
+    expect(adapter.updateDocFields).toHaveBeenCalledWith('lancamentos', 'lan-fin-2', {
+      status: 'planned',
+    });
+    expect(adapter.updateDocFields).toHaveBeenCalledWith('vehicles', 'veh-fin-2', {
+      installments_paid: 12,
+    });
+  });
 });

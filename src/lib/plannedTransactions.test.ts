@@ -3,6 +3,7 @@ import type { Categoria, Lancamento, Vehicle } from '@/types';
 import {
   calculateBalanceBreakdown,
   generateMissingPlannedVehicleEntries,
+  getFinancingInstallmentAdjustment,
   getFuturePlannedLancamentosForVehicle,
   getNextPaidInstallments,
   getPreviousPaidInstallments,
@@ -239,5 +240,70 @@ describe('plannedTransactions', () => {
 
     const removable = getFuturePlannedLancamentosForVehicle(entries, 'v1', '2026-12-19');
     expect(removable.map((e) => e.id)).toEqual(['p-future']);
+  });
+
+  it('handles confirm (12->13), revert (13->12), re-confirm (12->13), zero floor, and no-op edits cleanly', () => {
+    const vehicleAt12: Vehicle = {
+      id: 'v-fin-cycle',
+      user_id: 'u1',
+      name: 'Corolla Financiado',
+      plate: 'FIN-1213',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 10000,
+      installment_value: 1500,
+      installments_total: 48,
+      installments_paid: 12,
+      payment_due_day: 20,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const plannedEntry = {
+      status: 'planned' as const,
+      planned_source: 'vehicle_financing' as const,
+      vehicle_id: vehicleAt12.id,
+    };
+
+    // 1) Confirm: 12 -> 13
+    const firstConfirm = getFinancingInstallmentAdjustment(plannedEntry, 'realized', [vehicleAt12]);
+    expect(firstConfirm).toEqual({ vehicleId: vehicleAt12.id, nextPaid: 13 });
+
+    const vehicleAt13: Vehicle = { ...vehicleAt12, installments_paid: firstConfirm!.nextPaid };
+    const realizedEntry = { ...plannedEntry, status: 'realized' as const };
+
+    // 2) Editing without status change must NOT adjust installments_paid
+    expect(getFinancingInstallmentAdjustment(realizedEntry, 'realized', [vehicleAt13])).toBeNull();
+    expect(getFinancingInstallmentAdjustment(plannedEntry, 'planned', [vehicleAt12])).toBeNull();
+
+    // 3) Revert: 13 -> 12
+    const revert = getFinancingInstallmentAdjustment(realizedEntry, 'planned', [vehicleAt13]);
+    expect(revert).toEqual({ vehicleId: vehicleAt12.id, nextPaid: 12 });
+
+    const vehicleBackAt12: Vehicle = { ...vehicleAt13, installments_paid: revert!.nextPaid };
+
+    // 4) Confirm again: 12 -> 13
+    const secondConfirm = getFinancingInstallmentAdjustment(plannedEntry, 'realized', [vehicleBackAt12]);
+    expect(secondConfirm).toEqual({ vehicleId: vehicleAt12.id, nextPaid: 13 });
+
+    // 5) Never decrement below zero
+    const vehicleAtZero: Vehicle = { ...vehicleAt12, installments_paid: 0 };
+    expect(getFinancingInstallmentAdjustment(realizedEntry, 'planned', [vehicleAtZero])).toBeNull();
+
+    // 6) Non-financing entries never adjust installments_paid
+    expect(
+      getFinancingInstallmentAdjustment(
+        { status: 'realized', planned_source: 'manual', vehicle_id: vehicleAt13.id },
+        'planned',
+        [vehicleAt13],
+      ),
+    ).toBeNull();
+    expect(
+      getFinancingInstallmentAdjustment(
+        { status: 'realized', planned_source: 'vehicle_rental', vehicle_id: vehicleAt13.id },
+        'planned',
+        [vehicleAt13],
+      ),
+    ).toBeNull();
   });
 });
