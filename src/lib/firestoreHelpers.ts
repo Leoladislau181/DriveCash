@@ -314,6 +314,26 @@ export function docToLancamento(id: string, data: Record<string, unknown>): Lanc
 }
 
 export function docToCalculatorGoal(id: string, data: Record<string, unknown>): CalculatorGoal {
+  const toOptionalNonNegativeNumber = (value: unknown): number | undefined => {
+    if (value === undefined || value === null) return undefined;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  const rawOwnership = data.ownership_type_snapshot;
+  const ownership_type_snapshot: CalculatorGoal['ownership_type_snapshot'] =
+    rawOwnership === 'paid_off' || rawOwnership === 'financed' || rawOwnership === 'rented'
+      ? rawOwnership
+      : undefined;
+  const rawFuel = data.fuel_type_simulated;
+  const fuel_type_simulated: CalculatorGoal['fuel_type_simulated'] =
+    rawFuel === 'gasolina' ||
+    rawFuel === 'etanol' ||
+    rawFuel === 'diesel' ||
+    rawFuel === 'gnv' ||
+    rawFuel === 'eletrico'
+      ? rawFuel
+      : undefined;
+
   return {
     id,
     user_id: String(data.user_id || ''),
@@ -331,6 +351,12 @@ export function docToCalculatorGoal(id: string, data: Record<string, unknown>): 
     start_date: String(data.start_date || ''),
     end_date: String(data.end_date || ''),
     created_at: tsToIso(data.createdAt),
+    ownership_type_snapshot,
+    vehicle_cost_period: toOptionalNonNegativeNumber(data.vehicle_cost_period),
+    depreciation_percent: toOptionalNonNegativeNumber(data.depreciation_percent),
+    maintenance_reserve_per_km: toOptionalNonNegativeNumber(data.maintenance_reserve_per_km),
+    break_even_price_per_km: toOptionalNonNegativeNumber(data.break_even_price_per_km),
+    fuel_type_simulated,
   };
 }
 

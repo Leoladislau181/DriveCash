@@ -169,4 +169,198 @@ describe('CalculadoraGanhos goals', () => {
     expect(savedPayload.start_date).toBe('2026-12-20');
     expect(savedPayload.end_date).toBe('2026-12-26');
   });
+
+  it('auto-fills vehicle cost for rented (weekly/monthly), financed, and paid_off with zeroable depreciation and editable maintenance reserve', async () => {
+    const rentedVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-rent',
+      name: 'Kwid Alugado',
+      type: 'rented',
+      ownership_type: 'rented',
+      contract_value: 700,
+      rental_billing_period: 'weekly',
+    };
+
+    const { unmount } = render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[rentedVehicle]}
+        lancamentos={[]}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+
+    const rentCostInput = (await screen.findByTestId('calc-vehicle-cost-input')) as HTMLInputElement;
+    expect(screen.getByText('Aluguel (por semana)')).toBeTruthy();
+    expect(rentCostInput.value).toContain('700,00');
+    expect((screen.getByTestId('calc-maintenance-reserve-input') as HTMLInputElement).value).toContain('0,00');
+
+    // Switch to monthly -> 700 / 7 * 30 = 3.000,00
+    fireEvent.click(screen.getByRole('button', { name: 'Mensal' }));
+    expect(screen.getByText('Aluguel (por mês)')).toBeTruthy();
+    expect(rentCostInput.value).toContain('3.000,00');
+    expect(screen.queryByText('Consumo Médio')).toBeNull();
+    unmount();
+
+    const financedVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-fin',
+      name: 'HB20 Financiado',
+      type: 'own',
+      ownership_type: 'financed',
+      installment_value: 1500,
+      maintenance_reserve: 0.2,
+    };
+    const { unmount: unmountFin } = render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[financedVehicle]}
+        lancamentos={[]}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+    expect(await screen.findByText('Parcela (rateio semanal)')).toBeTruthy();
+    expect((screen.getByTestId('calc-vehicle-cost-input') as HTMLInputElement).value).toContain('350,00');
+    expect((screen.getByTestId('calc-maintenance-reserve-input') as HTMLInputElement).value).toContain('0,20');
+    unmountFin();
+
+    const paidOffVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-paid',
+      name: 'Corolla Quitado',
+      type: 'own',
+      ownership_type: 'paid_off',
+      estimated_value: 60000,
+      maintenance_reserve: 0.15,
+    };
+    render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[paidOffVehicle]}
+        lancamentos={[]}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+    expect(await screen.findByText('Depreciação estimada (rateio semanal)')).toBeTruthy();
+    const depPercentInput = screen.getByTestId('calc-depreciation-percent-input') as HTMLInputElement;
+    expect(depPercentInput.value).toBe('1');
+    // 1% of 60000 = 600/month -> 140/week
+    const paidCostInput = screen.getByTestId('calc-vehicle-cost-input') as HTMLInputElement;
+    expect(paidCostInput.value).toContain('140,00');
+
+    // Zeroing depreciation sets estimated depreciation cost to R$ 0,00
+    fireEvent.change(depPercentInput, { target: { value: '0' } });
+    expect(paidCostInput.value).toContain('0,00');
+
+    // Verify separate break-even and target price cards and no duplicated Consumo Médio
+    expect(screen.getByTestId('break-even-card').textContent).toContain('Custo de equilíbrio por km');
+    expect(screen.getByTestId('target-price-card').textContent).toContain('Preço-alvo por km');
+    expect(screen.queryByText('Consumo Médio')).toBeNull();
+  });
+
+  it('supports flex fuel switching keeping separate editable price and consumption and saves snapshot fields', async () => {
+    const flexVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-flex',
+      name: 'Argo Flex',
+      fuel_type: 'flex',
+      estimated_value: 60000,
+      maintenance_reserve: 0.15,
+    };
+
+    const refuels: Lancamento[] = [
+      {
+        id: 'f1',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c1',
+        vehicle_id: 'v-flex',
+        valor: 240,
+        data: '2026-12-10',
+        observacao: 'Gasolina',
+        fuel_liters: 40,
+        fuel_price_per_liter: 6.0,
+        fuel_type: 'gasolina',
+        odometer: 50000,
+        is_full_tank: true,
+        created_at: '2026-12-10T00:00:00Z',
+      },
+      {
+        id: 'f2',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c1',
+        vehicle_id: 'v-flex',
+        valor: 160,
+        data: '2026-12-12',
+        observacao: 'Etanol',
+        fuel_liters: 40,
+        fuel_price_per_liter: 4.0,
+        fuel_type: 'etanol',
+        odometer: 50400,
+        is_full_tank: true,
+        created_at: '2026-12-12T00:00:00Z',
+      },
+    ];
+
+    render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[flexVehicle]}
+        lancamentos={refuels}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+
+    const priceInput = (await screen.findByTestId('calc-fuel-price-input')) as HTMLInputElement;
+    const consInput = screen.getByTestId('calc-consumption-input') as HTMLInputElement;
+    expect(priceInput.value).toContain('6,00');
+
+    // Edit gasolina price and consumption
+    fireEvent.change(priceInput, { target: { value: '650' } });
+    fireEvent.change(consInput, { target: { value: '13,5' } });
+
+    // Switch to Etanol and verify its distinct pre-filled price
+    fireEvent.click(screen.getByTestId('flex-fuel-etanol'));
+    expect(priceInput.value).toContain('4,00');
+
+    // Edit etanol price and consumption
+    fireEvent.change(priceInput, { target: { value: '420' } });
+    fireEvent.change(consInput, { target: { value: '9,2' } });
+
+    // Switch back to Gasolina and confirm edits persisted
+    fireEvent.click(screen.getByTestId('flex-fuel-gasolina'));
+    expect(priceInput.value).toContain('6,50');
+    expect(consInput.value).toBe('13,5');
+
+    // Switch back to Etanol, fill goal days/km/profit, activate goal and check snapshot payload
+    fireEvent.click(screen.getByTestId('flex-fuel-etanol'));
+    expect(priceInput.value).toContain('4,20');
+    expect(consInput.value).toBe('9,2');
+
+    // Change maintenance reserve live
+    const reserveInput = screen.getByTestId('calc-maintenance-reserve-input') as HTMLInputElement;
+    fireEvent.change(reserveInput, { target: { value: '25' } });
+    expect(reserveInput.value).toContain('0,25');
+
+    fireEvent.click(screen.getByRole('button', { name: 'ATIVAR META' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar e Ativar' }));
+
+    await waitFor(() => {
+      expect(mockAddDoc).toHaveBeenCalledTimes(1);
+    });
+    const payload = mockAddDoc.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.ownership_type_snapshot).toBe('paid_off');
+    expect(payload.depreciation_percent).toBe(1);
+    expect(payload.maintenance_reserve_per_km).toBeCloseTo(0.25, 5);
+    expect(payload.fuel_type_simulated).toBe('etanol');
+    expect(payload.fuel_price).toBeCloseTo(4.2, 5);
+    expect(payload.consumption).toBeCloseTo(9.2, 5);
+    expect(typeof payload.vehicle_cost_period).toBe('number');
+    expect(typeof payload.break_even_price_per_km).toBe('number');
+  });
 });

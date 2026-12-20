@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,7 +19,36 @@ import {
   isEnergyExpenseCategoryName,
 } from '@/lib/vehicleEnergy';
 import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
-import { calculateGoalProgressStatus, getGoalPeriodSummary } from '@/lib/calculatorGoal';
+import {
+  calculateGoalProgressStatus,
+  calculateSimulationMetrics,
+  convertMonthlyToPeriodCost,
+  convertWeeklyToPeriodCost,
+  DEFAULT_MONTHLY_DEPRECIATION_PERCENT,
+  getGoalPeriodSummary,
+  resolveFlexFuelDefaults,
+  resolveGoalSnapshotTrackingCosts,
+  resolveVehicleCostDefaults,
+  type CalcMode,
+} from '@/lib/calculatorGoal';
+
+type SimulatedFlexFuel = 'gasolina' | 'etanol';
+
+function parsePercentInput(raw: string): number {
+  const cleaned = (raw || '').replace(',', '.').trim();
+  if (!cleaned) return 0;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : 0;
+}
+
+function formatPercentInput(value: number): string {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : DEFAULT_MONTHLY_DEPRECIATION_PERCENT;
+  return String(safe).replace('.', ',');
+}
+
+function formatPlainNumber(value: number, maxDecimals = 2): string {
+  return value.toFixed(maxDecimals).replace(/\.?0+$/, '').replace('.', ',');
+}
 
 interface CalculadoraGanhosProps {
   user: User;
@@ -38,7 +67,7 @@ export function CalculadoraGanhos({
   onBackToHome,
   onGoalsChange,
 }: CalculadoraGanhosProps) {
-  const [calcMode, setCalcMode] = useState<'weekly' | 'monthly'>('weekly');
+  const [calcMode, setCalcMode] = useState<CalcMode>('weekly');
   const [calcVehicleId, setCalcVehicleId] = useState('');
   const [calcDaysPerWeek, setCalcDaysPerWeek] = useState('');
   const [calcKmPerDay, setCalcKmPerDay] = useState('');
@@ -46,6 +75,19 @@ export function CalculadoraGanhos({
   const [calcFuelPrice, setCalcFuelPrice] = useState('');
   const [calcConsumption, setCalcConsumption] = useState('');
   const [calcOtherFixed, setCalcOtherFixed] = useState('');
+  const [calcVehicleCost, setCalcVehicleCost] = useState('');
+  const [calcVehicleCostManuallyEdited, setCalcVehicleCostManuallyEdited] = useState(false);
+  const [calcDepreciationPercent, setCalcDepreciationPercent] = useState(
+    formatPercentInput(DEFAULT_MONTHLY_DEPRECIATION_PERCENT),
+  );
+  const [calcMaintenanceReserve, setCalcMaintenanceReserve] = useState('');
+  const [calcFlexFuel, setCalcFlexFuel] = useState<SimulatedFlexFuel>('gasolina');
+  const [flexInputs, setFlexInputs] = useState<
+    Record<SimulatedFlexFuel, { price: string; consumption: string }>
+  >({
+    gasolina: { price: '', consumption: '' },
+    etanol: { price: '', consumption: '' },
+  });
   
   const [goals, setGoals] = useState<CalculatorGoal[]>([]);
   const [loadingGoals, setLoadingGoals] = useState(true);
@@ -114,26 +156,54 @@ export function CalculadoraGanhos({
 
     setIsActivating(true);
 
+    const parsedVehicleCost = Math.max(0, calculatorResults.vehicleCostPeriod);
+    const parsedMaintenanceReserve = Math.max(0, calculatorResults.maintenanceCostPerKm);
+    const parsedBreakEven = Math.max(0, calculatorResults.breakEvenPricePerKm);
+    const parsedTarget = Math.max(0, calculatorResults.targetPricePerKm);
+    const simulatedFuelType =
+      selectedCalcVehicle?.fuel_type === 'flex'
+        ? calcFlexFuel
+        : selectedCalcVehicle?.fuel_type &&
+            ['gasolina', 'etanol', 'diesel', 'gnv', 'eletrico'].includes(selectedCalcVehicle.fuel_type)
+          ? selectedCalcVehicle.fuel_type
+          : undefined;
+
+    const goalPayload: Record<string, unknown> = {
+      user_id: user.id,
+      vehicle_id: calcVehicleId,
+      mode: calcMode,
+      days_per_week: Math.max(0, Number(calcDaysPerWeek.replace(',', '.')) || 0),
+      km_per_day: Math.max(0, Number(calcKmPerDay.replace(',', '.')) || 0),
+      profit_goal: parseCurrency(calcProfitGoal) || 0,
+      fuel_price: Math.max(0, parseCurrency(calcFuelPrice) || 0),
+      consumption: Math.max(0, Number(calcConsumption.replace(',', '.')) || 0),
+      other_fixed: Math.max(0, parseCurrency(calcOtherFixed) || 0),
+      min_price_per_km: parsedTarget,
+      total_revenue_needed: Math.max(0, calculatorResults.totalRevenueNeeded),
+      daily_gross_target: Math.max(0, calculatorResults.dailyGrossTarget),
+      start_date: periodSummary.startDateStr,
+      end_date: periodSummary.endDateStr,
+      ownership_type_snapshot: vehicleCostDefaults?.ownershipType,
+      vehicle_cost_period: parsedVehicleCost,
+      maintenance_reserve_per_km: parsedMaintenanceReserve,
+      break_even_price_per_km: parsedBreakEven,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (vehicleCostDefaults?.ownershipType === 'paid_off') {
+      goalPayload.depreciation_percent = parsePercentInput(calcDepreciationPercent);
+    }
+    if (simulatedFuelType) {
+      goalPayload.fuel_type_simulated = simulatedFuelType;
+    }
+    if (goalPayload.ownership_type_snapshot === undefined) {
+      delete goalPayload.ownership_type_snapshot;
+    }
+
     try {
       try {
-        await addDoc(collection(db, 'calculator_goals'), {
-          user_id: user.id,
-          vehicle_id: calcVehicleId,
-          mode: calcMode,
-          days_per_week: Math.max(0, Number(calcDaysPerWeek.replace(',', '.')) || 0),
-          km_per_day: Math.max(0, Number(calcKmPerDay.replace(',', '.')) || 0),
-          profit_goal: parseCurrency(calcProfitGoal) || 0,
-          fuel_price: Math.max(0, parseCurrency(calcFuelPrice) || 0),
-          consumption: Math.max(0, Number(calcConsumption.replace(',', '.')) || 0),
-          other_fixed: Math.max(0, parseCurrency(calcOtherFixed) || 0),
-          min_price_per_km: Math.max(0, calculatorResults.minPricePerKm),
-          total_revenue_needed: Math.max(0, calculatorResults.totalRevenueNeeded),
-          daily_gross_target: Math.max(0, calculatorResults.dailyGrossTarget),
-          start_date: periodSummary.startDateStr,
-          end_date: periodSummary.endDateStr,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await addDoc(collection(db, 'calculator_goals'), goalPayload);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'calculator_goals');
       }
@@ -182,65 +252,103 @@ export function CalculadoraGanhos({
     }
   }, [vehicles, mostUsedVehicleId]);
 
-  const calculatorResults = useMemo(() => {
-    if (!calcVehicleId) return null;
-    
-    const vehicle = vehicles.find(v => v.id === calcVehicleId);
-    if (!vehicle) return null;
-
-    const days = Number(calcDaysPerWeek.replace(',', '.')) || 0;
-    const kmPerDay = Number(calcKmPerDay.replace(',', '.')) || 0;
-    const profitGoal = parseCurrency(calcProfitGoal) || 0;
-    const fuelPrice = parseCurrency(calcFuelPrice) || 0;
-    const consumption = Number(calcConsumption.replace(',', '.')) || 1;
-    const otherFixed = parseCurrency(calcOtherFixed) || 0;
-
-    const isMonthly = calcMode === 'monthly';
-    const totalKm = days * kmPerDay;
-    
-    // Variable Costs
-    const fuelCost = consumption > 0 ? (totalKm / consumption) * fuelPrice : 0;
-    
-    // Rented vehicles don't have maintenance reserve
-    const isRented = vehicle.type === 'rented';
-    const maintenanceCostPerKm = isRented ? 0 : (vehicle.maintenance_reserve || 0.15);
-    const maintenanceCost = totalKm * maintenanceCostPerKm;
-    
-    // Fixed Costs
-    const monthlyFixed = (isRented ? (vehicle.contract_value || 0) : 0) + otherFixed;
-    const fixedCost = isMonthly ? monthlyFixed : (monthlyFixed / 30) * 7;
-
-    const totalCosts = fuelCost + maintenanceCost + fixedCost;
-    const totalRevenueNeeded = totalCosts + profitGoal;
-    
-    const minPricePerKm = totalKm > 0 ? totalRevenueNeeded / totalKm : 0;
-    const dailyGrossTarget = days > 0 ? totalRevenueNeeded / days : 0;
-
-    return {
-      totalKm,
-      fuelCost,
-      maintenanceCost,
-      fixedCost,
-      totalCosts,
-      totalRevenueNeeded,
-      minPricePerKm,
-      dailyGrossTarget,
-      isRented,
-      mode: calcMode
-    };
-  }, [calcVehicleId, calcDaysPerWeek, calcKmPerDay, calcProfitGoal, calcFuelPrice, calcConsumption, calcOtherFixed, vehicles, calcMode]);
-
   const selectedCalcVehicle = useMemo(
     () => vehicles.find((v) => v.id === calcVehicleId) || null,
     [vehicles, calcVehicleId],
   );
   const isCalcVehicleElectric = isElectricVehicle(selectedCalcVehicle);
+  const isCalcVehicleFlex = selectedCalcVehicle?.fuel_type === 'flex';
+  const vehicleCostDefaults = useMemo(() => {
+    if (!selectedCalcVehicle) return null;
+    return resolveVehicleCostDefaults(
+      selectedCalcVehicle,
+      calcMode,
+      parsePercentInput(calcDepreciationPercent),
+    );
+  }, [selectedCalcVehicle, calcMode, calcDepreciationPercent]);
+
+  const calculatorResults = useMemo(() => {
+    if (!calcVehicleId || !selectedCalcVehicle) return null;
+
+    const days = Number(calcDaysPerWeek.replace(',', '.')) || 0;
+    const kmPerDay = Number(calcKmPerDay.replace(',', '.')) || 0;
+    const profitGoal = parseCurrency(calcProfitGoal) || 0;
+    const fuelPrice = parseCurrency(calcFuelPrice) || 0;
+    const consumption = Number(calcConsumption.replace(',', '.')) || 0;
+    const otherFixedMonthly = parseCurrency(calcOtherFixed) || 0;
+    const vehicleCostPeriod = parseCurrency(calcVehicleCost) || 0;
+    const maintenanceReservePerKm = parseCurrency(calcMaintenanceReserve) || 0;
+
+    return calculateSimulationMetrics({
+      mode: calcMode,
+      days,
+      kmPerDay,
+      profitGoal,
+      fuelPrice,
+      consumption,
+      vehicleCostPeriod,
+      maintenanceReservePerKm,
+      otherFixedMonthly,
+    });
+  }, [
+    calcVehicleId,
+    selectedCalcVehicle,
+    calcDaysPerWeek,
+    calcKmPerDay,
+    calcProfitGoal,
+    calcFuelPrice,
+    calcConsumption,
+    calcOtherFixed,
+    calcVehicleCost,
+    calcMaintenanceReserve,
+    calcMode,
+  ]);
+
   const selectedGoalPeriod = useMemo(
     () => getGoalPeriodSummary(selectedGoalDate, calcMode),
     [selectedGoalDate, calcMode],
   );
 
-  // Auto-pull vehicle analysis when vehicle changes
+  const handleModeChange = (nextMode: CalcMode) => {
+    if (nextMode === calcMode) return;
+    setCalcMode(nextMode);
+    setCalcDaysPerWeek(nextMode === 'weekly' ? '5' : '22');
+
+    if (calcVehicleCostManuallyEdited) {
+      const currentValue = parseCurrency(calcVehicleCost) || 0;
+      const converted =
+        calcMode === 'weekly'
+          ? convertWeeklyToPeriodCost(currentValue, 'monthly')
+          : convertMonthlyToPeriodCost(currentValue, 'weekly');
+      setCalcVehicleCost(formatCurrency(converted));
+    } else if (selectedCalcVehicle) {
+      const nextDefaults = resolveVehicleCostDefaults(
+        selectedCalcVehicle,
+        nextMode,
+        parsePercentInput(calcDepreciationPercent),
+      );
+      setCalcVehicleCost(formatCurrency(nextDefaults.periodValue));
+    }
+  };
+
+  const handleSwitchFlexFuel = (nextFuel: SimulatedFlexFuel) => {
+    if (nextFuel === calcFlexFuel) return;
+    const nextSlot = flexInputs[nextFuel];
+    setFlexInputs((prev) => ({
+      ...prev,
+      [calcFlexFuel]: {
+        price: calcFuelPrice,
+        consumption: calcConsumption,
+      },
+    }));
+    setCalcFuelPrice(nextSlot.price);
+    setCalcConsumption(nextSlot.consumption);
+    setCalcFlexFuel(nextFuel);
+  };
+
+  const lastAutoFillKeyRef = useRef<string | null>(null);
+
+  // Auto-pull vehicle analysis when vehicle or its active goal changes
   useEffect(() => {
     if (!calcVehicleId) return;
 
@@ -248,47 +356,7 @@ export function CalculadoraGanhos({
     if (!vehicle) return;
 
     const isEv = isElectricVehicle(vehicle);
-
-    // Find fuel/energy entries for this vehicle
-    const vLancamentos = lancamentos.filter(l => l.vehicle_id === calcVehicleId);
-    const sortedFuelEntries = vLancamentos
-      .filter(l => l.tipo === 'despesa' && l.fuel_liters && l.fuel_liters > 0 && l.odometer)
-      .sort((a, b) => a.odometer! - b.odometer!);
-
-    const fuelEntries = [...sortedFuelEntries]
-      .sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
-
-    let resolvedPriceApplied = false;
-    let resolvedConsumptionApplied = false;
-
-    if (fuelEntries.length > 0) {
-      // Last fuel/energy price
-      const pricedEntry = fuelEntries.find(l => l.fuel_price_per_liter && l.fuel_price_per_liter > 0);
-      if (pricedEntry?.fuel_price_per_liter) {
-        setCalcFuelPrice(formatCurrency(pricedEntry.fuel_price_per_liter));
-        resolvedPriceApplied = true;
-      }
-
-      // Average consumption calculation
-      const { mediaKmL } = calculateVehicleConsumption(vehicle, vLancamentos);
-
-      if (Number(mediaKmL) > 0) {
-        setCalcConsumption(mediaKmL.replace('.', ','));
-        resolvedConsumptionApplied = true;
-      }
-    }
-
-    if (isEv) {
-      if (!resolvedPriceApplied) {
-        const rate = vehicle.home_energy_rate && vehicle.home_energy_rate > 0
-          ? vehicle.home_energy_rate
-          : DEFAULT_EV_ENERGY_RATE;
-        setCalcFuelPrice(formatCurrency(rate));
-      }
-      if (!resolvedConsumptionApplied) {
-        setCalcConsumption(DEFAULT_EV_EFFICIENCY_KM_PER_KWH.toFixed(2).replace('.', ','));
-      }
-    }
+    const isFlex = vehicle.fuel_type === 'flex';
 
     // Auto-set fields from last active goal if exists for this vehicle
     const activeGoals = goals.filter(g => {
@@ -296,9 +364,98 @@ export function CalculadoraGanhos({
       const end = endOfDay(new Date(g.end_date + 'T23:59:59'));
       return end >= startOfDay(new Date());
     });
-    
+
     // Sort descending by creation to get the most recent active goal
-    const lastActiveGoal = activeGoals.sort((a,b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+    const lastActiveGoal = activeGoals.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())[0];
+
+    const autoFillKey = `${calcVehicleId}|${lastActiveGoal?.id || 'none'}`;
+    if (lastAutoFillKeyRef.current === autoFillKey) {
+      return;
+    }
+    lastAutoFillKeyRef.current = autoFillKey;
+
+    const targetMode: CalcMode = lastActiveGoal ? lastActiveGoal.mode : calcMode;
+    const depPercentNum =
+      lastActiveGoal?.depreciation_percent !== undefined
+        ? lastActiveGoal.depreciation_percent
+        : DEFAULT_MONTHLY_DEPRECIATION_PERCENT;
+    const depPercentStr = formatPercentInput(depPercentNum);
+
+    const defaults = resolveVehicleCostDefaults(vehicle, targetMode, depPercentNum);
+    setCalcDepreciationPercent(depPercentStr);
+    setCalcVehicleCostManuallyEdited(false);
+
+    // Find fuel/energy entries for this vehicle
+    const vLancamentos = lancamentos.filter(l => l.vehicle_id === calcVehicleId);
+
+    if (isFlex) {
+      const flexDefaults = resolveFlexFuelDefaults(vehicle, vLancamentos);
+      const nextFlexInputs: Record<SimulatedFlexFuel, { price: string; consumption: string }> = {
+        gasolina: {
+          price: flexDefaults.gasolina.price ? formatCurrency(flexDefaults.gasolina.price) : '',
+          consumption: flexDefaults.gasolina.consumption ? formatPlainNumber(flexDefaults.gasolina.consumption) : '',
+        },
+        etanol: {
+          price: flexDefaults.etanol.price ? formatCurrency(flexDefaults.etanol.price) : '',
+          consumption: flexDefaults.etanol.consumption ? formatPlainNumber(flexDefaults.etanol.consumption) : '',
+        },
+      };
+      const goalSimFuel: SimulatedFlexFuel =
+        lastActiveGoal?.fuel_type_simulated === 'etanol' ? 'etanol' : 'gasolina';
+
+      if (lastActiveGoal) {
+        if (lastActiveGoal.fuel_price > 0) {
+          nextFlexInputs[goalSimFuel].price = formatCurrency(lastActiveGoal.fuel_price);
+        }
+        if (lastActiveGoal.consumption > 0) {
+          nextFlexInputs[goalSimFuel].consumption = formatPlainNumber(lastActiveGoal.consumption);
+        }
+      }
+
+      setFlexInputs(nextFlexInputs);
+      setCalcFlexFuel(goalSimFuel);
+      setCalcFuelPrice(nextFlexInputs[goalSimFuel].price);
+      setCalcConsumption(nextFlexInputs[goalSimFuel].consumption);
+    } else {
+      const sortedFuelEntries = vLancamentos
+        .filter(l => l.tipo === 'despesa' && l.fuel_liters && l.fuel_liters > 0 && l.odometer)
+        .sort((a, b) => a.odometer! - b.odometer!);
+
+      const fuelEntries = [...sortedFuelEntries]
+        .sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
+
+      let resolvedPriceApplied = false;
+      let resolvedConsumptionApplied = false;
+
+      if (fuelEntries.length > 0) {
+        // Last fuel/energy price
+        const pricedEntry = fuelEntries.find(l => l.fuel_price_per_liter && l.fuel_price_per_liter > 0);
+        if (pricedEntry?.fuel_price_per_liter) {
+          setCalcFuelPrice(formatCurrency(pricedEntry.fuel_price_per_liter));
+          resolvedPriceApplied = true;
+        }
+
+        // Average consumption calculation
+        const { mediaKmL } = calculateVehicleConsumption(vehicle, vLancamentos);
+
+        if (Number(mediaKmL) > 0) {
+          setCalcConsumption(mediaKmL.replace('.', ','));
+          resolvedConsumptionApplied = true;
+        }
+      }
+
+      if (isEv) {
+        if (!resolvedPriceApplied) {
+          const rate = vehicle.home_energy_rate && vehicle.home_energy_rate > 0
+            ? vehicle.home_energy_rate
+            : DEFAULT_EV_ENERGY_RATE;
+          setCalcFuelPrice(formatCurrency(rate));
+        }
+        if (!resolvedConsumptionApplied) {
+          setCalcConsumption(DEFAULT_EV_EFFICIENCY_KM_PER_KWH.toFixed(2).replace('.', ','));
+        }
+      }
+    }
 
     if (lastActiveGoal) {
       setCalcMode(lastActiveGoal.mode);
@@ -306,12 +463,27 @@ export function CalculadoraGanhos({
       setCalcKmPerDay(lastActiveGoal.km_per_day.toString().replace('.', ','));
       setCalcProfitGoal(formatCurrency(lastActiveGoal.profit_goal));
       setCalcOtherFixed(formatCurrency(lastActiveGoal.other_fixed || 0));
+      setCalcVehicleCost(
+        formatCurrency(
+          lastActiveGoal.vehicle_cost_period !== undefined
+            ? lastActiveGoal.vehicle_cost_period
+            : defaults.periodValue,
+        ),
+      );
+      setCalcMaintenanceReserve(
+        formatCurrency(
+          lastActiveGoal.maintenance_reserve_per_km !== undefined
+            ? lastActiveGoal.maintenance_reserve_per_km
+            : defaults.defaultMaintenanceReservePerKm,
+        ),
+      );
     } else {
-      // Empty the fields if no active goal, except fuel and consumption which were populated above
       setCalcDaysPerWeek('');
       setCalcKmPerDay('');
       setCalcProfitGoal('');
       setCalcOtherFixed('');
+      setCalcVehicleCost(formatCurrency(defaults.periodValue));
+      setCalcMaintenanceReserve(formatCurrency(defaults.defaultMaintenanceReservePerKm));
     }
   }, [calcVehicleId, vehicles, lancamentos, goals]);
 
@@ -366,10 +538,8 @@ export function CalculadoraGanhos({
             {/* Mode Toggle */}
             <div className="flex p-1 bg-gray-100 dark:bg-gray-800 rounded-2xl w-full max-w-xs mx-auto mb-8">
             <button
-              onClick={() => {
-                setCalcMode('weekly');
-                setCalcDaysPerWeek('5');
-              }}
+              type="button"
+              onClick={() => handleModeChange('weekly')}
               className={`flex-1 py-3 text-sm font-bold rounded-xl transition-all ${
                 calcMode === 'weekly' 
                   ? 'bg-white dark:bg-gray-700 text-emerald-600 dark:text-emerald-400 shadow-sm' 
@@ -379,10 +549,8 @@ export function CalculadoraGanhos({
               Semanal
             </button>
             <button
-              onClick={() => {
-                setCalcMode('monthly');
-                setCalcDaysPerWeek('22');
-              }}
+              type="button"
+              onClick={() => handleModeChange('monthly')}
               className={`flex-1 py-3 text-sm font-bold rounded-xl transition-all ${
                 calcMode === 'monthly' 
                   ? 'bg-white dark:bg-gray-700 text-emerald-600 dark:text-emerald-400 shadow-sm' 
@@ -452,45 +620,199 @@ export function CalculadoraGanhos({
                 />
               </div>
 
+              {isCalcVehicleFlex && (
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    Simular Combustível (Flex)
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 dark:bg-gray-800 rounded-xl">
+                    <button
+                      type="button"
+                      data-testid="flex-fuel-gasolina"
+                      onClick={() => handleSwitchFlexFuel('gasolina')}
+                      className={`py-2 px-3 text-xs font-bold rounded-lg transition-all ${
+                        calcFlexFuel === 'gasolina'
+                          ? 'bg-white dark:bg-gray-700 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                          : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                      }`}
+                    >
+                      Gasolina
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="flex-fuel-etanol"
+                      onClick={() => handleSwitchFlexFuel('etanol')}
+                      className={`py-2 px-3 text-xs font-bold rounded-lg transition-all ${
+                        calcFlexFuel === 'etanol'
+                          ? 'bg-white dark:bg-gray-700 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                          : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                      }`}
+                    >
+                      Etanol
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                    {isCalcVehicleElectric ? 'Tarifa Energia (R$/kWh)' : 'Preço Combustível (L)'}
+                    {isCalcVehicleElectric
+                      ? 'Tarifa Energia (R$/kWh)'
+                      : isCalcVehicleFlex
+                        ? `Preço ${calcFlexFuel === 'etanol' ? 'Etanol' : 'Gasolina'} (L)`
+                        : 'Preço Combustível (L)'}
                   </label>
                   <Input
                     type="text"
                     inputMode="decimal"
+                    data-testid="calc-fuel-price-input"
                     value={calcFuelPrice}
-                    onChange={(e) => setCalcFuelPrice(formatCurrencyInput(e.target.value))}
+                    onChange={(e) => {
+                      const formatted = formatCurrencyInput(e.target.value);
+                      setCalcFuelPrice(formatted);
+                      if (isCalcVehicleFlex) {
+                        setFlexInputs((prev) => ({
+                          ...prev,
+                          [calcFlexFuel]: { ...prev[calcFlexFuel], price: formatted },
+                        }));
+                      }
+                    }}
                     placeholder="R$ 0,00"
                   />
                 </div>
                 <div className="space-y-2">
                   <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                    {isCalcVehicleElectric ? 'Consumo (KM/kWh)' : 'Consumo (KM/L)'}
+                    {isCalcVehicleElectric
+                      ? 'Consumo (KM/kWh)'
+                      : isCalcVehicleFlex
+                        ? `Consumo ${calcFlexFuel === 'etanol' ? 'Etanol' : 'Gasolina'} (KM/L)`
+                        : 'Consumo (KM/L)'}
                   </label>
                   <Input
                     type="text"
                     inputMode="decimal"
+                    data-testid="calc-consumption-input"
                     value={calcConsumption}
                     onChange={(e) => {
                       const val = e.target.value.replace(/[^0-9,]/g, '');
                       setCalcConsumption(val);
+                      if (isCalcVehicleFlex) {
+                        setFlexInputs((prev) => ({
+                          ...prev,
+                          [calcFlexFuel]: { ...prev[calcFlexFuel], consumption: val },
+                        }));
+                      }
                     }}
                     placeholder="0,0"
                   />
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Outros Custos Fixos Mensais (Seguro, IPVA...)</label>
+              {vehicleCostDefaults && (
+                <div className="space-y-2 p-3.5 rounded-2xl bg-gray-50 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className={vehicleCostDefaults.isEstimatedDepreciation ? 'space-y-1.5' : 'space-y-1.5 sm:col-span-2'}>
+                      <label
+                        htmlFor="calc-vehicle-cost"
+                        className="text-sm font-medium text-gray-700 dark:text-gray-300"
+                      >
+                        {vehicleCostDefaults.fieldLabel}
+                      </label>
+                      <Input
+                        id="calc-vehicle-cost"
+                        type="text"
+                        inputMode="decimal"
+                        data-testid="calc-vehicle-cost-input"
+                        value={calcVehicleCost}
+                        onChange={(e) => {
+                          setCalcVehicleCost(formatCurrencyInput(e.target.value));
+                          setCalcVehicleCostManuallyEdited(true);
+                        }}
+                        placeholder="R$ 0,00"
+                      />
+                    </div>
+
+                    {vehicleCostDefaults.isEstimatedDepreciation && (
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="calc-depreciation-percent"
+                          className="text-sm font-medium text-gray-700 dark:text-gray-300"
+                        >
+                          Depreciação mensal (%)
+                        </label>
+                        <Input
+                          id="calc-depreciation-percent"
+                          type="text"
+                          inputMode="decimal"
+                          data-testid="calc-depreciation-percent-input"
+                          value={calcDepreciationPercent}
+                          onChange={(e) => {
+                            const val = e.target.value.replace(/[^0-9,]/g, '');
+                            setCalcDepreciationPercent(val);
+                            setCalcVehicleCostManuallyEdited(false);
+                            if (selectedCalcVehicle) {
+                              const updated = resolveVehicleCostDefaults(
+                                selectedCalcVehicle,
+                                calcMode,
+                                parsePercentInput(val),
+                              );
+                              setCalcVehicleCost(formatCurrency(updated.periodValue));
+                            }
+                          }}
+                          placeholder="1"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-snug text-gray-500 dark:text-gray-400">
+                    {vehicleCostDefaults.helperText}
+                  </p>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="calc-maintenance-reserve"
+                  className="text-sm font-medium text-gray-700 dark:text-gray-300"
+                >
+                  Reserva de manutenção (R$/km)
+                </label>
                 <Input
+                  id="calc-maintenance-reserve"
                   type="text"
                   inputMode="decimal"
+                  data-testid="calc-maintenance-reserve-input"
+                  value={calcMaintenanceReserve}
+                  onChange={(e) => setCalcMaintenanceReserve(formatCurrencyInput(e.target.value))}
+                  placeholder="R$ 0,00"
+                />
+                <p className="text-[11px] leading-snug text-gray-500 dark:text-gray-400">
+                  Reserva por km para pneus, óleo, freios e revisões. Altere para recalcular na hora.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="calc-other-fixed"
+                  className="text-sm font-medium text-gray-700 dark:text-gray-300"
+                >
+                  Outros custos fixos (mensal — seguro, IPVA...)
+                </label>
+                <Input
+                  id="calc-other-fixed"
+                  type="text"
+                  inputMode="decimal"
+                  data-testid="calc-other-fixed-input"
                   value={calcOtherFixed}
                   onChange={(e) => setCalcOtherFixed(formatCurrencyInput(e.target.value))}
                   placeholder="R$ 0,00"
                 />
+                <p className="text-[11px] leading-snug text-gray-500 dark:text-gray-400">
+                  {calcMode === 'weekly'
+                    ? `Rateio semanal (7/30): ${formatCurrency(calculatorResults?.otherFixedPeriod || 0)}`
+                    : 'Valor mensal integral incluído nos custos fixos do período.'}
+                </p>
               </div>
             </div>
 
@@ -503,39 +825,74 @@ export function CalculadoraGanhos({
                 </div>
               ) : calculatorResults && (
                 <div className="space-y-6">
-                  <div className="text-center">
-                    <p className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">Valor Mínimo por KM</p>
-                    <h4 className="text-4xl font-black text-emerald-600 dark:text-emerald-400">
-                      R$ {calculatorResults.minPricePerKm.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </h4>
-                    <p className="text-xs text-gray-500 mt-2 italic">Aceite corridas acima deste valor para atingir sua meta.</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div
+                      data-testid="break-even-card"
+                      className="text-center p-4 rounded-2xl bg-white dark:bg-gray-900 border border-amber-200 dark:border-amber-900/50"
+                    >
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-1">
+                        Custo de equilíbrio por km
+                      </p>
+                      <h4 className="text-3xl font-black text-amber-600 dark:text-amber-400">
+                        R$ {calculatorResults.breakEvenPricePerKm.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </h4>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5 leading-snug">
+                        Abaixo deste valor por km você paga para trabalhar (cobre custos, sem lucro).
+                      </p>
+                    </div>
+
+                    <div
+                      data-testid="target-price-card"
+                      className="text-center p-4 rounded-2xl bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-900/50"
+                    >
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 mb-1">
+                        Preço-alvo por km
+                      </p>
+                      <h4 className="text-3xl font-black text-emerald-600 dark:text-emerald-400">
+                        R$ {calculatorResults.targetPricePerKm.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </h4>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1.5 leading-snug">
+                        Valor mínimo por km para cobrir custos e atingir sua meta de lucro.
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="space-y-3 pt-6 border-t border-gray-200 dark:border-gray-700">
+                  <div className="space-y-3 pt-4 border-t border-gray-200 dark:border-gray-700">
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-500">KM Total / {calcMode === 'weekly' ? 'Semana' : 'Mês'}</span>
                       <span className="font-semibold">{Math.round(calculatorResults.totalKm).toLocaleString('pt-BR')} KM</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-500">
-                        {isCalcVehicleElectric ? 'Custo Energia' : 'Custo Combustível'} / {calcMode === 'weekly' ? 'Semana' : 'Mês'}
+                        {isCalcVehicleElectric
+                          ? 'Custo Energia'
+                          : isCalcVehicleFlex
+                            ? `Custo ${calcFlexFuel === 'etanol' ? 'Etanol' : 'Gasolina'}`
+                            : 'Custo Combustível'}{' '}
+                        / {calcMode === 'weekly' ? 'Semana' : 'Mês'}
                       </span>
                       <span className="font-semibold text-red-500">R$ {calculatorResults.fuelCost.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>
-                    {!calculatorResults.isRented && (
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-500">
+                        Reserva Manutenção ({formatCurrency(calculatorResults.maintenanceCostPerKm)}/km)
+                      </span>
+                      <span className="font-semibold text-red-500">R$ {calculatorResults.maintenanceCost.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                    </div>
+                    {vehicleCostDefaults && (
                       <div className="flex justify-between text-sm">
-                        <span className="text-gray-500">Reserva Manutenção / {calcMode === 'weekly' ? 'Semana' : 'Mês'}</span>
-                        <span className="font-semibold text-red-500">R$ {calculatorResults.maintenanceCost.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                        <span className="text-gray-500">{vehicleCostDefaults.resultLabel}</span>
+                        <span className="font-semibold text-red-500">
+                          R$ {calculatorResults.vehicleCostPeriod.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
                       </div>
                     )}
                     <div className="flex justify-between text-sm">
-                      <span className="text-gray-500">Custos Fixos / {calcMode === 'weekly' ? 'Semana' : 'Mês'}</span>
-                      <span className="font-semibold text-red-500">R$ {calculatorResults.fixedCost.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                    </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-500">Consumo Médio</span>
-                      <span className="font-semibold text-gray-700 dark:text-gray-300">
-                        {Number(calcConsumption.replace(',', '.')).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {isCalcVehicleElectric ? 'KM/kWh' : 'KM/L'}
+                      <span className="text-gray-500">
+                        Outros Custos Fixos / {calcMode === 'weekly' ? 'Semana (7/30)' : 'Mês'}
+                      </span>
+                      <span className="font-semibold text-red-500">
+                        R$ {calculatorResults.otherFixedPeriod.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className="pt-3 flex justify-between text-base font-bold border-t border-dashed border-gray-300 dark:border-gray-600">
@@ -728,17 +1085,11 @@ export function CalculadoraGanhos({
               // 3. Eficiência
               const realRevKm = realKM > 0 ? realGross / realKM : 0;
 
-              // 4. Custos
-              const fuelCostPerKm = goal.consumption > 0 ? goal.fuel_price / goal.consumption : 0;
-              const realFuelCost = realKM * fuelCostPerKm;
-              
-              const isRented = vehicle?.type === 'rented';
-              const maintReservePerKm = isRented ? 0 : (vehicle?.maintenance_reserve || 0.15);
-              const realMaintCost = realKM * maintReservePerKm;
-
-              const monthlyFixed = (isRented ? (vehicle?.contract_value || 0) : 0) + (goal.other_fixed || 0);
-              const isMonthly = goal.mode === 'monthly';
-              const periodFixedCost = isMonthly ? monthlyFixed : (monthlyFixed / 30) * 7;
+              // 4. Custos (usa snapshot salvo na ativação da meta)
+              const trackingCosts = resolveGoalSnapshotTrackingCosts(goal, vehicle);
+              const realFuelCost = realKM * trackingCosts.fuelCostPerKm;
+              const realMaintCost = realKM * trackingCosts.maintenanceReservePerKm;
+              const periodFixedCost = trackingCosts.periodFixedCost;
 
               const realOtherExpenses = periodTransactions.filter(l => {
                 if (l.tipo !== 'despesa') return false;
@@ -906,7 +1257,9 @@ export function CalculadoraGanhos({
                       <div className="pt-2 flex flex-wrap gap-x-4 gap-y-2 text-[9px] text-gray-400 font-bold border-t border-dashed border-gray-100 dark:border-gray-800">
                         <div className="flex items-center gap-1">
                           <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                          <span>Mínimo: {formatCurrency(goal.min_price_per_km)}/km</span>
+                          <span>
+                            Equilíbrio: {formatCurrency(trackingCosts.breakEvenPricePerKm)}/km • Alvo: {formatCurrency(goal.min_price_per_km)}/km
+                          </span>
                         </div>
                         <div className="flex items-center gap-1">
                           <Clock className="h-3 w-3 text-indigo-400" />
@@ -1033,19 +1386,14 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
   const realKM = periodTransactions.reduce((acc, l) => acc + Number(l.km_rodados || 0), 0);
   const realRevKm = realKM > 0 ? realGross / realKM : 0;
   
-  const fuelCostPerKm = goal.consumption > 0 ? goal.fuel_price / goal.consumption : 0;
-  const isRented = vehicle?.type === 'rented';
-  const maintReservePerKm = isRented ? 0 : (vehicle?.maintenance_reserve || 0.15);
-  const monthlyFixed = (isRented ? (vehicle?.contract_value || 0) : 0) + (goal.other_fixed || 0);
-  const isMonthly = goal.mode === 'monthly';
-  const periodFixedCost = isMonthly ? monthlyFixed : (monthlyFixed / 30) * 7;
+  const trackingCosts = resolveGoalSnapshotTrackingCosts(goal, vehicle);
   const realOtherExpenses = periodTransactions.filter(l => {
     if (l.tipo !== 'despesa') return false;
     const catName = l.categorias?.nome?.toLowerCase() || '';
     return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
   }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
-  const realTotalCost = (realKM * fuelCostPerKm) + (realKM * maintReservePerKm) + periodFixedCost + realOtherExpenses;
+  const realTotalCost = (realKM * trackingCosts.fuelCostPerKm) + (realKM * trackingCosts.maintenanceReservePerKm) + trackingCosts.periodFixedCost + realOtherExpenses;
   
   const metaGross = goal.total_revenue_needed;
   const metaKM = goal.km_per_day * goal.days_per_week;
@@ -1186,7 +1534,9 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
           <div className="pt-2 flex flex-wrap gap-x-4 gap-y-2 text-[9px] text-gray-400 font-bold border-t border-dashed border-gray-100 dark:border-gray-800">
             <div className="flex items-center gap-1">
               <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-              <span>Mínimo: {formatCurrency(goal.min_price_per_km)}/km</span>
+              <span>
+                Equilíbrio: {formatCurrency(trackingCosts.breakEvenPricePerKm)}/km • Alvo: {formatCurrency(goal.min_price_per_km)}/km
+              </span>
             </div>
             <div className="flex items-center gap-1">
               <Clock className="h-3 w-3 text-gray-400" />

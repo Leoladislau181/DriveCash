@@ -302,5 +302,11 @@ export interface CalculatorGoal {
   start_date: string;
   end_date: string;
   created_at: string;
+  ownership_type_snapshot?: VehicleOwnershipType;
+  vehicle_cost_period?: number;
+  depreciation_percent?: number;
+  maintenance_reserve_per_km?: number;
+  break_even_price_per_km?: number;
+  fuel_type_simulated?: Exclude<FuelType, 'flex'>;
   vehicles?: Vehicle;
 }

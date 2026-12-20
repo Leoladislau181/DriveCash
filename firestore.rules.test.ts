@@ -934,3 +934,171 @@ describe('Phase 2 real-app writes vs Firestore rules (current vs pre-Phase-2)', 
     expect(evaluateVehicleWrite(rulesText, 'create', 'v_bad_2', ownerAuth, { ...badVehBase, installments_paid: 1, installments_total: 12.5 }).allowed).toBe(false);
   });
 });
+
+function evaluateCalculatorGoalWrite(
+  rulesSource: string,
+  op: 'create' | 'update',
+  goalId: string,
+  auth: RuleAuth,
+  incoming: Record<string, unknown>,
+  docs: MockDocs,
+  existing?: Record<string, unknown>,
+): { allowed: boolean; reason?: string } {
+  if (!auth || !auth.email_verified) return { allowed: false, reason: 'unverified' };
+  if (!isValidIdValue(goalId)) return { allowed: false, reason: 'invalid_doc_id' };
+
+  const fn = getFunctionBody(rulesSource, 'isValidCalculatorGoal');
+  const match = getMatchBody(rulesSource, 'match /calculator_goals/{goalId}', 'match /support_tickets/');
+  const required = extractList(fn, 'data.keys().hasAll(');
+  const allowed = extractList(fn, 'data.keys().hasOnly(');
+  const keys = Object.keys(incoming);
+
+  if (!hasAllKeys(keys, required)) return { allowed: false, reason: 'missing_required' };
+  if (!hasOnlyKeys(keys, allowed)) return { allowed: false, reason: `extra_field:${keys.filter((k) => !allowed.includes(k)).join(',')}` };
+  if (!isValidIdValue(incoming.user_id) || !isValidIdValue(incoming.vehicle_id)) return { allowed: false, reason: 'invalid_id' };
+  if (!['weekly', 'monthly'].includes(String(incoming.mode))) return { allowed: false, reason: 'invalid_mode' };
+  const nonNegNumbers = [
+    'days_per_week',
+    'km_per_day',
+    'fuel_price',
+    'consumption',
+    'other_fixed',
+    'min_price_per_km',
+    'total_revenue_needed',
+    'daily_gross_target',
+  ];
+  for (const field of nonNegNumbers) {
+    if (typeof incoming[field] !== 'number' || (incoming[field] as number) < 0) {
+      return { allowed: false, reason: `invalid_${field}` };
+    }
+  }
+  if (typeof incoming.profit_goal !== 'number') return { allowed: false, reason: 'invalid_profit_goal' };
+  if (typeof incoming.start_date !== 'string' || incoming.start_date.length < 8 || incoming.start_date.length > 20) {
+    return { allowed: false, reason: 'invalid_start_date' };
+  }
+  if (typeof incoming.end_date !== 'string' || incoming.end_date.length < 8 || incoming.end_date.length > 20) {
+    return { allowed: false, reason: 'invalid_end_date' };
+  }
+  if ('ownership_type_snapshot' in incoming && incoming.ownership_type_snapshot !== null && !['paid_off', 'financed', 'rented'].includes(String(incoming.ownership_type_snapshot))) {
+    return { allowed: false, reason: 'invalid_ownership_type_snapshot' };
+  }
+  for (const optNonNeg of ['vehicle_cost_period', 'maintenance_reserve_per_km', 'break_even_price_per_km']) {
+    if (optNonNeg in incoming && incoming[optNonNeg] !== null && (typeof incoming[optNonNeg] !== 'number' || (incoming[optNonNeg] as number) < 0)) {
+      return { allowed: false, reason: `invalid_${optNonNeg}` };
+    }
+  }
+  if ('depreciation_percent' in incoming && incoming.depreciation_percent !== null && (typeof incoming.depreciation_percent !== 'number' || (incoming.depreciation_percent as number) < 0 || (incoming.depreciation_percent as number) > 100)) {
+    return { allowed: false, reason: 'invalid_depreciation_percent' };
+  }
+  if ('fuel_type_simulated' in incoming && incoming.fuel_type_simulated !== null && !['gasolina', 'etanol', 'diesel', 'gnv', 'eletrico'].includes(String(incoming.fuel_type_simulated))) {
+    return { allowed: false, reason: 'invalid_fuel_type_simulated' };
+  }
+  if (!isTimestampValue(incoming.createdAt) || !isTimestampValue(incoming.updatedAt)) {
+    return { allowed: false, reason: 'invalid_timestamps' };
+  }
+
+  const vehDoc = docs[`vehicles/${String(incoming.vehicle_id)}`];
+  if (!vehDoc || vehDoc.user_id !== auth.uid) return { allowed: false, reason: 'vehicle_owner_mismatch' };
+
+  if (op === 'create') {
+    if (incoming.createdAt !== SERVER_TIMESTAMP || incoming.updatedAt !== SERVER_TIMESTAMP) return { allowed: false, reason: 'create_timestamp_must_be_request_time' };
+    if (incoming.user_id !== auth.uid) return { allowed: false, reason: 'owner_mismatch' };
+    return { allowed: true };
+  }
+
+  if (!existing) return { allowed: false, reason: 'missing_existing' };
+  if (incoming.createdAt !== existing.createdAt || incoming.updatedAt !== SERVER_TIMESTAMP) return { allowed: false, reason: 'update_timestamp_mismatch' };
+  if (incoming.user_id !== existing.user_id) return { allowed: false, reason: 'immutable_user_id' };
+  if (existing.user_id !== auth.uid) return { allowed: false, reason: 'owner_mismatch' };
+  const updateAllowed = extractList(match, 'affectedKeys().hasOnly(');
+  const affected = getAffectedKeys(existing, incoming);
+  if (!hasOnlyKeys(affected, updateAllowed)) {
+    return { allowed: false, reason: `disallowed_update_keys:${affected.filter((k) => !updateAllowed.includes(k)).join(',')}` };
+  }
+  return { allowed: true };
+}
+
+describe('CalculatorGoal snapshot fields in Firestore rules & blueprint', () => {
+  const snapshotFields = [
+    'ownership_type_snapshot',
+    'vehicle_cost_period',
+    'depreciation_percent',
+    'maintenance_reserve_per_km',
+    'break_even_price_per_km',
+    'fuel_type_simulated',
+  ];
+  const ownerAuth: RuleAuth = { uid: 'user_1', email: 'driver@example.com', email_verified: true };
+  const otherAuth: RuleAuth = { uid: 'user_2', email: 'other@example.com', email_verified: true };
+  const unverifiedAuth: RuleAuth = { uid: 'user_1', email: 'driver@example.com', email_verified: false };
+  const baseDocs: MockDocs = {
+    'vehicles/veh_1': { user_id: 'user_1' },
+    'vehicles/veh_other': { user_id: 'user_2' },
+  };
+  const baseGoalPayload: Record<string, unknown> = {
+    user_id: 'user_1',
+    vehicle_id: 'veh_1',
+    mode: 'weekly',
+    days_per_week: 5,
+    km_per_day: 100,
+    profit_goal: 500,
+    fuel_price: 6.2,
+    consumption: 12,
+    other_fixed: 300,
+    min_price_per_km: 2.49,
+    total_revenue_needed: 1245,
+    daily_gross_target: 249,
+    start_date: '2026-12-20',
+    end_date: '2026-12-26',
+    createdAt: SERVER_TIMESTAMP,
+    updatedAt: SERVER_TIMESTAMP,
+  };
+
+  it('declares all 6 optional snapshot fields in blueprint, validator, and update affectedKeys', () => {
+    const fn = getFunctionBody(rulesText, 'isValidCalculatorGoal');
+    const match = getMatchBody(rulesText, 'match /calculator_goals/{goalId}', 'match /support_tickets/');
+    for (const field of snapshotFields) {
+      expect(blueprint.entities.CalculatorGoal.properties[field]).toBeDefined();
+      expect(fn).toContain(`'${field}'`);
+      expect(match).toContain(`'${field}'`);
+    }
+  });
+
+  it('accepts legacy goals without snapshot fields and new goals with valid snapshot fields', () => {
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g_legacy', ownerAuth, baseGoalPayload, baseDocs)).toEqual({ allowed: true });
+
+    const withSnapshot = {
+      ...baseGoalPayload,
+      ownership_type_snapshot: 'paid_off',
+      vehicle_cost_period: 140,
+      depreciation_percent: 1,
+      maintenance_reserve_per_km: 0.15,
+      break_even_price_per_km: 1.49,
+      fuel_type_simulated: 'etanol',
+    };
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g_snap', ownerAuth, withSnapshot, baseDocs)).toEqual({ allowed: true });
+  });
+
+  it('rejects out-of-range numbers, invalid enums, extra fields, cross-user writes, and unverified emails', () => {
+    const base = {
+      ...baseGoalPayload,
+      ownership_type_snapshot: 'paid_off',
+      vehicle_cost_period: 140,
+      depreciation_percent: 1,
+      maintenance_reserve_per_km: 0.15,
+      break_even_price_per_km: 1.49,
+      fuel_type_simulated: 'gasolina',
+    };
+
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g1', ownerAuth, { ...base, depreciation_percent: -1 }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g2', ownerAuth, { ...base, depreciation_percent: 101 }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g3', ownerAuth, { ...base, vehicle_cost_period: -10 }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g4', ownerAuth, { ...base, maintenance_reserve_per_km: -0.05 }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g5', ownerAuth, { ...base, break_even_price_per_km: -1 }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g6', ownerAuth, { ...base, ownership_type_snapshot: 'leased' }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g7', ownerAuth, { ...base, fuel_type_simulated: 'flex' }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g8', ownerAuth, { ...base, extra_field: 1 }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g9', otherAuth, base, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g10', ownerAuth, { ...base, vehicle_id: 'veh_other' }, baseDocs).allowed).toBe(false);
+    expect(evaluateCalculatorGoalWrite(rulesText, 'create', 'g11', unverifiedAuth, base, baseDocs).allowed).toBe(false);
+  });
+});

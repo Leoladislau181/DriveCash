@@ -228,6 +228,12 @@
         "daily_gross_target": { "type": "number" },
         "start_date": { "type": "string", "maxLength": 20 },
         "end_date": { "type": "string", "maxLength": 20 },
+        "ownership_type_snapshot": { "type": "string", "enum": ["paid_off", "financed", "rented"] },
+        "vehicle_cost_period": { "type": "number" },
+        "depreciation_percent": { "type": "number" },
+        "maintenance_reserve_per_km": { "type": "number" },
+        "break_even_price_per_km": { "type": "number" },
+        "fuel_type_simulated": { "type": "string", "enum": ["gasolina", "etanol", "diesel", "gnv", "eletrico"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
