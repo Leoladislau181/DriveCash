@@ -184,7 +184,12 @@ describe('Lancamentos financing installment edit revert/confirm', () => {
     // 1) Confirm via edit (12 -> 13)
     const { unmount: unmount1 } = renderLancamentos(makeVehicle(12), makeInstallment('planned'));
     openEditForm();
-    fireEvent.click(screen.getByTestId('lancamento-status-realized'));
+    const toggle1 = screen.getByTestId('lancamento-status-toggle');
+    expect(toggle1.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle1.textContent).toContain('Previsto');
+    fireEvent.click(toggle1);
+    expect(toggle1.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle1.textContent).toContain('Realizado');
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar Lançamento' }));
 
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
@@ -199,7 +204,10 @@ describe('Lancamentos financing installment edit revert/confirm', () => {
     batchUpdateMock.mockClear();
     const { unmount: unmount2 } = renderLancamentos(makeVehicle(13), makeInstallment('realized'));
     openEditForm();
-    fireEvent.click(screen.getByTestId('lancamento-status-planned'));
+    const toggle2 = screen.getByTestId('lancamento-status-toggle');
+    expect(toggle2.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle2);
+    expect(toggle2.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar Lançamento' }));
 
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
@@ -214,7 +222,7 @@ describe('Lancamentos financing installment edit revert/confirm', () => {
     batchUpdateMock.mockClear();
     renderLancamentos(makeVehicle(12), makeInstallment('planned'));
     openEditForm();
-    fireEvent.click(screen.getByTestId('lancamento-status-realized'));
+    fireEvent.click(screen.getByTestId('lancamento-status-toggle'));
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar Lançamento' }));
 
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
@@ -227,7 +235,7 @@ describe('Lancamentos financing installment edit revert/confirm', () => {
   it('never decrements below zero when reverting with installments_paid === 0', async () => {
     renderLancamentos(makeVehicle(0), makeInstallment('realized'));
     openEditForm();
-    fireEvent.click(screen.getByTestId('lancamento-status-planned'));
+    fireEvent.click(screen.getByTestId('lancamento-status-toggle'));
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar Lançamento' }));
 
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
@@ -252,7 +260,7 @@ describe('Lancamentos financing installment edit revert/confirm', () => {
     // Revert offline via edit (13 -> 12)
     renderLancamentos(baseVehicle, baseEntry);
     openEditForm();
-    fireEvent.click(screen.getByTestId('lancamento-status-planned'));
+    fireEvent.click(screen.getByTestId('lancamento-status-toggle'));
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar Lançamento' }));
 
     await waitFor(async () => {

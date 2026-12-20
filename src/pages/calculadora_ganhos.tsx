@@ -347,6 +347,7 @@ export function CalculadoraGanhos({
   };
 
   const lastAutoFillKeyRef = useRef<string | null>(null);
+  const prevVehicleIdRef = useRef<string | null>(null);
 
   // Auto-pull vehicle analysis when vehicle or its active goal changes
   useEffect(() => {
@@ -372,9 +373,15 @@ export function CalculadoraGanhos({
     if (lastAutoFillKeyRef.current === autoFillKey) {
       return;
     }
+    const isVehicleSwitch = prevVehicleIdRef.current !== null && prevVehicleIdRef.current !== calcVehicleId;
+    prevVehicleIdRef.current = calcVehicleId;
     lastAutoFillKeyRef.current = autoFillKey;
 
-    const targetMode: CalcMode = lastActiveGoal ? lastActiveGoal.mode : calcMode;
+    const targetMode: CalcMode = isVehicleSwitch
+      ? calcMode
+      : lastActiveGoal
+        ? lastActiveGoal.mode
+        : calcMode;
     const depPercentNum =
       lastActiveGoal?.depreciation_percent !== undefined
         ? lastActiveGoal.depreciation_percent
@@ -457,7 +464,11 @@ export function CalculadoraGanhos({
       }
     }
 
-    if (lastActiveGoal) {
+    if (isVehicleSwitch) {
+      // Keep user's simulation parameters (mode, days, km, profit goal, other fixed costs)
+      setCalcVehicleCost(formatCurrency(defaults.periodValue));
+      setCalcMaintenanceReserve(formatCurrency(defaults.defaultMaintenanceReservePerKm));
+    } else if (lastActiveGoal) {
       setCalcMode(lastActiveGoal.mode);
       setCalcDaysPerWeek(lastActiveGoal.days_per_week.toString().replace('.', ','));
       setCalcKmPerDay(lastActiveGoal.km_per_day.toString().replace('.', ','));

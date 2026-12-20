@@ -767,9 +767,10 @@ describe('Dashboard compact Operacional and Final result', () => {
     expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
   });
 
-  it('shows compact Operacional/Final strip inside Saldo card when ownership cost exists and keeps Saldo atual untouched by depreciation', () => {
+  it('shows compact Operacional/Final strip inside Saldo card when ownership cost exists, keeps EXTRATO in its own non-overlapping footer row, and opens/closes help modal without navigating', () => {
     const now = new Date();
     const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const onNavigate = vi.fn();
     const paidOffVehicles: Vehicle[] = [
       {
         ...vehicles[0],
@@ -793,6 +794,7 @@ describe('Dashboard compact Operacional and Final result', () => {
           workShifts={workShifts}
           calculatorGoals={[]}
           refetch={vi.fn()}
+          onNavigate={onNavigate}
         />
       </FeatureProvider>,
     );
@@ -806,7 +808,53 @@ describe('Dashboard compact Operacional and Final result', () => {
     expect(ownershipStrip.textContent).toContain('2.000,00');
     expect(ownershipStrip.textContent).toContain('Final:');
     expect(ownershipStrip.textContent).toContain('1.500,00');
-    expect(ownershipStrip.textContent).toContain('500,00');
+
+    // EXTRATO sits in a dedicated non-absolute footer row separate from the badges
+    const extratoFooter = screen.getByTestId('saldo-extrato-footer');
+    expect(extratoFooter.textContent).toContain('Extrato');
+    expect(extratoFooter.className).not.toContain('absolute');
+    expect(extratoFooter.contains(ownershipStrip)).toBe(false);
+    expect(ownershipStrip.contains(extratoFooter)).toBe(false);
+    expect(Array.from(saldoCard.children).indexOf(extratoFooter)).toBeGreaterThan(0);
+
+    // Explanatory text moved out of card face into help modal
+    expect(screen.queryByTestId('saldo-help-dialog')).toBeNull();
+    fireEvent.click(screen.getByTestId('saldo-help-button'));
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    const helpDialog = screen.getByTestId('saldo-help-dialog');
+    expect(helpDialog.textContent).toContain('Saldo atual');
+    expect(helpDialog.textContent).toContain('Previsto do mês');
+    expect(helpDialog.textContent).toContain('Operacional');
+    expect(helpDialog.textContent).toContain('Final');
+    expect(helpDialog.textContent).toContain('500,00');
+
+    // Closing the help modal does not navigate to extrato
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    expect(screen.queryByTestId('saldo-help-dialog')).toBeNull();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps EXTRATO in its own non-overlapping footer row even without ownership cost', () => {
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={vehicles}
+          categorias={categorias}
+          lancamentos={[]}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    const extratoFooter = screen.getByTestId('saldo-extrato-footer');
+    expect(extratoFooter.textContent).toContain('Extrato');
+    expect(extratoFooter.className).not.toContain('absolute');
+    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
   });
 });
 

@@ -363,4 +363,76 @@ describe('CalculadoraGanhos goals', () => {
     expect(typeof payload.vehicle_cost_period).toBe('number');
     expect(typeof payload.break_even_price_per_km).toBe('number');
   });
+
+  it('preserves days, km, profit goal, and other fixed costs when switching vehicles while updating vehicle-derived fields', async () => {
+    const rentedVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-rent-switch',
+      name: 'Kwid Alugado',
+      plate: 'ALU-1111',
+      type: 'rented',
+      ownership_type: 'rented',
+      contract_value: 700,
+      rental_billing_period: 'weekly',
+      maintenance_reserve: 0,
+    };
+
+    const financedVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-fin-switch',
+      name: 'HB20 Financiado',
+      plate: 'FIN-2222',
+      type: 'own',
+      ownership_type: 'financed',
+      installment_value: 1500,
+      maintenance_reserve: 0.2,
+    };
+
+    render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[rentedVehicle, financedVehicle]}
+        lancamentos={[]}
+        onBack={() => {}}
+        onBackToHome={() => {}}
+      />,
+    );
+
+    await screen.findByTestId('calc-vehicle-cost-input');
+
+    const daysLabel = screen.getByText(/Dias de Trabalho \/ Semana/i);
+    const daysInput = daysLabel.parentElement!.querySelector('input') as HTMLInputElement;
+    const kmLabel = screen.getByText(/Meta KM \/ Dia/i);
+    const kmInput = kmLabel.parentElement!.querySelector('input') as HTMLInputElement;
+    const profitLabel = screen.getByText(/Meta de Lucro Líquido \/ Semana/i);
+    const profitInput = profitLabel.parentElement!.querySelector('input') as HTMLInputElement;
+    const otherFixedInput = screen.getByTestId('calc-other-fixed-input') as HTMLInputElement;
+    const vehicleCostInput = screen.getByTestId('calc-vehicle-cost-input') as HTMLInputElement;
+    const reserveInput = screen.getByTestId('calc-maintenance-reserve-input') as HTMLInputElement;
+
+    // Enter custom simulation values on rented vehicle
+    fireEvent.change(daysInput, { target: { value: '6' } });
+    fireEvent.change(kmInput, { target: { value: '240' } });
+    fireEvent.change(profitInput, { target: { value: '180000' } });
+    fireEvent.change(otherFixedInput, { target: { value: '12500' } });
+
+    expect(vehicleCostInput.value).toContain('700,00');
+    expect(reserveInput.value).toContain('0,00');
+
+    // Switch to financed vehicle via CustomSelect
+    fireEvent.click(screen.getByText(/Kwid Alugado \(ALU-1111\)/));
+    fireEvent.click(screen.getByText(/HB20 Financiado \(FIN-2222\)/));
+
+    await waitFor(() => {
+      // Vehicle-derived fields updated
+      expect(vehicleCostInput.value).toContain('350,00');
+      expect(reserveInput.value).toContain('0,20');
+    });
+
+    // User-entered simulation inputs preserved
+    expect(daysInput.value).toBe('6');
+    expect(kmInput.value).toBe('240');
+    expect(profitInput.value).toContain('1.800,00');
+    expect(otherFixedInput.value).toContain('125,00');
+  });
 });

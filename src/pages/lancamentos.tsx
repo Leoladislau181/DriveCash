@@ -30,7 +30,7 @@ import {
   shouldIncrementPaidInstallmentOnConfirm,
   suggestStatusForDate,
 } from '@/lib/plannedTransactions';
-import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check, CheckCircle2, RotateCcw, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
@@ -101,6 +101,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   const [entryStatus, setEntryStatus] = useState<LancamentoStatus>('realized');
   const [isStatusManuallyEdited, setIsStatusManuallyEdited] = useState(false);
   const [observacao, setObservacao] = useState('');
+  const [showObservacao, setShowObservacao] = useState(false);
+  const [isCategoryManuallyEdited, setIsCategoryManuallyEdited] = useState(false);
+  const didAutoSelectVehicleRef = useRef(false);
   const [vehicleId, setVehicleId] = useState('');
   const useVehicle = vehicleId !== '';
   const [odometer, setOdometer] = useState('');
@@ -154,12 +157,13 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
   const mostUsedVehicleId = useMemo(() => getMostUsedVehicleId(vehicles, lancamentos), [vehicles, lancamentos]);
 
-  // Handle auto-selection of vehicle
+  // Handle auto-selection of vehicle once when opening a new entry
   useEffect(() => {
-    if (isFormOpen && !editingId && vehicles.length > 0) {
+    if (isFormOpen && !editingId && vehicles.length > 0 && !didAutoSelectVehicleRef.current && !vehicleId) {
+      didAutoSelectVehicleRef.current = true;
       setVehicleId(mostUsedVehicleId);
     }
-  }, [isFormOpen, editingId, vehicles, mostUsedVehicleId]);
+  }, [isFormOpen, editingId, vehicles, mostUsedVehicleId, vehicleId]);
 
   // Handle fuel type pre-selection and vehicle fuel type logic
   useEffect(() => {
@@ -492,18 +496,31 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   };
 
   const updateItem = (index: number, field: keyof LancamentoItem, value: string) => {
-    const newItems = [...items];
-    if (field === 'valorStr') {
-      newItems[index].valorStr = formatCurrencyInput(value);
-    } else {
-      newItems[index].categoriaId = value;
+    if (field === 'categoriaId') {
+      setIsCategoryManuallyEdited(true);
     }
-    setItems(newItems);
+    setItems((prev) =>
+      prev.map((item, idx) =>
+        idx === index
+          ? {
+              ...item,
+              [field]: field === 'valorStr' ? formatCurrencyInput(value) : value,
+            }
+          : item,
+      ),
+    );
   };
 
-  // Pre-fill last category used for the selected vehicle
+  // Pre-fill last category used for the selected vehicle only if user hasn't picked one manually
   useEffect(() => {
-    if (isFormOpen && !editingId && vehicleId && tipo !== 'pessoal' && lastProcessedVehicleRef.current !== vehicleId) {
+    if (
+      isFormOpen &&
+      !editingId &&
+      !isCategoryManuallyEdited &&
+      vehicleId &&
+      tipo !== 'pessoal' &&
+      lastProcessedVehicleRef.current !== vehicleId
+    ) {
       const lastEntryWithVehicle = lancamentos
         .filter(l => l.vehicle_id === vehicleId && (tipo === 'receita' ? l.tipo === 'receita' : l.tipo === 'despesa'))
         .sort((a, b) => {
@@ -533,13 +550,16 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       }
       lastProcessedVehicleRef.current = vehicleId;
     }
-  }, [vehicleId, isFormOpen, editingId, tipo, lancamentos, filteredCategorias, categorias, selectedVehicle]);
+  }, [vehicleId, isFormOpen, editingId, isCategoryManuallyEdited, tipo, lancamentos, filteredCategorias, categorias, selectedVehicle]);
 
-  // Reset ref when modal closes or type changes
+  // Reset refs when modal closes or type changes
   useEffect(() => {
     if (!isFormOpen) {
       lastProcessedVehicleRef.current = null;
+      didAutoSelectVehicleRef.current = false;
       setIsOdometerManuallyEdited(false);
+      setIsCategoryManuallyEdited(false);
+      setShowObservacao(false);
     }
   }, [isFormOpen, tipo]);
 
@@ -567,14 +587,20 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
   };
 
   const handleVehicleSelectionChange = (newVehicleId: string) => {
+    const prevVehicle = vehicles.find((v) => v.id === vehicleId);
+    const nextVehicle = vehicles.find((v) => v.id === newVehicleId);
+    const evChanged = isElectricVehicle(prevVehicle) !== isElectricVehicle(nextVehicle);
     setVehicleId(newVehicleId);
-    setOdometer('');
-    setIsOdometerManuallyEdited(false);
-    setChargeLocation('street');
-    setIsFreeCharge(false);
-    setEvKwhStr('');
-    if (isFreeCharge) {
-      setFirstItemValorStr('');
+    if (!isOdometerManuallyEdited) {
+      setOdometer('');
+    }
+    if (evChanged) {
+      setChargeLocation('street');
+      if (isFreeCharge) {
+        setIsFreeCharge(false);
+        setFirstItemValorStr('');
+      }
+      setEvKwhStr('');
     }
   };
 
@@ -1103,6 +1129,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       setEntryStatus('realized');
       setIsStatusManuallyEdited(false);
       setObservacao('');
+      setShowObservacao(false);
+      setIsCategoryManuallyEdited(false);
+      didAutoSelectVehicleRef.current = false;
       setVehicleId('');
       setOdometer('');
       setOdometroReceita('');
@@ -1133,7 +1162,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     setData(lancamento.data);
     setEntryStatus(resolveLancamentoStatus(lancamento));
     setIsStatusManuallyEdited(true);
+    setIsCategoryManuallyEdited(true);
     setObservacao(lancamento.observacao || '');
+    setShowObservacao(Boolean(lancamento.observacao?.trim()));
     setVehicleId(lancamento.vehicle_id || '');
     setOdometroReceita(lancamento.odometro_receita ? lancamento.odometro_receita.toString() : '');
     
@@ -2078,23 +2109,26 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         title={editingId ? 'Editar Lançamento' : 'Novo Lançamento'}
         className="max-w-2xl"
       >
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-3">
           {errorMsg && (
-            <div className="p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm rounded-lg border border-red-100 dark:border-red-800/50">
+            <div className="px-3 py-2 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs rounded-lg border border-red-100 dark:border-red-800/50">
               {errorMsg}
             </div>
           )}
-          
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo do Lançamento</label>
-              <div className="grid grid-cols-3 gap-2">
+
+          {/* Row 1: Tipo + Compact Thumbs Status Toggle */}
+          <div className="grid grid-cols-1 md:grid-cols-[1.3fr_0.9fr] gap-2.5 items-end">
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Tipo</label>
+              <div className={cn('grid gap-1.5', preferences.modulo_pessoal ? 'grid-cols-3' : 'grid-cols-2')}>
                 <Button
                   type="button"
                   variant={tipo === 'receita' ? 'default' : 'outline'}
                   className={cn(
-                    "h-10 text-xs font-bold uppercase tracking-wider",
-                    tipo === 'receita' ? "bg-[#10B981] hover:bg-[#059568] border-none text-white shadow-sm" : "border-gray-200 text-gray-500"
+                    'h-10 text-[11px] font-bold uppercase tracking-wide px-2',
+                    tipo === 'receita'
+                      ? 'bg-[#10B981] hover:bg-[#059568] border-none text-white shadow-sm'
+                      : 'border-gray-200 dark:border-gray-700 text-gray-500',
                   )}
                   onClick={() => setTipo('receita')}
                 >
@@ -2104,12 +2138,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   type="button"
                   variant={tipo === 'despesa' ? 'default' : 'outline'}
                   className={cn(
-                    "h-10 text-xs font-bold uppercase tracking-wider",
-                    tipo === 'despesa' ? "bg-[#EF4444] hover:bg-[#DC2626] border-none text-white shadow-sm" : "border-gray-200 text-gray-500"
+                    'h-10 text-[11px] font-bold uppercase tracking-wide px-2',
+                    tipo === 'despesa'
+                      ? 'bg-[#EF4444] hover:bg-[#DC2626] border-none text-white shadow-sm'
+                      : 'border-gray-200 dark:border-gray-700 text-gray-500',
                   )}
-                  onClick={() => {
-                    setTipo('despesa');
-                  }}
+                  onClick={() => setTipo('despesa')}
                 >
                   Despesa
                 </Button>
@@ -2118,535 +2152,590 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                     type="button"
                     variant={tipo === 'pessoal' ? 'default' : 'outline'}
                     className={cn(
-                      "h-10 text-xs font-bold uppercase tracking-wider",
-                      tipo === 'pessoal' ? "bg-blue-600 hover:bg-blue-700 border-none text-white shadow-sm" : "border-gray-200 text-gray-500"
+                      'h-10 text-[11px] font-bold uppercase tracking-wide px-2',
+                      tipo === 'pessoal'
+                        ? 'bg-blue-600 hover:bg-blue-700 border-none text-white shadow-sm'
+                        : 'border-gray-200 dark:border-gray-700 text-gray-500',
                     )}
-                    onClick={() => {
-                      setTipo('pessoal');
-                    }}
+                    onClick={() => setTipo('pessoal')}
                   >
                     Pessoal
                   </Button>
                 )}
               </div>
             </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data</label>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Situação</label>
+              <button
+                type="button"
+                data-testid="lancamento-status-toggle"
+                aria-pressed={entryStatus === 'realized'}
+                onClick={() => {
+                  setEntryStatus((prev) => (prev === 'realized' ? 'planned' : 'realized'));
+                  setIsStatusManuallyEdited(true);
+                }}
+                className={cn(
+                  'w-full h-10 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer',
+                  entryStatus === 'realized'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-400 dark:border-emerald-700 text-[#059568] dark:text-[#10B981]'
+                    : 'bg-gray-50 dark:bg-gray-800/70 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400',
+                )}
+              >
+                {entryStatus === 'realized' ? (
+                  <>
+                    <ThumbsUp className="h-4 w-4 text-[#059568] dark:text-[#10B981] shrink-0" aria-hidden="true" />
+                    <span>Já aconteceu</span>
+                    <span className="sr-only">Realizado</span>
+                  </>
+                ) : (
+                  <>
+                    <ThumbsDown className="h-4 w-4 text-gray-400 dark:text-gray-500 shrink-0" aria-hidden="true" />
+                    <span>Ainda vai acontecer</span>
+                    <span className="sr-only">Previsto</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Data + Veículo side by side */}
+          <div className="grid grid-cols-2 gap-2.5 items-end">
+            <div className="space-y-1">
+              <label htmlFor="lanc-entry-date" className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                Data
+              </label>
               <Input
+                id="lanc-entry-date"
                 type="date"
+                className="h-10 text-sm"
                 value={data}
                 onChange={(e) => {
                   const nextDate = e.target.value;
                   setData(nextDate);
-                  if (!editingId && !isStatusManuallyEdited && nextDate) {
+                  if (!editingId && nextDate) {
                     setEntryStatus(suggestStatusForDate(nextDate, format(new Date(), 'yyyy-MM-dd')));
                   }
                 }}
                 required
               />
             </div>
-          </div>
 
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Situação do lançamento</label>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                data-testid="lancamento-status-realized"
-                variant={entryStatus === 'realized' ? 'default' : 'outline'}
-                className={cn(
-                  'h-10 text-xs font-bold uppercase tracking-wider',
-                  entryStatus === 'realized'
-                    ? 'bg-gray-900 hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 border-none text-white'
-                    : 'border-gray-200 text-gray-500',
-                )}
-                onClick={() => {
-                  setEntryStatus('realized');
-                  setIsStatusManuallyEdited(true);
-                }}
-              >
-                Realizado
-              </Button>
-              <Button
-                type="button"
-                data-testid="lancamento-status-planned"
-                variant={entryStatus === 'planned' ? 'default' : 'outline'}
-                className={cn(
-                  'h-10 text-xs font-bold uppercase tracking-wider',
-                  entryStatus === 'planned'
-                    ? 'bg-amber-500 hover:bg-amber-600 border-none text-white'
-                    : 'border-gray-200 text-gray-500',
-                )}
-                onClick={() => {
-                  setEntryStatus('planned');
-                  setIsStatusManuallyEdited(true);
-                }}
-              >
-                Previsto
-              </Button>
-            </div>
-            {entryStatus === 'planned' && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                Lançamentos previstos não entram no saldo atual até você confirmar o pagamento ou recebimento.
-              </p>
-            )}
-          </div>
-
-          {tipo === 'pessoal' ? (
-            <div className="space-y-6 animate-in fade-in duration-300">
-               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 1 && (
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo</label>
-                    <CustomSelect
-                      value={vehicleId}
-                      onChange={setVehicleId}
-                      options={vehicles
-                        .filter(v => v.status === 'active' || v.id === vehicleId)
-                        .map(v => ({ value: v.id, label: `${v.name} - ${v.plate}` }))}
-                      placeholder="Selecione o veículo..."
-                    />
-                  </div>
-                )}
-                <div className={cn("space-y-2", vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length <= 1 && "md:col-span-2")}>
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Odômetro Final (KM)</label>
+            {tipo === 'pessoal' ? (
+              vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 1 ? (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Veículo</label>
+                  <CustomSelect
+                    value={vehicleId}
+                    onChange={handleVehicleSelectionChange}
+                    options={vehicles
+                      .filter(v => v.status === 'active' || v.id === vehicleId)
+                      .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))}
+                    placeholder="Selecione..."
+                    className="h-10 text-sm"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <label htmlFor="lanc-pessoal-odometer" className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                    Odômetro (km)
+                  </label>
                   <Input
+                    id="lanc-pessoal-odometer"
                     type="number"
                     inputMode="numeric"
                     placeholder="Ex: 50100"
                     value={odometer}
-                    onChange={(e) => setOdometer(e.target.value)}
+                    onChange={(e) => {
+                      setOdometer(e.target.value);
+                      setIsOdometerManuallyEdited(true);
+                    }}
+                    className="h-10 text-sm"
                     required
                   />
                 </div>
+              )
+            ) : vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 0 ? (
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Veículo</label>
+                <CustomSelect
+                  value={vehicleId}
+                  onChange={handleVehicleSelectionChange}
+                  options={[
+                    { value: '', label: 'Nenhum' },
+                    ...vehicles
+                      .filter(v => v.status === 'active' || v.id === vehicleId)
+                      .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
+                  ]}
+                  className="h-10 text-sm"
+                />
               </div>
+            ) : (
+              <div />
+            )}
+          </div>
 
-              {vehicleId && odometer && personalKmRodados > 0 && (
-                <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-100 dark:border-blue-800/50 space-y-2">
-                  <div className="flex justify-between text-sm">
-                    <span className="text-blue-700 dark:text-blue-300">Odômetro Anterior:</span>
-                    <span className="font-bold text-blue-900 dark:text-blue-100">{lastReferenceOdometer} km</span>
+          {tipo === 'pessoal' ? (
+            <div className="space-y-2.5">
+              {vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 1 && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
+                  <div className="min-w-0">
+                    <label htmlFor="lanc-pessoal-odometer-multi" className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                      Odômetro final (km)
+                    </label>
+                    {lastReferenceOdometer > 0 && (
+                      <span className="ml-2 text-[10px] text-gray-400 tabular-nums">Ant.: {lastReferenceOdometer} km</span>
+                    )}
                   </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-blue-700 dark:text-blue-300">Distância Percorrida:</span>
-                    <span className="font-bold text-blue-900 dark:text-blue-100">{Math.round(personalKmRodados).toLocaleString('pt-BR')} km</span>
-                  </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-blue-700 dark:text-blue-300">Custo Estimado:</span>
-                    <span className="font-bold text-blue-900 dark:text-blue-100">{formatCurrency(personalCalculatedValue)}</span>
-                  </div>
-                  <p className="text-[10px] text-blue-600 dark:text-blue-400 mt-2 italic">
-                    {isElectricSelected
-                      ? '* Cálculo baseado no consumo médio do veículo (km/kWh) e na última tarifa/taxa residencial.'
-                      : '* Cálculo baseado no consumo médio do veículo e no último preço de combustível registrado.'}
-                  </p>
+                  <Input
+                    id="lanc-pessoal-odometer-multi"
+                    type="number"
+                    inputMode="numeric"
+                    placeholder="Ex: 50100"
+                    value={odometer}
+                    onChange={(e) => {
+                      setOdometer(e.target.value);
+                      setIsOdometerManuallyEdited(true);
+                    }}
+                    className="w-28 h-8 text-sm text-right"
+                    required
+                  />
                 </div>
               )}
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Observação (Onde você foi?)</label>
+              {vehicleId && odometer && personalKmRodados > 0 && (
+                <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums">
+                  <span className="text-blue-700 dark:text-blue-300">
+                    Distância: <strong>{Math.round(personalKmRodados).toLocaleString('pt-BR')} km</strong>
+                  </span>
+                  <span className="text-blue-700 dark:text-blue-300">
+                    Custo est.: <strong>{formatCurrency(personalCalculatedValue)}</strong>
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Observação (Onde você foi?)</label>
                 <Input
                   type="text"
                   placeholder="Ex: Fui ao mercado / academia"
                   value={observacao}
                   onChange={(e) => setObservacao(e.target.value)}
+                  className="h-10 text-sm"
                 />
               </div>
             </div>
           ) : (
             <React.Fragment>
-              <div className="space-y-4">
-                {/* 2. Vehicles */}
-                {vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 0 && (
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Veículo (Opcional)</label>
-                    <CustomSelect 
-                      value={vehicleId} 
-                      onChange={handleVehicleSelectionChange}
-                      options={[
-                        { value: '', label: 'Nenhum veículo' },
-                        ...vehicles
-                          .filter(v => v.status === 'active' || v.id === vehicleId)
-                          .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
-                      ]}
-                    />
+              {/* Row 3: Categories + Values side by side */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Categoria e valor</label>
+                  <Button type="button" variant="outline" size="sm" onClick={addItem} className="h-7 px-2 gap-1 text-[11px]">
+                    <Plus className="h-3 w-3" /> Item
+                  </Button>
+                </div>
+
+                {items.map((item, index) => (
+                  <div
+                    key={index}
+                    className={cn(
+                      'grid gap-2 items-end',
+                      items.length > 1
+                        ? 'grid-cols-[1.2fr_0.8fr_auto]'
+                        : 'grid-cols-[1.2fr_0.8fr]',
+                    )}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <CustomSelect
+                        value={item.categoriaId}
+                        onChange={(val) => updateItem(index, 'categoriaId', val)}
+                        options={filteredCategorias.map(c => ({ value: c.id, label: c.nome }))}
+                        placeholder="Categoria..."
+                        className="h-10 text-sm"
+                        inline
+                      />
+                    </div>
+                    <div className="space-y-0.5 min-w-0">
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="R$ 0,00"
+                        value={isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && index === 0 ? formatCurrency(0) : item.valorStr}
+                        onChange={(e) => updateItem(index, 'valorStr', e.target.value)}
+                        disabled={isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && index === 0}
+                        className="h-10 text-sm font-semibold tabular-nums"
+                        required
+                      />
+                    </div>
+                    {items.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => removeItem(index)}
+                        className="h-10 w-10 text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 shrink-0"
+                        aria-label="Remover item"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
                   </div>
+                ))}
+
+                {isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                    Recarga gratuita marcada (R$ 0,00).
+                  </p>
+                )}
+                {isEvChargingEntry && chargeLocation === 'home' && (
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    Valor calculado automaticamente (kWh × tarifa residencial).
+                  </p>
                 )}
 
-                {/* 3. Odometer */}
-                {useVehicle && (
-                  <div className="space-y-4">
-                    {tipo === 'receita' ? (
-                      <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-100 dark:border-blue-800/50 space-y-2">
-                        <div className="flex justify-between items-center mb-1">
-                          <label className="text-sm font-medium text-blue-900 dark:text-blue-100">Odômetro Final (KM) - Opcional</label>
-                          {lastReferenceOdometer > 0 && (
-                            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
-                              Anterior: {lastReferenceOdometer} km
+                {items.length > 1 && (
+                  <div className="flex justify-between items-center px-3 py-1.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg border border-amber-100 dark:border-amber-800/50">
+                    <span className="text-xs font-semibold text-amber-900 dark:text-amber-100">Total</span>
+                    <span className="text-sm font-black text-amber-600 dark:text-amber-400 tabular-nums">{formatCurrency(totalValor)}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Row 4: Discreet single-line Odometer + conditional fuel/EV details */}
+              {useVehicle && (
+                <div className="space-y-2">
+                  {tipo === 'receita' ? (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-blue-50/60 dark:bg-blue-900/15 border border-blue-100/80 dark:border-blue-800/40">
+                      <div className="min-w-0">
+                        <label htmlFor="lanc-receita-odometer" className="text-xs font-medium text-blue-900 dark:text-blue-100">
+                          Odômetro (km)
+                        </label>
+                        {lastReferenceOdometer > 0 && (
+                          <span className="ml-1.5 text-[10px] text-blue-600/80 dark:text-blue-400 tabular-nums">
+                            Ant.: {lastReferenceOdometer}
+                          </span>
+                        )}
+                      </div>
+                      <Input
+                        id="lanc-receita-odometer"
+                        type="number"
+                        inputMode="numeric"
+                        placeholder="Opcional"
+                        value={odometroReceita}
+                        onChange={(e) => setOdometroReceita(e.target.value)}
+                        className="w-28 sm:w-32 h-8 text-sm text-right bg-white dark:bg-gray-900"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
+                        <div className="min-w-0">
+                          <label htmlFor="lanc-despesa-odometer" className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                            Odômetro (km){isOdometerRequired() ? ' *' : ''}
+                          </label>
+                          {lastExpenseReferenceOdometer > 0 && (
+                            <span className="ml-1.5 text-[10px] text-gray-500 dark:text-gray-400 tabular-nums">
+                              Atual: {lastExpenseReferenceOdometer.toLocaleString('pt-BR')}
                             </span>
                           )}
                         </div>
                         <Input
+                          id="lanc-despesa-odometer"
                           type="number"
                           inputMode="numeric"
-                          placeholder="Ex: 50100"
-                          value={odometroReceita}
-                          onChange={(e) => setOdometroReceita(e.target.value)}
-                          className="bg-white dark:bg-gray-900"
+                          placeholder={lastExpenseReferenceOdometer > 0 ? String(lastExpenseReferenceOdometer) : 'Opcional'}
+                          value={odometer}
+                          onChange={(e) => {
+                            setOdometer(e.target.value);
+                            setIsOdometerManuallyEdited(true);
+                          }}
+                          className="w-28 sm:w-32 h-8 text-sm text-right bg-white dark:bg-gray-900"
+                          required={useVehicle && tipo === 'despesa' && isOdometerRequired()}
                         />
-                        <p className="text-[10px] text-blue-600 dark:text-blue-400">Usado para calcular a quilometragem rodada desde o último registro.</p>
                       </div>
-                    ) : (
-                      <div className="grid grid-cols-1 gap-6 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-100 dark:border-gray-800">
-                        <div className="space-y-2">
-                          <div className="flex justify-between items-center gap-2">
-                            <label htmlFor="lanc-despesa-odometer" className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                              Odômetro Atual (KM) {isOdometerRequired() ? '*' : '(Opcional)'}
-                            </label>
-                            {lastExpenseReferenceOdometer > 0 && (
-                              <span className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-                                Atual: {lastExpenseReferenceOdometer.toLocaleString('pt-BR')} km
-                              </span>
-                            )}
-                          </div>
-                          <Input
-                            id="lanc-despesa-odometer"
-                            type="number"
-                            inputMode="numeric"
-                            placeholder={lastExpenseReferenceOdometer > 0 ? `Ex: ${lastExpenseReferenceOdometer}` : 'Ex: 50100'}
-                            value={odometer}
-                            onChange={(e) => {
-                              setOdometer(e.target.value);
-                              setIsOdometerManuallyEdited(true);
-                            }}
-                            required={useVehicle && tipo === 'despesa' && isOdometerRequired()}
-                          />
-                        </div>
 
-                        {isEvChargingEntry && (
-                          <div className="space-y-4 pt-2 border-t border-gray-200 dark:border-gray-700">
-                            <div className="space-y-2">
-                              <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Local da Recarga</label>
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => handleChargeLocationChange('street')}
-                                  className={cn(
-                                    'py-2 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer',
-                                    chargeLocation === 'street'
-                                      ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
-                                      : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
-                                  )}
-                                >
-                                  Na Rua (Eletroposto)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleChargeLocationChange('home')}
-                                  className={cn(
-                                    'py-2 px-3 rounded-lg text-sm font-medium border transition-colors cursor-pointer',
-                                    chargeLocation === 'home'
-                                      ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
-                                      : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
-                                  )}
-                                >
-                                  Em Casa
-                                </button>
+                      {isEvChargingEntry && (
+                        <div className="space-y-2 px-2.5 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleChargeLocationChange('street')}
+                              className={cn(
+                                'py-1.5 px-2 rounded-md text-xs font-medium border transition-colors cursor-pointer',
+                                chargeLocation === 'street'
+                                  ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
+                                  : 'bg-white border-gray-200 text-gray-600 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
+                              )}
+                            >
+                              Na Rua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChargeLocationChange('home')}
+                              className={cn(
+                                'py-1.5 px-2 rounded-md text-xs font-medium border transition-colors cursor-pointer',
+                                chargeLocation === 'home'
+                                  ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-900/30 dark:border-emerald-500 dark:text-emerald-300'
+                                  : 'bg-white border-gray-200 text-gray-600 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-300',
+                              )}
+                            >
+                              Em Casa
+                            </button>
+                          </div>
+
+                          {chargeLocation === 'street' ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label htmlFor="isFreeCharge" className="inline-flex items-center gap-2 text-xs font-medium text-emerald-800 dark:text-emerald-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  id="isFreeCharge"
+                                  checked={isFreeCharge}
+                                  onChange={(e) => handleFreeChargeToggle(e.target.checked)}
+                                  className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                                />
+                                Recarga gratuita
+                              </label>
+                              {isFreeCharge && (
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  inputMode="decimal"
+                                  placeholder="kWh"
+                                  aria-label="Energia Carregada (kWh)"
+                                  value={evKwhStr}
+                                  onChange={(e) => handleEvKwhChange(e.target.value)}
+                                  className="w-24 h-8 text-xs text-right"
+                                />
+                              )}
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Energia (kWh)</label>
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  inputMode="decimal"
+                                  placeholder="35.0"
+                                  value={evKwhStr}
+                                  onChange={(e) => handleEvKwhChange(e.target.value)}
+                                  className="h-8 text-xs"
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">R$/kWh</label>
+                                <Input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="R$ 0,90"
+                                  value={fuelPricePerLiterStr}
+                                  onChange={(e) => handleFuelPricePerUnitChange(e.target.value)}
+                                  className="h-8 text-xs"
+                                />
                               </div>
                             </div>
-
-                            {chargeLocation === 'street' ? (
-                              <div className="space-y-3">
-                                <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-900/15 border border-emerald-200/70 dark:border-emerald-800/40">
-                                  <label htmlFor="isFreeCharge" className="text-sm font-medium text-emerald-900 dark:text-emerald-200 cursor-pointer">
-                                    Recarga gratuita (R$ 0,00)
-                                  </label>
-                                  <input
-                                    type="checkbox"
-                                    id="isFreeCharge"
-                                    checked={isFreeCharge}
-                                    onChange={(e) => handleFreeChargeToggle(e.target.checked)}
-                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
-                                  />
-                                </div>
-
-                                {isFreeCharge && (
-                                  <div className="space-y-2">
-                                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia Carregada (kWh)</label>
-                                    <Input
-                                      type="number"
-                                      step="0.01"
-                                      min="0"
-                                      inputMode="decimal"
-                                      placeholder="Ex: 32.5"
-                                      value={evKwhStr}
-                                      onChange={(e) => handleEvKwhChange(e.target.value)}
-                                    />
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div className="space-y-2">
-                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia Carregada (kWh)</label>
-                                  <Input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    inputMode="decimal"
-                                    placeholder="Ex: 35.0"
-                                    value={evKwhStr}
-                                    onChange={(e) => handleEvKwhChange(e.target.value)}
-                                  />
-                                </div>
-                                <div className="space-y-2">
-                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tarifa Residencial (R$/kWh)</label>
-                                  <Input
-                                    type="text"
-                                    inputMode="decimal"
-                                    placeholder="R$ 0,90"
-                                    value={fuelPricePerLiterStr}
-                                    onChange={(e) => handleFuelPricePerUnitChange(e.target.value)}
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {isCombustivel() && preferences.modulo_abastecimento_detalhado && (
-                          <PremiumLockedOverlay
-                            user={user}
-                            onUnlock={() => { setPremiumFeatureName('Abastecimento Detalhado'); setIsPremiumModalOpen(true); }}
-                          >
-                            {isElectricSelected ? (
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
-                                {chargeLocation === 'street' && !isFreeCharge && (
-                                  <>
-                                    <div className="space-y-2">
-                                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tarifa (R$/kWh)</label>
-                                      <Input
-                                        type="text"
-                                        inputMode="decimal"
-                                        placeholder="R$ 0,00"
-                                        value={fuelPricePerLiterStr}
-                                        onChange={(e) => handleFuelPricePerUnitChange(e.target.value)}
-                                      />
-                                    </div>
-                                    <div className="space-y-2">
-                                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Energia (Calculada)</label>
-                                      <Input
-                                        type="text"
-                                        value={
-                                          parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
-                                            ? `${(calculateEnergyAmountFromCost(parseCurrency(items[0]?.valorStr || ''), parseCurrency(fuelPricePerLiterStr)) ?? 0).toFixed(2)} kWh`
-                                            : '0.00 kWh'
-                                        }
-                                        disabled
-                                        className="bg-gray-100 dark:bg-gray-800"
-                                      />
-                                    </div>
-                                  </>
-                                )}
-                                <div className="space-y-2 flex items-center pt-2 md:col-span-2">
-                                  <input
-                                    type="checkbox"
-                                    id="isFullTank"
-                                    checked={isFullTank}
-                                    onChange={(e) => setIsFullTank(e.target.checked)}
-                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
-                                  />
-                                  <label htmlFor="isFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                    Carga Completa (100%)?
-                                  </label>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full">
-                                {(!vehicleId || vehicles.find(v => v.id === vehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === vehicleId)?.fuel_type) && (
-                                  <div className="space-y-2">
-                                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo de Combustível</label>
-                                    <CustomSelect
-                                      value={fuelType || ''}
-                                      onChange={(val) => setFuelType(val as FuelType)}
-                                      options={[
-                                        { value: 'gasolina', label: 'Gasolina' },
-                                        { value: 'etanol', label: 'Álcool / Etanol' },
-                                        { value: 'diesel', label: 'Diesel' },
-                                        { value: 'gnv', label: 'GNV' },
-                                      ]}
-                                      placeholder="Selecione o combustível"
-                                    />
-                                  </div>
-                                )}
-                                <div className="space-y-2">
-                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor por Litro</label>
-                                  <Input
-                                    type="text"
-                                    inputMode="decimal"
-                                    placeholder="R$ 0,00"
-                                    value={fuelPricePerLiterStr}
-                                    onChange={(e) => setFuelPricePerLiterStr(formatCurrencyInput(e.target.value))}
-                                    required={useVehicle && tipo === 'despesa' && isCombustivel() && !isElectricSelected && isPremium(user)}
-                                  />
-                                </div>
-                                <div className="space-y-2">
-                                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Litros (Calculado)</label>
-                                  <Input
-                                    type="text"
-                                    value={
-                                      parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
-                                        ? (parseCurrency(items[0]?.valorStr || '') / parseCurrency(fuelPricePerLiterStr)).toFixed(2) + ' L'
-                                        : '0.00 L'
-                                    }
-                                    disabled
-                                    className="bg-gray-100 dark:bg-gray-800"
-                                  />
-                                </div>
-                                <div className="space-y-2 flex items-center pt-2">
-                                  <input
-                                    type="checkbox"
-                                    id="isFullTank"
-                                    checked={isFullTank}
-                                    onChange={(e) => setIsFullTank(e.target.checked)}
-                                    className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
-                                  />
-                                  <label htmlFor="isFullTank" className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
-                                    Tanque Cheio?
-                                  </label>
-                                </div>
-                              </div>
-                            )}
-                          </PremiumLockedOverlay>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 4. Categories and Values */}
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Categorias com seus valores</label>
-                    <Button type="button" variant="outline" size="sm" onClick={addItem} className="h-8 gap-1 text-xs">
-                      <Plus className="h-3 w-3" /> Adicionar Item
-                    </Button>
-                  </div>
-                  
-                  {items.map((item, index) => (
-                    <div key={index} className="grid grid-cols-1 gap-3 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-100 dark:border-gray-800 relative group">
-                      <div className="space-y-2">
-                        <label className="text-xs font-bold uppercase text-gray-400 dark:text-gray-500">Categoria</label>
-                        <CustomSelect 
-                          value={item.categoriaId} 
-                          onChange={(val) => updateItem(index, 'categoriaId', val)}
-                          options={filteredCategorias.map(c => ({ value: c.id, label: c.nome }))}
-                          placeholder="Selecione..."
-                          inline
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label className="text-xs font-bold uppercase text-gray-400 dark:text-gray-500">Valor</label>
-                        <Input
-                          type="text"
-                          inputMode="decimal"
-                          placeholder="R$ 0,00"
-                          value={isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && index === 0 ? formatCurrency(0) : item.valorStr}
-                          onChange={(e) => updateItem(index, 'valorStr', e.target.value)}
-                          disabled={isEvChargingEntry && chargeLocation === 'street' && isFreeCharge && index === 0}
-                          required
-                        />
-                        {isEvChargingEntry && index === 0 && chargeLocation === 'street' && isFreeCharge && (
-                          <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                            Recarga gratuita marcada (R$ 0,00).
-                          </p>
-                        )}
-                        {isEvChargingEntry && index === 0 && chargeLocation === 'home' && (
-                          <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                            Calculado automaticamente (kWh × tarifa residencial).
-                          </p>
-                        )}
-                      </div>
-                      {items.length > 1 && (
-                        <div className="sm:col-span-1 flex items-end justify-center pb-1">
-                          <Button 
-                            type="button" 
-                            variant="ghost" 
-                            size="icon" 
-                            onClick={() => removeItem(index)}
-                            className="h-9 w-9 text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                          )}
                         </div>
                       )}
-                    </div>
-                  ))}
 
-                  {items.length > 1 && (
-                    <div className="flex justify-between items-center p-4 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
-                      <span className="text-sm font-bold text-amber-900 dark:text-amber-100">Total do Lançamento</span>
-                      <span className="text-lg font-black text-amber-600 dark:text-amber-400">{formatCurrency(totalValor)}</span>
+                      {isCombustivel() && preferences.modulo_abastecimento_detalhado && (
+                        <PremiumLockedOverlay
+                          user={user}
+                          onUnlock={() => { setPremiumFeatureName('Abastecimento Detalhado'); setIsPremiumModalOpen(true); }}
+                        >
+                          {isElectricSelected ? (
+                            <div className="grid grid-cols-2 gap-2 w-full px-2.5 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
+                              {chargeLocation === 'street' && !isFreeCharge && (
+                                <>
+                                  <div className="space-y-0.5">
+                                    <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Tarifa (R$/kWh)</label>
+                                    <Input
+                                      type="text"
+                                      inputMode="decimal"
+                                      placeholder="R$ 0,00"
+                                      value={fuelPricePerLiterStr}
+                                      onChange={(e) => handleFuelPricePerUnitChange(e.target.value)}
+                                      className="h-8 text-xs"
+                                    />
+                                  </div>
+                                  <div className="space-y-0.5">
+                                    <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Energia</label>
+                                    <Input
+                                      type="text"
+                                      value={
+                                        parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
+                                          ? `${(calculateEnergyAmountFromCost(parseCurrency(items[0]?.valorStr || ''), parseCurrency(fuelPricePerLiterStr)) ?? 0).toFixed(2)} kWh`
+                                          : '0.00 kWh'
+                                      }
+                                      disabled
+                                      className="h-8 text-xs bg-gray-100 dark:bg-gray-800"
+                                    />
+                                  </div>
+                                </>
+                              )}
+                              <div className="flex items-center col-span-2">
+                                <input
+                                  type="checkbox"
+                                  id="isFullTank"
+                                  checked={isFullTank}
+                                  onChange={(e) => setIsFullTank(e.target.checked)}
+                                  className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                                />
+                                <label htmlFor="isFullTank" className="ml-2 text-xs font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                                  Carga Completa (100%)?
+                                </label>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2 w-full px-2.5 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
+                              {(!vehicleId || vehicles.find(v => v.id === vehicleId)?.fuel_type === 'flex' || !vehicles.find(v => v.id === vehicleId)?.fuel_type) && (
+                                <div className="space-y-0.5 col-span-2 sm:col-span-1">
+                                  <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Combustível</label>
+                                  <CustomSelect
+                                    value={fuelType || ''}
+                                    onChange={(val) => setFuelType(val as FuelType)}
+                                    options={[
+                                      { value: 'gasolina', label: 'Gasolina' },
+                                      { value: 'etanol', label: 'Álcool / Etanol' },
+                                      { value: 'diesel', label: 'Diesel' },
+                                      { value: 'gnv', label: 'GNV' },
+                                    ]}
+                                    placeholder="Selecione..."
+                                    className="h-8 text-xs"
+                                  />
+                                </div>
+                              )}
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">R$/Litro</label>
+                                <Input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="R$ 0,00"
+                                  value={fuelPricePerLiterStr}
+                                  onChange={(e) => setFuelPricePerLiterStr(formatCurrencyInput(e.target.value))}
+                                  className="h-8 text-xs"
+                                  required={useVehicle && tipo === 'despesa' && isCombustivel() && !isElectricSelected && isPremium(user)}
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Litros</label>
+                                <Input
+                                  type="text"
+                                  value={
+                                    parseCurrency(fuelPricePerLiterStr) > 0 && parseCurrency(items[0]?.valorStr || '') > 0
+                                      ? (parseCurrency(items[0]?.valorStr || '') / parseCurrency(fuelPricePerLiterStr)).toFixed(2) + ' L'
+                                      : '0.00 L'
+                                  }
+                                  disabled
+                                  className="h-8 text-xs bg-gray-100 dark:bg-gray-800"
+                                />
+                              </div>
+                              <div className="flex items-center col-span-2">
+                                <input
+                                  type="checkbox"
+                                  id="isFullTank"
+                                  checked={isFullTank}
+                                  onChange={(e) => setIsFullTank(e.target.checked)}
+                                  className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer"
+                                />
+                                <label htmlFor="isFullTank" className="ml-2 text-xs font-medium text-gray-700 dark:text-gray-300 cursor-pointer">
+                                  Tanque Cheio?
+                                </label>
+                              </div>
+                            </div>
+                          )}
+                        </PremiumLockedOverlay>
+                      )}
                     </div>
                   )}
                 </div>
+              )}
 
-                {/* 5. Automatic Shift Link Info (read-only) */}
-                {useVehicle && tipo === 'receita' && preferences.modulo_turnos && matchingFormShifts.length > 0 && (
-                  <div className="flex items-start gap-3 p-4 bg-indigo-50/70 dark:bg-indigo-900/20 rounded-2xl border border-indigo-100 dark:border-indigo-800/50">
-                    <div className="p-2 rounded-lg bg-indigo-600 text-white shrink-0">
-                      <Clock className="h-4 w-4" />
+              {/* Automatic Shift Link Info (compact) */}
+              {useVehicle && tipo === 'receita' && preferences.modulo_turnos && matchingFormShifts.length > 0 && (
+                <div className="flex items-center gap-2 px-2.5 py-1.5 bg-indigo-50/70 dark:bg-indigo-900/20 rounded-lg border border-indigo-100 dark:border-indigo-800/50 text-[11px] text-indigo-800 dark:text-indigo-200">
+                  <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <span className="truncate">
+                    {matchingFormShifts.length === 1
+                      ? `Vínculo automático ao turno (${matchingFormShifts[0].start_time.slice(0, 5)} – ${matchingFormShifts[0].end_time ? matchingFormShifts[0].end_time.slice(0, 5) : 'Ativo'})`
+                      : `Rateio em ${matchingFormShifts.length} turnos (${formatMinutesDuration(matchingFormShiftMinutes)})`}
+                  </span>
+                </div>
+              )}
+
+              {/* Collapsed Observação */}
+              <div>
+                {!showObservacao && !observacao ? (
+                  <button
+                    type="button"
+                    data-testid="toggle-observacao-button"
+                    onClick={() => setShowObservacao(true)}
+                    className="text-xs font-medium text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200 inline-flex items-center gap-1 py-1 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Adicionar observação
+                  </button>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="lanc-observacao" className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                        Observação
+                      </label>
+                      {!observacao && (
+                        <button
+                          type="button"
+                          onClick={() => setShowObservacao(false)}
+                          className="text-[10px] text-gray-400 hover:text-gray-600 cursor-pointer"
+                        >
+                          Ocultar
+                        </button>
+                      )}
                     </div>
-                    <div className="space-y-1 text-xs">
-                      <p className="font-bold text-indigo-950 dark:text-indigo-100">
-                        {matchingFormShifts.length === 1
-                          ? `Turno detectado (${matchingFormShifts[0].start_time.slice(0, 5)} – ${matchingFormShifts[0].end_time ? matchingFormShifts[0].end_time.slice(0, 5) : 'Ativo'})`
-                          : `${matchingFormShifts.length} turnos encontrados nesta data e veículo (${formatMinutesDuration(matchingFormShiftMinutes)})`}
-                      </p>
-                      <p className="text-indigo-700/80 dark:text-indigo-300/80 leading-relaxed">
-                        {matchingFormShifts.length === 1
-                          ? 'Esta receita será vinculada automaticamente a este turno.'
-                          : 'O valor desta receita será distribuído proporcionalmente pelo tempo trabalhado em cada turno.'}
-                      </p>
-                    </div>
+                    <Input
+                      id="lanc-observacao"
+                      type="text"
+                      placeholder="Detalhes do lançamento..."
+                      value={observacao}
+                      onChange={(e) => setObservacao(e.target.value)}
+                      className="h-9 text-sm"
+                    />
                   </div>
                 )}
               </div>
             </React.Fragment>
           )}
 
-            {tipo !== 'pessoal' && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Observação</label>
-                <Input
-                  type="text"
-                  placeholder="Detalhes do lançamento..."
-                  value={observacao}
-                  onChange={(e) => setObservacao(e.target.value)}
-                />
-              </div>
-            )}
-            <div className="flex flex-col sm:flex-row justify-end pt-4 gap-2 pb-48">
-              <Button
-                type="button"
-                variant="ghost"
-                className="w-full sm:w-auto"
-                onClick={() => {
-                  setEditingId(null);
-                  setItems([{ categoriaId: '', valorStr: '' }]);
-                  setObservacao('');
-                  setChargeLocation('street');
-                  setIsFreeCharge(false);
-                  setEvKwhStr('');
-                  setIsFormOpen(false);
-                }}
-              >
-                Cancelar
-              </Button>
-              <Button type="submit" disabled={loading || (tipo !== 'pessoal' && filteredCategorias.length === 0)} className="w-full sm:w-auto bg-[#F59E0B] hover:bg-[#D97706] text-white">
-                {loading ? 'Salvando...' : editingId ? 'Atualizar Lançamento' : 'Salvar Lançamento'}
-              </Button>
-            </div>
+          <div className="flex flex-row justify-end pt-2 gap-2 border-t border-gray-100 dark:border-gray-800">
+            <Button
+              type="button"
+              variant="ghost"
+              className="flex-1 sm:flex-none h-10"
+              onClick={() => {
+                setEditingId(null);
+                setItems([{ categoriaId: '', valorStr: '' }]);
+                setObservacao('');
+                setShowObservacao(false);
+                setIsCategoryManuallyEdited(false);
+                didAutoSelectVehicleRef.current = false;
+                setChargeLocation('street');
+                setIsFreeCharge(false);
+                setEvKwhStr('');
+                setIsFormOpen(false);
+              }}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              disabled={loading || (tipo !== 'pessoal' && filteredCategorias.length === 0)}
+              className="flex-1 sm:flex-none h-10 bg-[#F59E0B] hover:bg-[#D97706] text-white font-semibold"
+            >
+              {loading ? 'Salvando...' : editingId ? 'Atualizar Lançamento' : 'Salvar Lançamento'}
+            </Button>
+          </div>
         </form>
       </Modal>
 

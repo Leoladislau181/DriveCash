@@ -614,11 +614,14 @@ describe('Relatorios cost separation (custo de rodar x custo de ter o veículo)'
     expect(within(card).getByTestId('cost-block-rodar').textContent).toContain('1.000,00');
     expect(within(card).getByTestId('cost-block-depreciacao').textContent).toContain('500,00');
     expect(within(card).getByTestId('cost-block-ter').textContent).toContain('2.300,00'); // 800 + 1000 + 500
-    expect(within(card).getByTestId('cost-resultado-operacional').textContent).toContain('3.000,00');
-    expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('700,00');
+    const resultsStrip = within(card).getByTestId('reports-results-strip');
+    expect(within(resultsStrip).getByTestId('cost-resultado-operacional').textContent).toContain('3.000,00');
+    expect(within(resultsStrip).getByTestId('cost-resultado-final').textContent).toContain('700,00');
 
-    // Saldo KPI stays realized-only (4000 - 2800 = 1200), unaffected by R$ 500 depreciation estimate
-    expect(screen.getAllByText(/1\.200,00/).length).toBeGreaterThan(0);
+    // Secondary KPI strip stays lean and Saldo remains realized-only (4000 - 2800 = 1200)
+    const secondaryKpis = screen.getByTestId('reports-secondary-kpis');
+    expect(secondaryKpis.textContent).toContain('2.800,00');
+    expect(secondaryKpis.textContent).toContain('1.200,00');
 
     // Zero depreciation via button
     fireEvent.click(screen.getByTestId('report-depreciation-zero'));

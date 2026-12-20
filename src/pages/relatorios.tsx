@@ -1588,40 +1588,187 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
             </div>
           )}
 
+          <Card
+            data-testid="reports-cost-separation"
+            className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden"
+          >
+            <CardHeader className="px-3.5 sm:px-4 py-2.5 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="min-w-0">
+                <CardTitle className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                  Resumo do período
+                </CardTitle>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Realizados: <strong>Operacional</strong> = Ganhos − Custo de rodar · <strong>Final</strong> desconta o custo de ter o veículo.
+                </p>
+              </div>
+              {periodCostBreakdown.hasPaidOffWithEstimatedValue && (
+                <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 px-2.5 py-1">
+                  <label
+                    htmlFor="report-depreciation-percent"
+                    className="text-[11px] font-medium text-gray-600 dark:text-gray-300 whitespace-nowrap"
+                  >
+                    Deprec. %/mês
+                  </label>
+                  <input
+                    id="report-depreciation-percent"
+                    data-testid="report-depreciation-input"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.1"
+                    value={depreciationPercentInput}
+                    onChange={(e) => setDepreciationPercentInput(e.target.value)}
+                    className="w-14 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-1.5 py-0.5 text-xs font-semibold text-right tabular-nums text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
+                    aria-label="Percentual mensal de depreciação estimada"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="report-depreciation-zero"
+                    onClick={() => setDepreciationPercentInput('0')}
+                    disabled={periodCostBreakdown.depreciacaoPercent === 0}
+                    className="h-6 px-2 text-[11px] border-gray-300 dark:border-gray-600"
+                  >
+                    Zerar
+                  </Button>
+                </div>
+              )}
+            </CardHeader>
+            <CardContent className="p-3 sm:p-4 space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="rounded-xl border border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/40 dark:bg-emerald-950/15 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#059568] dark:text-[#10B981]">
+                      1. Ganhos
+                    </p>
+                    <TrendingUp className="h-3.5 w-3.5 text-[#059568] dark:text-[#10B981] shrink-0" />
+                  </div>
+                  <p
+                    data-testid="cost-block-ganhos"
+                    className="mt-0.5 text-lg font-bold text-[#059568] dark:text-[#10B981] tabular-nums leading-tight"
+                  >
+                    {formatCurrency(periodCostBreakdown.ganhos)}
+                  </p>
+                  <ReportKpiDelta
+                    direction={periodDeltas.receitas.direction}
+                    formatted={periodDeltas.receitas.formatted}
+                    compareLabel={previousRange.shortLabel}
+                    previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.receitas)}`}
+                  />
+                </div>
+
+                <div className="rounded-xl border border-red-100 dark:border-red-900/40 bg-red-50/35 dark:bg-red-950/15 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#EF4444] dark:text-[#F87171]">
+                      2. Custo de rodar
+                    </p>
+                    <TrendingDown className="h-3.5 w-3.5 text-[#EF4444] dark:text-[#F87171] shrink-0" />
+                  </div>
+                  <p
+                    data-testid="cost-block-rodar"
+                    className="mt-0.5 text-lg font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums leading-tight"
+                  >
+                    {formatCurrency(periodCostBreakdown.custoDeRodar)}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                    Combustível, manutenção e operação
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/40 bg-amber-50/40 dark:bg-amber-950/15 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                      3. Custo de ter
+                    </p>
+                    <Car className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  </div>
+                  <p
+                    data-testid="cost-block-ter"
+                    className="mt-0.5 text-lg font-bold text-amber-700 dark:text-amber-400 tabular-nums leading-tight"
+                  >
+                    {formatCurrency(periodCostBreakdown.custoDeTerTotal)}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-gray-600 dark:text-gray-300 tabular-nums">
+                    <span>Alug.: <strong>{formatCurrency(periodCostBreakdown.aluguelRealizado)}</strong></span>
+                    <span>Parc.: <strong>{formatCurrency(periodCostBreakdown.parcelaRealizada)}</strong></span>
+                    <span className="text-amber-800 dark:text-amber-300">
+                      Deprec. ({periodCostBreakdown.depreciacaoPercent.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%):{' '}
+                      <strong data-testid="cost-block-depreciacao">
+                        {formatCurrency(periodCostBreakdown.depreciacaoEstimada)}
+                      </strong>
+                    </span>
+                  </div>
+                  <p className="text-[9px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">
+                    Depreciação é estimativa — não sai do saldo.
+                  </p>
+                </div>
+              </div>
+
+              <div
+                data-testid="reports-results-strip"
+                className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200/70 dark:border-gray-700/70 grid grid-cols-2 divide-x divide-gray-200/80 dark:divide-gray-700/80 overflow-hidden"
+              >
+                <div className="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-gray-700 dark:text-gray-200 truncate">
+                      Resultado operacional
+                    </p>
+                    <p className="hidden sm:block text-[10px] text-gray-500 dark:text-gray-400">
+                      Ganhos − Custo de rodar
+                    </p>
+                  </div>
+                  <p
+                    data-testid="cost-resultado-operacional"
+                    className={`text-base sm:text-lg font-bold tabular-nums shrink-0 ${
+                      periodCostBreakdown.resultadoOperacional >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                    }`}
+                  >
+                    {formatCurrency(periodCostBreakdown.resultadoOperacional)}
+                  </p>
+                </div>
+
+                <div className="px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-gray-700 dark:text-gray-200 truncate">
+                      Resultado final
+                    </p>
+                    <p className="hidden sm:block text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                      Operacional − Custo de ter{periodCostBreakdown.hasDepreciationEstimate ? ' (c/ est.)' : ''}
+                    </p>
+                  </div>
+                  <p
+                    data-testid="cost-resultado-final"
+                    className={`text-base sm:text-lg font-bold tabular-nums shrink-0 ${
+                      periodCostBreakdown.resultadoFinal >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                    }`}
+                  >
+                    {formatCurrency(periodCostBreakdown.resultadoFinal)}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
           <div
-            className={`grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 ${
-              preferences.modulo_turnos ? 'lg:grid-cols-6' : 'lg:grid-cols-4'
+            data-testid="reports-secondary-kpis"
+            className={`grid grid-cols-2 gap-2.5 sm:gap-3 ${
+              preferences.modulo_turnos ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-3'
             }`}
           >
-            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
-                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Total Receitas
-                </CardTitle>
-                <TrendingUp className="h-4 w-4 text-[#059568] dark:text-[#10B981] shrink-0" />
-              </CardHeader>
-              <CardContent className="p-4 pt-0">
-                <div className="text-lg sm:text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums break-words">
-                  {formatCurrency(stats.receitas)}
+            <Card className="border border-gray-200/70 dark:border-gray-800 shadow-none rounded-xl bg-white dark:bg-gray-900">
+              <CardContent className="p-3">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 truncate">
+                    Total Despesas
+                  </span>
+                  <TrendingDown className="h-3.5 w-3.5 text-[#EF4444] dark:text-[#F87171] shrink-0" />
                 </div>
-                <ReportKpiDelta
-                  direction={periodDeltas.receitas.direction}
-                  formatted={periodDeltas.receitas.formatted}
-                  compareLabel={previousRange.shortLabel}
-                  previousTitle={`${previousRange.label}: ${formatCurrency(previousEfficiency.receitas)}`}
-                />
-              </CardContent>
-            </Card>
-
-            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
-                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Total Despesas
-                </CardTitle>
-                <TrendingDown className="h-4 w-4 text-[#EF4444] dark:text-[#F87171] shrink-0" />
-              </CardHeader>
-              <CardContent className="p-4 pt-0">
-                <div className="text-lg sm:text-xl font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums break-words">
+                <div className="mt-0.5 text-sm sm:text-base font-semibold text-[#EF4444] dark:text-[#F87171] tabular-nums break-words">
                   {formatCurrency(stats.despesas)}
                 </div>
                 <ReportKpiDelta
@@ -1634,22 +1781,22 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               </CardContent>
             </Card>
 
-            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
-                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Saldo
-                </CardTitle>
-                <DollarSign
-                  className={`h-4 w-4 shrink-0 ${
-                    stats.lucroLiquido >= 0
-                      ? 'text-[#059568] dark:text-[#10B981]'
-                      : 'text-[#EF4444] dark:text-[#F87171]'
-                  }`}
-                />
-              </CardHeader>
-              <CardContent className="p-4 pt-0">
+            <Card className="border border-gray-200/70 dark:border-gray-800 shadow-none rounded-xl bg-white dark:bg-gray-900">
+              <CardContent className="p-3">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 truncate">
+                    Saldo (Realizado)
+                  </span>
+                  <DollarSign
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      stats.lucroLiquido >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                    }`}
+                  />
+                </div>
                 <div
-                  className={`text-lg sm:text-xl font-bold tabular-nums break-words ${
+                  className={`mt-0.5 text-sm sm:text-base font-semibold tabular-nums break-words ${
                     stats.lucroLiquido >= 0
                       ? 'text-[#059568] dark:text-[#10B981]'
                       : 'text-[#EF4444] dark:text-[#F87171]'
@@ -1666,16 +1813,45 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               </CardContent>
             </Card>
 
+            <Card className="border border-gray-200/70 dark:border-gray-800 shadow-none rounded-xl bg-white dark:bg-gray-900">
+              <CardContent className="p-3">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 truncate">
+                    Saldo Acumulado
+                  </span>
+                  <Wallet
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      stats.saldoAcumulado >= 0
+                        ? 'text-gray-600 dark:text-gray-300'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                    }`}
+                  />
+                </div>
+                <div
+                  className={`mt-0.5 text-sm sm:text-base font-semibold tabular-nums break-words ${
+                    stats.saldoAcumulado >= 0
+                      ? 'text-gray-900 dark:text-gray-100'
+                      : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(stats.saldoAcumulado)}
+                </div>
+                <p className="mt-1 hidden sm:block text-[10px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
+                  Até {format(periodRange.end, 'dd/MM/yyyy')}
+                </p>
+              </CardContent>
+            </Card>
+
             {preferences.modulo_turnos && (
-              <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-                <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
-                  <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                    Tempo Total
-                  </CardTitle>
-                  <Clock className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                </CardHeader>
-                <CardContent className="p-4 pt-0">
-                  <div className="text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100 tabular-nums">
+              <Card className="border border-gray-200/70 dark:border-gray-800 shadow-none rounded-xl bg-white dark:bg-gray-900">
+                <CardContent className="p-3">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 truncate">
+                      Tempo Total
+                    </span>
+                    <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  </div>
+                  <div className="mt-0.5 text-sm sm:text-base font-semibold text-gray-900 dark:text-gray-100 tabular-nums">
                     {Math.floor(shiftStats.totalHours)}h {Math.round((shiftStats.totalHours % 1) * 60)}m
                   </div>
                   <ReportKpiDelta
@@ -1689,15 +1865,15 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
             )}
 
             {preferences.modulo_turnos && (
-              <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-                <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
-                  <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                    Média/Hora
-                  </CardTitle>
-                  <TrendingUp className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                </CardHeader>
-                <CardContent className="p-4 pt-0">
-                  <div className="text-lg sm:text-xl font-bold text-amber-600 dark:text-amber-400 tabular-nums break-words">
+              <Card className="border border-gray-200/70 dark:border-gray-800 shadow-none rounded-xl bg-white dark:bg-gray-900">
+                <CardContent className="p-3">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 truncate">
+                      Média/Hora
+                    </span>
+                    <TrendingUp className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  </div>
+                  <div className="mt-0.5 text-sm sm:text-base font-semibold text-amber-600 dark:text-amber-400 tabular-nums break-words">
                     {formatCurrency(shiftStats.ganhoPorHora)}
                   </div>
                   <ReportKpiDelta
@@ -1709,193 +1885,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 </CardContent>
               </Card>
             )}
-
-            <Card className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900">
-              <CardHeader className="p-4 pb-1.5 flex flex-row items-center justify-between space-y-0">
-                <CardTitle className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Saldo Acumulado
-                </CardTitle>
-                <Wallet
-                  className={`h-4 w-4 shrink-0 ${
-                    stats.saldoAcumulado >= 0
-                      ? 'text-gray-600 dark:text-gray-300'
-                      : 'text-[#EF4444] dark:text-[#F87171]'
-                  }`}
-                />
-              </CardHeader>
-              <CardContent className="p-4 pt-0">
-                <div
-                  className={`text-lg sm:text-xl font-bold tabular-nums break-words ${
-                    stats.saldoAcumulado >= 0
-                      ? 'text-gray-900 dark:text-gray-100'
-                      : 'text-[#EF4444] dark:text-[#F87171]'
-                  }`}
-                >
-                  {formatCurrency(stats.saldoAcumulado)}
-                </div>
-                <p className="mt-1.5 hidden sm:block text-[11px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
-                  Realizados até {format(periodRange.end, 'dd/MM/yyyy')}
-                </p>
-              </CardContent>
-            </Card>
           </div>
-
-          <Card
-            data-testid="reports-cost-separation"
-            className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden"
-          >
-            <CardHeader className="px-4 sm:px-5 py-3.5 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-sm sm:text-base font-semibold text-gray-900 dark:text-gray-100">
-                  Custo de rodar x Custo de ter o veículo
-                </CardTitle>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  O <strong>resultado operacional</strong> mede quanto sobrou ao rodar (Ganhos − Custo de rodar). O <strong>resultado final</strong> também desconta o custo de ter o veículo (aluguel, parcela e depreciação estimada).
-                </p>
-              </div>
-              {periodCostBreakdown.hasPaidOffWithEstimatedValue && (
-                <div className="flex items-center gap-2 shrink-0 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 px-3 py-1.5">
-                  <label
-                    htmlFor="report-depreciation-percent"
-                    className="text-[11px] font-medium text-gray-600 dark:text-gray-300 whitespace-nowrap"
-                  >
-                    Deprec. %/mês
-                  </label>
-                  <input
-                    id="report-depreciation-percent"
-                    data-testid="report-depreciation-input"
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.1"
-                    value={depreciationPercentInput}
-                    onChange={(e) => setDepreciationPercentInput(e.target.value)}
-                    className="w-16 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-2 py-1 text-xs font-semibold text-right tabular-nums text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
-                    aria-label="Percentual mensal de depreciação estimada"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="report-depreciation-zero"
-                    onClick={() => setDepreciationPercentInput('0')}
-                    disabled={periodCostBreakdown.depreciacaoPercent === 0}
-                    className="h-7 px-2 text-[11px] border-gray-300 dark:border-gray-600"
-                  >
-                    Zerar
-                  </Button>
-                </div>
-              )}
-            </CardHeader>
-            <CardContent className="p-4 sm:p-5 space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="rounded-xl border border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/40 dark:bg-emerald-950/15 p-3.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#059568] dark:text-[#10B981]">
-                    1. Ganhos
-                  </p>
-                  <p
-                    data-testid="cost-block-ganhos"
-                    className="mt-1 text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums"
-                  >
-                    {formatCurrency(periodCostBreakdown.ganhos)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                    Somente receitas realizadas no período.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-red-100 dark:border-red-900/40 bg-red-50/35 dark:bg-red-950/15 p-3.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#EF4444] dark:text-[#F87171]">
-                    2. Custo de rodar
-                  </p>
-                  <p
-                    data-testid="cost-block-rodar"
-                    className="mt-1 text-xl font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums"
-                  >
-                    {formatCurrency(periodCostBreakdown.custoDeRodar)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                    Combustível/energia, manutenção e demais despesas operacionais realizadas.
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/40 bg-amber-50/40 dark:bg-amber-950/15 p-3.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-                    3. Custo de ter o veículo
-                  </p>
-                  <p
-                    data-testid="cost-block-ter"
-                    className="mt-1 text-xl font-bold text-amber-700 dark:text-amber-400 tabular-nums"
-                  >
-                    {formatCurrency(periodCostBreakdown.custoDeTerTotal)}
-                  </p>
-                  <div className="mt-1.5 space-y-0.5 text-[11px] text-gray-600 dark:text-gray-300 tabular-nums">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>Aluguel (realizado)</span>
-                      <span className="font-medium">{formatCurrency(periodCostBreakdown.aluguelRealizado)}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span>Parcela (realizada)</span>
-                      <span className="font-medium">{formatCurrency(periodCostBreakdown.parcelaRealizada)}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-amber-200/60 dark:border-amber-900/40">
-                      <span className="text-amber-800 dark:text-amber-300">
-                        Deprec. estimada ({periodCostBreakdown.depreciacaoPercent.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% a.m.)
-                      </span>
-                      <span
-                        data-testid="cost-block-depreciacao"
-                        className="font-semibold text-amber-800 dark:text-amber-300"
-                      >
-                        {formatCurrency(periodCostBreakdown.depreciacaoEstimada)}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400 pt-0.5">
-                      Estimativa — não é lançamento e não sai do saldo.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200/70 dark:border-gray-700/70 px-4 py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">Resultado operacional</p>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">Ganhos − Custo de rodar</p>
-                  </div>
-                  <p
-                    data-testid="cost-resultado-operacional"
-                    className={`text-lg sm:text-xl font-bold tabular-nums shrink-0 ${
-                      periodCostBreakdown.resultadoOperacional >= 0
-                        ? 'text-[#059568] dark:text-[#10B981]'
-                        : 'text-[#EF4444] dark:text-[#F87171]'
-                    }`}
-                  >
-                    {formatCurrency(periodCostBreakdown.resultadoOperacional)}
-                  </p>
-                </div>
-
-                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200/70 dark:border-gray-700/70 px-4 py-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">Resultado final</p>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      Operacional − Custo de ter
-                      {periodCostBreakdown.hasDepreciationEstimate ? ' (inclui estimativa)' : ''}
-                    </p>
-                  </div>
-                  <p
-                    data-testid="cost-resultado-final"
-                    className={`text-lg sm:text-xl font-bold tabular-nums shrink-0 ${
-                      periodCostBreakdown.resultadoFinal >= 0
-                        ? 'text-[#059568] dark:text-[#10B981]'
-                        : 'text-[#EF4444] dark:text-[#F87171]'
-                    }`}
-                  >
-                    {formatCurrency(periodCostBreakdown.resultadoFinal)}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
 
           {plannedStats.plannedCount > 0 && (
             <Card
