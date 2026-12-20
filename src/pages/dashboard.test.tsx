@@ -740,8 +740,8 @@ describe('Dashboard planned vs realized balances and upcoming alert', () => {
   });
 });
 
-describe('Dashboard compact Operacional and Final result', () => {
-  it('hides Operacional/Final strip when there is no custo de ter in the month', () => {
+describe('Dashboard streamlined Saldo atual card', () => {
+  it('shows only Saldo atual, ?, and Extrato when there is no different projected balance and no custo de ter', () => {
     const now = new Date();
     const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const entries: Lancamento[] = [
@@ -764,10 +764,55 @@ describe('Dashboard compact Operacional and Final result', () => {
       </FeatureProvider>,
     );
 
+    const saldoCard = screen.getByTestId('dashboard-card-saldo');
+    expect(saldoCard.textContent).toContain('Saldo atual');
+    expect(saldoCard.textContent).toContain('700,00');
+    expect(screen.queryByTestId('dashboard-projected-balance')).toBeNull();
+    expect(saldoCard.textContent).not.toContain('Previsto do mês');
     expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
+    expect(saldoCard.textContent).not.toContain('Operacional');
+    expect(saldoCard.textContent).not.toContain('Final:');
+    expect(screen.getByTestId('saldo-help-button')).toBeTruthy();
+
+    const extratoFooter = screen.getByTestId('saldo-extrato-footer');
+    expect(extratoFooter.textContent).toContain('Extrato');
+    expect(extratoFooter.className).not.toContain('absolute');
   });
 
-  it('shows compact Operacional/Final strip inside Saldo card when ownership cost exists, keeps EXTRATO in its own non-overlapping footer row, and opens/closes help modal without navigating', () => {
+  it('shows Previsto do mês line when projected differs from Saldo atual, without ownership badge when there is no custo de ter', () => {
+    const now = new Date();
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const entries: Lancamento[] = [
+      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+      { id: 'p1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 250, data: `${ym}-25`, observacao: 'Previsto', status: 'planned', created_at: `${ym}-06T10:00:00Z` },
+    ];
+
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={vehicles}
+          categorias={categorias}
+          lancamentos={entries}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    const saldoCard = screen.getByTestId('dashboard-card-saldo');
+    expect(saldoCard.textContent).toContain('1.000,00');
+    const projected = screen.getByTestId('dashboard-projected-balance');
+    expect(projected.textContent).toContain('Previsto do mês:');
+    expect(projected.textContent).toContain('750,00');
+    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
+    expect(saldoCard.textContent).not.toContain('Operacional');
+    expect(saldoCard.textContent).not.toContain('Final:');
+  });
+
+  it('shows only Final badge on Saldo card when ownership cost exists, hides Operacional from card, keeps Extrato separate, and opens/closes help modal with all numbers', () => {
     const now = new Date();
     const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const onNavigate = vi.fn();
@@ -802,14 +847,18 @@ describe('Dashboard compact Operacional and Final result', () => {
     const saldoCard = screen.getByTestId('dashboard-card-saldo');
     // Saldo atual remains strictly realized (3000 - 1000 = 2000), ignoring depreciation
     expect(saldoCard.textContent).toContain('2.000,00');
+    // No planned entries -> Previsto do mês stays hidden
+    expect(screen.queryByTestId('dashboard-projected-balance')).toBeNull();
+    // Operacional removed from card face
+    expect(saldoCard.textContent).not.toContain('Operacional');
 
+    // Only Final badge appears with exact value (2000 - 500 = 1500)
     const ownershipStrip = screen.getByTestId('dashboard-ownership-result');
-    expect(ownershipStrip.textContent).toContain('Operacional:');
-    expect(ownershipStrip.textContent).toContain('2.000,00');
+    expect(ownershipStrip.textContent).not.toContain('Operacional');
     expect(ownershipStrip.textContent).toContain('Final:');
     expect(ownershipStrip.textContent).toContain('1.500,00');
 
-    // EXTRATO sits in a dedicated non-absolute footer row separate from the badges
+    // EXTRATO sits in a dedicated non-absolute footer row separate from the Final badge
     const extratoFooter = screen.getByTestId('saldo-extrato-footer');
     expect(extratoFooter.textContent).toContain('Extrato');
     expect(extratoFooter.className).not.toContain('absolute');
@@ -817,16 +866,20 @@ describe('Dashboard compact Operacional and Final result', () => {
     expect(ownershipStrip.contains(extratoFooter)).toBe(false);
     expect(Array.from(saldoCard.children).indexOf(extratoFooter)).toBeGreaterThan(0);
 
-    // Explanatory text moved out of card face into help modal
+    // Help modal opens without navigating and contains all numbers and explanations
     expect(screen.queryByTestId('saldo-help-dialog')).toBeNull();
     fireEvent.click(screen.getByTestId('saldo-help-button'));
     expect(onNavigate).not.toHaveBeenCalled();
 
     const helpDialog = screen.getByTestId('saldo-help-dialog');
-    expect(helpDialog.textContent).toContain('Saldo atual');
-    expect(helpDialog.textContent).toContain('Previsto do mês');
-    expect(helpDialog.textContent).toContain('Operacional');
-    expect(helpDialog.textContent).toContain('Final');
+    expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('500,00');
+    expect(screen.getByTestId('saldo-help-operacional').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-final').textContent).toContain('1.500,00');
+    expect(helpDialog.textContent).toContain('Custo de ter o veículo');
+    expect(helpDialog.textContent).toContain('Resultado operacional');
+    expect(helpDialog.textContent).toContain('Resultado final');
     expect(helpDialog.textContent).toContain('500,00');
 
     // Closing the help modal does not navigate to extrato
@@ -835,7 +888,7 @@ describe('Dashboard compact Operacional and Final result', () => {
     expect(onNavigate).not.toHaveBeenCalled();
   });
 
-  it('keeps EXTRATO in its own non-overlapping footer row even without ownership cost', () => {
+  it('keeps EXTRATO in its own non-overlapping footer row and hides Previsto/Final when empty', () => {
     render(
       <FeatureProvider user={baseUser}>
         <Dashboard
@@ -851,10 +904,15 @@ describe('Dashboard compact Operacional and Final result', () => {
       </FeatureProvider>,
     );
 
+    const saldoCard = screen.getByTestId('dashboard-card-saldo');
+    expect(saldoCard.textContent).toContain('Saldo atual');
+    expect(saldoCard.textContent).toContain('0,00');
+    expect(screen.queryByTestId('dashboard-projected-balance')).toBeNull();
+    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
+
     const extratoFooter = screen.getByTestId('saldo-extrato-footer');
     expect(extratoFooter.textContent).toContain('Extrato');
     expect(extratoFooter.className).not.toContain('absolute');
-    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
   });
 });
 
