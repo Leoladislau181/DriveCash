@@ -15,10 +15,26 @@ import {
 } from '@/lib/vehicleEnergy';
 import { formatFuelTypeLabel } from '@/lib/reportExport';
 import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
-import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType } from '@/types';
+import {
+  RENTAL_BILLING_PERIOD_OPTIONS,
+  VEHICLE_OWNERSHIP_OPTIONS,
+  calculateFinancingSummary,
+  getContractValueLabel,
+  getRentalBillingPeriodLabel,
+  getVehicleOwnershipLabel,
+  ownershipTypeToLegacyType,
+  resolveVehicleOwnershipType,
+  validateVehicleOwnershipFields,
+} from '@/lib/vehicleOwnership';
+import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
-import { attachReferralProgressToBatch, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import { docToCategoria, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
+import {
+  generateMissingPlannedVehicleEntries,
+  getFuturePlannedLancamentosForVehicle,
+  isPlannedLancamento,
+} from '@/lib/plannedTransactions';
 import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap } from 'lucide-react';
 import { format } from 'date-fns';
 import { OnboardingGuide } from '@/components/onboarding-guide';
@@ -45,23 +61,40 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   const [name, setName] = useState('');
   const [plate, setPlate] = useState('');
   const [vehicleCategory, setVehicleCategory] = useState<'car' | 'motorcycle' | 'truck' | 'other'>('car');
-  const [type, setType] = useState<'own' | 'rented'>('own');
+  const [ownershipType, setOwnershipType] = useState<VehicleOwnershipType>('paid_off');
   const [status, setStatus] = useState<'active' | 'sold' | 'deactivated'>('active');
   const [initialOdometer, setInitialOdometer] = useState('');
   const [fuelType, setFuelType] = useState<FuelType>('gasolina');
   const [homeEnergyRateStr, setHomeEnergyRateStr] = useState('');
-  
+
+  // Paid-off specific (optional)
+  const [estimatedValueStr, setEstimatedValueStr] = useState('');
+  const [purchaseDate, setPurchaseDate] = useState('');
+
+  // Financed specific
+  const [installmentValueStr, setInstallmentValueStr] = useState('');
+  const [installmentsTotalStr, setInstallmentsTotalStr] = useState('');
+  const [installmentsPaidStr, setInstallmentsPaidStr] = useState('');
+  const [paymentDueDayStr, setPaymentDueDayStr] = useState('');
+  const [downPaymentStr, setDownPaymentStr] = useState('');
+  const [totalVehicleValueStr, setTotalVehicleValueStr] = useState('');
+
   // Rented specific
   const [contractValueStr, setContractValueStr] = useState('');
   const [contractStartDate, setContractStartDate] = useState('');
   const [contractEndDate, setContractEndDate] = useState('');
   const [contractInitialKm, setContractInitialKm] = useState('');
   const [contractKmLimit, setContractKmLimit] = useState('');
+  const [rentalBillingPeriod, setRentalBillingPeriod] = useState<RentalBillingPeriod | ''>('');
+  const [rentalDueDayStr, setRentalDueDayStr] = useState('');
+  const [excessKmRateStr, setExcessKmRateStr] = useState('');
+  const [rentalCompany, setRentalCompany] = useState('');
   
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteFuturePlanned, setDeleteFuturePlanned] = useState(true);
   const [isFormOpen, setIsFormOpen] = useState(forceOpenAdd);
 
   useEffect(() => {
@@ -99,11 +132,80 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     return diffDays > 0 ? diffDays : 0;
   };
 
+  const parseOptionalCurrencyField = (raw: string): number | null =>
+    raw.trim() ? parseCurrency(raw) : null;
+
+  const parseOptionalNumberField = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed.replace(',', '.'));
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  };
+
+  const extractReadableError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.message) {
+      try {
+        const parsed = JSON.parse(err.message) as { error?: string };
+        if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+          return parsed.error.trim();
+        }
+      } catch {
+        return err.message;
+      }
+      return err.message;
+    }
+    return fallback;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    if (!name || !plate || !initialOdometer) {
+    if (!name.trim() || !plate.trim() || !initialOdometer.trim()) {
       setErrorMsg('Preencha os campos obrigatórios.');
+      return;
+    }
+
+    const parsedInitialOdometer = Number(initialOdometer);
+    if (!Number.isFinite(parsedInitialOdometer) || parsedInitialOdometer < 0) {
+      setErrorMsg('O odômetro inicial não pode ser negativo.');
+      return;
+    }
+
+    const estimatedValue = parseOptionalCurrencyField(estimatedValueStr);
+    const installmentValue = parseOptionalCurrencyField(installmentValueStr);
+    const installmentsTotal = parseOptionalNumberField(installmentsTotalStr);
+    const installmentsPaid = parseOptionalNumberField(installmentsPaidStr);
+    const paymentDueDay = parseOptionalNumberField(paymentDueDayStr);
+    const downPayment = parseOptionalCurrencyField(downPaymentStr);
+    const totalVehicleValue = parseOptionalCurrencyField(totalVehicleValueStr);
+
+    const contractValue = parseOptionalCurrencyField(contractValueStr);
+    const parsedContractInitialKm = parseOptionalNumberField(contractInitialKm);
+    const parsedContractKmLimit = parseOptionalNumberField(contractKmLimit);
+    const rentalDueDay = parseOptionalNumberField(rentalDueDayStr);
+    const excessKmRate = parseOptionalCurrencyField(excessKmRateStr);
+    const trimmedRentalCompany = rentalCompany.trim();
+
+    const ownershipValidation = validateVehicleOwnershipFields(ownershipType, {
+      estimatedValue,
+      purchaseDate: purchaseDate || null,
+      installmentValue,
+      installmentsTotal,
+      installmentsPaid,
+      paymentDueDay,
+      downPayment,
+      totalVehicleValue,
+      contractValue,
+      contractInitialKm: parsedContractInitialKm,
+      contractKmLimit: parsedContractKmLimit,
+      rentalBillingPeriod: rentalBillingPeriod || null,
+      rentalDueDay,
+      excessKmRate,
+      rentalCompany: trimmedRentalCompany || null,
+    });
+
+    if (!ownershipValidation.valid) {
+      setErrorMsg(ownershipValidation.error || 'Revise os campos de posse do veículo.');
       return;
     }
 
@@ -112,6 +214,8 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       setIsPremiumModalOpen(true);
       return;
     }
+
+    const legacyType = ownershipTypeToLegacyType(ownershipType);
 
     setLoading(true);
     try {
@@ -122,20 +226,35 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         return;
       }
       const parsedHomeEnergyRate = fuelType === 'eletrico' && homeEnergyRateStr ? parseCurrency(homeEnergyRateStr) : 0;
+
+      // Keep all ownership-specific fields intact so switching ownership never erases previously entered data.
       const vehiclePayload = stripUndefined({
-        name: truncateString(name, 100),
-        plate: truncateString(plate, 20),
-        type,
+        name: truncateString(name.trim(), 100),
+        plate: truncateString(plate.trim(), 20),
+        type: legacyType,
+        ownership_type: ownershipType,
         vehicle_category: vehicleCategory,
         status,
-        initial_odometer: Math.max(0, Number(initialOdometer) || 0),
+        initial_odometer: Math.max(0, parsedInitialOdometer),
         fuel_type: fuelType,
         home_energy_rate: fuelType === 'eletrico' && parsedHomeEnergyRate > 0 ? parsedHomeEnergyRate : null,
-        contract_value: type === 'rented' ? parseCurrency(contractValueStr) : null,
-        contract_start_date: type === 'rented' ? (contractStartDate || null) : null,
-        contract_end_date: type === 'rented' ? (contractEndDate || null) : null,
-        contract_initial_km: type === 'rented' && contractInitialKm ? Number(contractInitialKm) : null,
-        contract_km_limit: type === 'rented' && contractKmLimit ? Number(contractKmLimit) : null,
+        estimated_value: estimatedValue,
+        purchase_date: purchaseDate || null,
+        installment_value: installmentValue,
+        installments_total: installmentsTotal,
+        installments_paid: installmentsPaid,
+        payment_due_day: paymentDueDay,
+        down_payment: downPayment,
+        total_vehicle_value: totalVehicleValue,
+        contract_value: contractValue,
+        contract_start_date: contractStartDate || null,
+        contract_end_date: contractEndDate || null,
+        contract_initial_km: parsedContractInitialKm,
+        contract_km_limit: parsedContractKmLimit,
+        rental_billing_period: rentalBillingPeriod || null,
+        rental_due_day: rentalDueDay,
+        excess_km_rate: excessKmRate,
+        rental_company: trimmedRentalCompany ? truncateString(trimmedRentalCompany, 100) : null,
       });
 
       if (editingId) {
@@ -161,40 +280,57 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
           handleFirestoreError(err, OperationType.CREATE, 'vehicles');
         }
 
-        if (type === 'rented' && newVehicleId) {
-          const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
-          const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
-          if (rentCat) {
-            try {
-              const rentBatch = writeBatch(db);
-              const rentRef = doc(collection(db, 'lancamentos'));
-              rentBatch.set(rentRef, {
-                ...sanitizeLancamentoInput({
-                  user_id: user.id,
-                  tipo: 'despesa',
-                  categoria_id: rentCat.id,
-                  vehicle_id: newVehicleId,
-                  valor: parseCurrency(contractValueStr),
-                  data: contractStartDate || format(new Date(), 'yyyy-MM-dd'),
-                  observacao: `Pagamento inicial do contrato - ${name}`,
-                }),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
+        let postSaveWarning = '';
+        if ((ownershipType === 'rented' || ownershipType === 'financed') && newVehicleId) {
+          try {
+            const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
+            const userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
+            const newVehicleRecord: Vehicle = {
+              id: newVehicleId,
+              user_id: user.id,
+              ...vehiclePayload,
+              created_at: new Date().toISOString(),
+            } as Vehicle;
+            const drafts = generateMissingPlannedVehicleEntries({
+              userId: user.id,
+              vehicles: [newVehicleRecord],
+              categorias: userCats,
+              existingLancamentos: lancamentos,
+              todayStr: format(new Date(), 'yyyy-MM-dd'),
+              onlyVehicleId: newVehicleId,
+              firstOnly: true,
+            });
+            if (drafts.length > 0) {
+              const plannedBatch = writeBatch(db);
+              const nowTs = serverTimestamp();
+              drafts.forEach(({ docId, payload: draftPayload }) => {
+                plannedBatch.set(doc(db, 'lancamentos', docId), {
+                  ...sanitizeLancamentoInput(draftPayload),
+                  createdAt: nowTs,
+                  updatedAt: nowTs,
+                });
               });
-              await attachReferralProgressToBatch(rentBatch, user.id, rentRef.id);
-              await rentBatch.commit();
-            } catch (err) {
-              handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
+              await plannedBatch.commit();
             }
+          } catch (err) {
+            postSaveWarning = `Veículo salvo, mas não foi possível gerar o lançamento previsto automaticamente: ${extractReadableError(err, 'erro ao gravar lançamento previsto.')}`;
           }
         }
+
+        resetForm();
+        setIsFormOpen(false);
+        refetch();
+        if (postSaveWarning) {
+          setErrorMsg(postSaveWarning);
+        }
+        return;
       }
 
       resetForm();
       setIsFormOpen(false);
       refetch();
-    } catch {
-      setErrorMsg('Erro ao salvar veículo.');
+    } catch (err) {
+      setErrorMsg(extractReadableError(err, 'Erro ao salvar veículo.'));
     } finally {
       setLoading(false);
     }
@@ -204,27 +340,41 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     setName('');
     setPlate('');
     setVehicleCategory('car');
-    setType('own');
+    setOwnershipType('paid_off');
     setStatus('active');
     setInitialOdometer('');
     setFuelType('gasolina');
     setHomeEnergyRateStr('');
+    setEstimatedValueStr('');
+    setPurchaseDate('');
+    setInstallmentValueStr('');
+    setInstallmentsTotalStr('');
+    setInstallmentsPaidStr('');
+    setPaymentDueDayStr('');
+    setDownPaymentStr('');
+    setTotalVehicleValueStr('');
     setContractValueStr('');
     setContractStartDate('');
     setContractEndDate('');
     setContractInitialKm('');
     setContractKmLimit('');
+    setRentalBillingPeriod('');
+    setRentalDueDayStr('');
+    setExcessKmRateStr('');
+    setRentalCompany('');
+    setErrorMsg('');
     setEditingId(null);
     setIsFormOpen(false);
   };
 
   const handleEdit = (vehicle: Vehicle) => {
+    setErrorMsg('');
     setEditingId(vehicle.id);
     setIsFormOpen(true);
     setName(vehicle.name);
     setPlate(vehicle.plate);
     setVehicleCategory(vehicle.vehicle_category || 'car');
-    setType(vehicle.type);
+    setOwnershipType(resolveVehicleOwnershipType(vehicle));
     setStatus(vehicle.status || 'active');
     setInitialOdometer(vehicle.initial_odometer.toString());
     setFuelType(vehicle.fuel_type || 'gasolina');
@@ -233,20 +383,76 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         ? formatCurrency(vehicle.home_energy_rate)
         : '',
     );
-    
-    if (vehicle.type === 'rented') {
-      setContractValueStr(formatCurrency(vehicle.contract_value || 0));
-      setContractStartDate(vehicle.contract_start_date || '');
-      setContractEndDate(vehicle.contract_end_date || '');
-      setContractInitialKm(vehicle.contract_initial_km?.toString() || '');
-      setContractKmLimit(vehicle.contract_km_limit?.toString() || '');
-    } else {
-      setContractValueStr('');
-      setContractStartDate('');
-      setContractEndDate('');
-      setContractInitialKm('');
-      setContractKmLimit('');
-    }
+
+    // Load all ownership fields so switching ownership while editing preserves existing data
+    setEstimatedValueStr(
+      vehicle.estimated_value !== undefined && vehicle.estimated_value !== null
+        ? formatCurrency(vehicle.estimated_value)
+        : '',
+    );
+    setPurchaseDate(vehicle.purchase_date || '');
+
+    setInstallmentValueStr(
+      vehicle.installment_value !== undefined && vehicle.installment_value !== null
+        ? formatCurrency(vehicle.installment_value)
+        : '',
+    );
+    setInstallmentsTotalStr(
+      vehicle.installments_total !== undefined && vehicle.installments_total !== null
+        ? vehicle.installments_total.toString()
+        : '',
+    );
+    setInstallmentsPaidStr(
+      vehicle.installments_paid !== undefined && vehicle.installments_paid !== null
+        ? vehicle.installments_paid.toString()
+        : '',
+    );
+    setPaymentDueDayStr(
+      vehicle.payment_due_day !== undefined && vehicle.payment_due_day !== null
+        ? vehicle.payment_due_day.toString()
+        : '',
+    );
+    setDownPaymentStr(
+      vehicle.down_payment !== undefined && vehicle.down_payment !== null
+        ? formatCurrency(vehicle.down_payment)
+        : '',
+    );
+    setTotalVehicleValueStr(
+      vehicle.total_vehicle_value !== undefined && vehicle.total_vehicle_value !== null
+        ? formatCurrency(vehicle.total_vehicle_value)
+        : '',
+    );
+
+    setContractValueStr(
+      vehicle.contract_value !== undefined && vehicle.contract_value !== null
+        ? formatCurrency(vehicle.contract_value)
+        : '',
+    );
+    setContractStartDate(vehicle.contract_start_date || '');
+    setContractEndDate(vehicle.contract_end_date || '');
+    setContractInitialKm(
+      vehicle.contract_initial_km !== undefined && vehicle.contract_initial_km !== null
+        ? vehicle.contract_initial_km.toString()
+        : '',
+    );
+    setContractKmLimit(
+      vehicle.contract_km_limit !== undefined && vehicle.contract_km_limit !== null
+        ? vehicle.contract_km_limit.toString()
+        : '',
+    );
+    setRentalBillingPeriod(vehicle.rental_billing_period || '');
+    setRentalDueDayStr(
+      vehicle.rental_due_day !== undefined && vehicle.rental_due_day !== null
+        ? vehicle.rental_due_day.toString()
+        : '',
+    );
+    setExcessKmRateStr(
+      vehicle.excess_km_rate !== undefined && vehicle.excess_km_rate !== null
+        ? formatCurrency(vehicle.excess_km_rate)
+        : '',
+    );
+    setRentalCompany(vehicle.rental_company || '');
+
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -298,10 +504,13 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         handleFirestoreError(err, OperationType.UPDATE, `vehicles/${renewingVehicle.id}`);
       }
 
-      const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
-      const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
-      if (rentCat) {
-        try {
+      let postRenewWarning = '';
+      try {
+        const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
+        const rentCat = catSnap.docs.find((d) => String(d.data().nome || '').toLowerCase() === 'aluguel');
+        if (rentCat) {
+          const todayStr = format(new Date(), 'yyyy-MM-dd');
+          const dueDate = renewStartDate && renewStartDate >= todayStr ? renewStartDate : todayStr;
           const renewBatch = writeBatch(db);
           const renewRef = doc(collection(db, 'lancamentos'));
           renewBatch.set(renewRef, {
@@ -311,39 +520,62 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
               categoria_id: rentCat.id,
               vehicle_id: renewingVehicle.id,
               valor: parseCurrency(renewContractValueStr),
-              data: renewStartDate || format(new Date(), 'yyyy-MM-dd'),
+              data: dueDate,
               observacao: `Pagamento de renovação de contrato - ${renewingVehicle.name}`,
+              status: 'planned',
+              planned_source: 'vehicle_rental',
             }),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          await attachReferralProgressToBatch(renewBatch, user.id, renewRef.id);
           await renewBatch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
         }
+      } catch (err) {
+        postRenewWarning = `Contrato renovado, mas não foi possível gerar o lançamento previsto automaticamente: ${extractReadableError(err, 'erro ao gravar lançamento previsto.')}`;
       }
 
       setRenewModalOpen(false);
       setRenewingVehicle(null);
       refetch();
-    } catch {
-      setErrorMsg('Erro ao renovar contrato.');
+      if (postRenewWarning) {
+        setErrorMsg(postRenewWarning);
+      }
+    } catch (err) {
+      setErrorMsg(extractReadableError(err, 'Erro ao renovar contrato.'));
     } finally {
       setLoading(false);
     }
   };
 
+  const futurePlannedForDeletingVehicle = deletingId
+    ? getFuturePlannedLancamentosForVehicle(lancamentos, deletingId, format(new Date(), 'yyyy-MM-dd'))
+    : [];
+
   const confirmDelete = (id: string) => {
     setDeletingId(id);
+    setDeleteFuturePlanned(true);
     setDeleteModalOpen(true);
   };
 
   const handleDelete = async () => {
     if (!deletingId) return;
     try {
+      const futurePlanned = getFuturePlannedLancamentosForVehicle(
+        lancamentos,
+        deletingId,
+        format(new Date(), 'yyyy-MM-dd'),
+      );
       try {
-        await deleteDoc(doc(db, 'vehicles', deletingId));
+        if (deleteFuturePlanned && futurePlanned.length > 0) {
+          const delBatch = writeBatch(db);
+          delBatch.delete(doc(db, 'vehicles', deletingId));
+          futurePlanned.forEach((item) => {
+            delBatch.delete(doc(db, 'lancamentos', item.id));
+          });
+          await delBatch.commit();
+        } else {
+          await deleteDoc(doc(db, 'vehicles', deletingId));
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `vehicles/${deletingId}`);
       }
@@ -356,7 +588,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   };
 
   const calculateMetrics = (vehicle: Vehicle) => {
-    const vLancamentos = lancamentos.filter(l => l.vehicle_id === vehicle.id);
+    const vLancamentos = lancamentos.filter(
+      (l) => l.vehicle_id === vehicle.id && !isPlannedLancamento(l),
+    );
     
     let totalReceitas = 0;
     let totalDespesas = 0;
@@ -553,6 +787,24 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         />
       )}
 
+      {!isFormOpen && !renewModalOpen && errorMsg && (
+        <div
+          role="alert"
+          data-testid="vehicle-page-error-banner"
+          className="flex items-start justify-between gap-3 p-3 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 text-sm rounded-lg border border-red-200 dark:border-red-800/50"
+        >
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg('')}
+            aria-label="Fechar aviso"
+            className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       <Card className="overflow-hidden border-none shadow-sm bg-white dark:bg-gray-900">
         <div 
           className="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors"
@@ -665,19 +917,21 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tipo (Posse) *</label>
-                  <CustomSelect 
-                    value={type} 
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Posse *</label>
+                  <CustomSelect
+                    value={ownershipType}
                     onChange={(val) => {
-                      const newType = val as 'own' | 'rented';
-                      setType(newType);
-                      if (newType === 'own' && status === 'deactivated') setStatus('active');
-                      if (newType === 'rented' && status === 'sold') setStatus('active');
+                      const nextOwnership = val as VehicleOwnershipType;
+                      setOwnershipType(nextOwnership);
+                      setErrorMsg('');
+                      const nextLegacy = ownershipTypeToLegacyType(nextOwnership);
+                      if (nextLegacy === 'own' && status === 'deactivated') setStatus('active');
+                      if (nextLegacy === 'rented' && status === 'sold') setStatus('active');
                     }}
-                    options={[
-                      { value: 'own', label: 'Próprio' },
-                      { value: 'rented', label: 'Alugado' }
-                    ]}
+                    options={VEHICLE_OWNERSHIP_OPTIONS.map((opt) => ({
+                      value: opt.value,
+                      label: opt.label,
+                    }))}
                   />
                 </div>
                 <div className="space-y-2">
@@ -687,7 +941,9 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                     onChange={(val) => setStatus(val as any)}
                     options={[
                       { value: 'active', label: 'Ativo' },
-                      ...(type === 'own' ? [{ value: 'sold', label: 'Vendido' }] : [{ value: 'deactivated', label: 'Desativado' }])
+                      ...(ownershipType === 'rented'
+                        ? [{ value: 'deactivated', label: 'Desativado' }]
+                        : [{ value: 'sold', label: 'Vendido' }])
                     ]}
                   />
                 </div>
@@ -739,53 +995,304 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                 )}
               </div>
 
-              {type === 'rented' && (
-                <div className="grid grid-cols-1 gap-6 md:grid-cols-2 mt-4 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-100 dark:border-gray-800">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Valor do Contrato</label>
-                    <Input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="R$ 0,00"
-                      value={contractValueStr}
-                      onChange={(e) => setContractValueStr(formatCurrencyInput(e.target.value))}
-                    />
+              {ownershipType === 'paid_off' && (
+                <div className="mt-4 p-4 bg-blue-50/50 dark:bg-blue-950/20 rounded-lg border border-blue-100 dark:border-blue-900/40 space-y-4">
+                  <div>
+                    <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                      Dados do Veículo Quitado (opcional)
+                    </h4>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Nenhum campo abaixo é obrigatório. Preencha se quiser registrar essas informações.
+                    </p>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data Início Contrato</label>
-                    <Input
-                      type="date"
-                      value={contractStartDate}
-                      onChange={(e) => setContractStartDate(e.target.value)}
-                    />
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <label htmlFor="estimated-value" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Valor estimado do veículo (R$)
+                      </label>
+                      <Input
+                        id="estimated-value"
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="R$ 0,00"
+                        value={estimatedValueStr}
+                        onChange={(e) => setEstimatedValueStr(formatCurrencyInput(e.target.value))}
+                      />
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Valor aproximado de mercado ou de revenda (opcional).
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="purchase-date" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Data de compra
+                      </label>
+                      <Input
+                        id="purchase-date"
+                        type="date"
+                        value={purchaseDate}
+                        onChange={(e) => setPurchaseDate(e.target.value)}
+                      />
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Data em que você adquiriu o veículo (opcional).
+                      </p>
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Data Fim Contrato</label>
-                    <Input
-                      type="date"
-                      value={contractEndDate}
-                      onChange={(e) => setContractEndDate(e.target.value)}
-                    />
+                </div>
+              )}
+
+              {ownershipType === 'financed' && (() => {
+                const preview = calculateFinancingSummary({
+                  installment_value: parseOptionalCurrencyField(installmentValueStr) ?? undefined,
+                  installments_total: parseOptionalNumberField(installmentsTotalStr) ?? undefined,
+                  installments_paid: parseOptionalNumberField(installmentsPaidStr) ?? undefined,
+                  payment_due_day: parseOptionalNumberField(paymentDueDayStr) ?? undefined,
+                });
+                return (
+                  <div className="mt-4 p-4 bg-orange-50/50 dark:bg-orange-950/20 rounded-lg border border-orange-100 dark:border-orange-900/40 space-y-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                        Dados do Financiamento
+                      </h4>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        O app calcula automaticamente quantas parcelas faltam e o total restante a pagar.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <label htmlFor="installment-value" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Valor da parcela (R$) *
+                        </label>
+                        <Input
+                          id="installment-value"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="R$ 0,00"
+                          value={installmentValueStr}
+                          onChange={(e) => setInstallmentValueStr(formatCurrencyInput(e.target.value))}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label htmlFor="installments-total" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Número total de parcelas *
+                        </label>
+                        <Input
+                          id="installments-total"
+                          type="number"
+                          inputMode="numeric"
+                          placeholder="Ex: 48"
+                          value={installmentsTotalStr}
+                          onChange={(e) => setInstallmentsTotalStr(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label htmlFor="installments-paid" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Parcelas já pagas *
+                        </label>
+                        <Input
+                          id="installments-paid"
+                          type="number"
+                          inputMode="numeric"
+                          placeholder="Ex: 12"
+                          value={installmentsPaidStr}
+                          onChange={(e) => setInstallmentsPaidStr(e.target.value)}
+                        />
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                          Informe de 0 até o número total de parcelas.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <label htmlFor="payment-due-day" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Dia de vencimento da parcela (1 a 31) *
+                        </label>
+                        <Input
+                          id="payment-due-day"
+                          type="number"
+                          inputMode="numeric"
+                          placeholder="Ex: 10"
+                          value={paymentDueDayStr}
+                          onChange={(e) => setPaymentDueDayStr(e.target.value)}
+                        />
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                          Dia do mês em que a parcela vence.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <label htmlFor="down-payment" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Valor de entrada (R$) — opcional
+                        </label>
+                        <Input
+                          id="down-payment"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="R$ 0,00"
+                          value={downPaymentStr}
+                          onChange={(e) => setDownPaymentStr(formatCurrencyInput(e.target.value))}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label htmlFor="total-vehicle-value" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                          Valor total do veículo (R$) — opcional
+                        </label>
+                        <Input
+                          id="total-vehicle-value"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="R$ 0,00"
+                          value={totalVehicleValueStr}
+                          onChange={(e) => setTotalVehicleValueStr(formatCurrencyInput(e.target.value))}
+                        />
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                          Valor total combinado na compra do veículo (opcional).
+                        </p>
+                      </div>
+                    </div>
+                    {preview.hasData && (
+                      <div className="p-3 bg-white dark:bg-gray-900 rounded-lg border border-orange-200/70 dark:border-orange-800/40 text-xs text-gray-700 dark:text-gray-300 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Parcelas restantes: <strong>{preview.remainingInstallments}</strong>
+                        </span>
+                        <span>
+                          Total restante: <strong>{formatCurrency(preview.remainingAmount)}</strong>
+                        </span>
+                      </div>
+                    )}
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">KM Inicial Contrato</label>
-                    <Input
-                      type="number"
-                      inputMode="numeric"
-                      placeholder="Ex: 50000"
-                      value={contractInitialKm}
-                      onChange={(e) => setContractInitialKm(e.target.value)}
-                    />
+                );
+              })()}
+
+              {ownershipType === 'rented' && (
+                <div className="mt-4 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-100 dark:border-gray-800 space-y-4">
+                  <div>
+                    <h4 className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                      Dados do Contrato de Aluguel
+                    </h4>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Franquia de KM (Limite)</label>
-                    <Input
-                      type="number"
-                      inputMode="numeric"
-                      placeholder="Ex: 5000"
-                      value={contractKmLimit}
-                      onChange={(e) => setContractKmLimit(e.target.value)}
-                    />
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Periodicidade do aluguel
+                      </label>
+                      <CustomSelect
+                        value={rentalBillingPeriod}
+                        onChange={(val) => setRentalBillingPeriod(val as RentalBillingPeriod)}
+                        placeholder="Selecione..."
+                        options={RENTAL_BILLING_PERIOD_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: opt.label,
+                        }))}
+                      />
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Define se o valor do contrato é pago por semana ou por mês.
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="contract-value" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        {getContractValueLabel(rentalBillingPeriod)}
+                      </label>
+                      <Input
+                        id="contract-value"
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="R$ 0,00"
+                        value={contractValueStr}
+                        onChange={(e) => setContractValueStr(formatCurrencyInput(e.target.value))}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="rental-due-day" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Dia de vencimento (1 a 31)
+                      </label>
+                      <Input
+                        id="rental-due-day"
+                        type="number"
+                        inputMode="numeric"
+                        placeholder="Ex: 5"
+                        value={rentalDueDayStr}
+                        onChange={(e) => setRentalDueDayStr(e.target.value)}
+                      />
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Dia de pagamento do aluguel.
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="rental-company" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Nome da locadora — opcional
+                      </label>
+                      <Input
+                        id="rental-company"
+                        type="text"
+                        placeholder="Ex: Localiza, Movida, Kovi"
+                        value={rentalCompany}
+                        onChange={(e) => setRentalCompany(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="contract-start-date" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Data Início Contrato
+                      </label>
+                      <Input
+                        id="contract-start-date"
+                        type="date"
+                        value={contractStartDate}
+                        onChange={(e) => setContractStartDate(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="contract-end-date" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Data Fim Contrato
+                      </label>
+                      <Input
+                        id="contract-end-date"
+                        type="date"
+                        value={contractEndDate}
+                        onChange={(e) => setContractEndDate(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="contract-initial-km" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        KM Inicial Contrato
+                      </label>
+                      <Input
+                        id="contract-initial-km"
+                        type="number"
+                        inputMode="numeric"
+                        placeholder="Ex: 50000"
+                        value={contractInitialKm}
+                        onChange={(e) => setContractInitialKm(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="contract-km-limit" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Franquia de KM (Limite)
+                      </label>
+                      <Input
+                        id="contract-km-limit"
+                        type="number"
+                        inputMode="numeric"
+                        placeholder="Ex: 5000"
+                        value={contractKmLimit}
+                        onChange={(e) => setContractKmLimit(e.target.value)}
+                      />
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Limite de km incluído no contrato.
+                      </p>
+                    </div>
+                    <div className="space-y-2 md:col-span-2">
+                      <label htmlFor="excess-km-rate" className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Valor do km excedente (R$/km) — opcional
+                      </label>
+                      <Input
+                        id="excess-km-rate"
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="R$ 0,00"
+                        value={excessKmRateStr}
+                        onChange={(e) => setExcessKmRateStr(formatCurrencyInput(e.target.value))}
+                      />
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Valor cobrado pela locadora para cada km rodado acima da franquia (opcional).
+                      </p>
+                    </div>
                   </div>
                 </div>
               )}
@@ -812,6 +1319,14 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
       <div className="flex flex-col gap-4">
         {sortedVehicles.map((v) => {
           const metrics = calculateMetrics(v);
+          const ownership = resolveVehicleOwnershipType(v);
+          const financingSummary = calculateFinancingSummary(v);
+          const ownershipBadgeClasses =
+            ownership === 'financed'
+              ? 'bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400'
+              : ownership === 'rented'
+                ? 'bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400'
+                : 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400';
           return (
             <Card key={v.id} className={`overflow-hidden transition-all duration-200 bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 ${v.status !== 'active' ? 'opacity-75 grayscale-[0.5]' : 'hover:shadow-md'}`}>
               <div 
@@ -842,8 +1357,8 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                       <span className="bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 px-2 py-1 rounded-md uppercase tracking-wider">
                         {v.vehicle_category === 'motorcycle' ? 'Moto' : v.vehicle_category === 'truck' ? 'Caminhão' : v.vehicle_category === 'other' ? 'Outro' : 'Carro'}
                       </span>
-                      <span className={`px-2 py-1 rounded-md uppercase tracking-wider ${v.type === 'own' ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400' : 'bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400'}`}>
-                        {v.type === 'own' ? 'Próprio' : 'Alugado'}
+                      <span className={`px-2 py-1 rounded-md uppercase tracking-wider ${ownershipBadgeClasses}`}>
+                        {getVehicleOwnershipLabel(ownership)}
                       </span>
                       {isElectricVehicle(v) && (
                         <span className="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 px-2 py-1 rounded-md uppercase tracking-wider">
@@ -854,6 +1369,19 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                       {v.status === 'sold' && <span className="bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 px-2 py-1 rounded-md uppercase tracking-wider">Vendido</span>}
                       {v.status === 'deactivated' && <span className="bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 px-2 py-1 rounded-md uppercase tracking-wider">Desativado</span>}
                     </div>
+                    {ownership === 'financed' && financingSummary.hasData && (
+                      <p className="mt-1.5 text-xs text-gray-600 dark:text-gray-300">
+                        <span className="font-semibold">
+                          {financingSummary.remainingInstallments === 0
+                            ? 'Financiamento quitado'
+                            : `${financingSummary.remainingInstallments} ${financingSummary.remainingInstallments === 1 ? 'parcela restante' : 'parcelas restantes'}`}
+                        </span>
+                        <span className="mx-1.5 text-gray-400">•</span>
+                        <span>
+                          Falta pagar: <span className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(financingSummary.remainingAmount)}</span>
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
                 
@@ -973,6 +1501,75 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                     </div>
                   </PremiumLockedOverlay>
 
+                  {/* Section: Dados de Posse (Quitado / Financiado) */}
+                  {ownership === 'paid_off' && (v.estimated_value !== undefined || v.purchase_date) && (
+                    <div className="mb-8">
+                      <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full bg-blue-500 dark:bg-blue-400"></span>
+                        Veículo Quitado
+                      </h4>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                        {v.estimated_value !== undefined && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Valor Estimado</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(v.estimated_value)}</p>
+                          </div>
+                        )}
+                        {v.purchase_date && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Data de Compra</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{v.purchase_date.split('-').reverse().join('/')}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {ownership === 'financed' && financingSummary.hasData && (
+                    <div className="mb-8">
+                      <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full bg-orange-500 dark:bg-orange-400"></span>
+                        Financiamento
+                      </h4>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                        <div className="bg-orange-50 dark:bg-orange-900/20 p-4 rounded-xl border border-orange-100 dark:border-orange-800/50">
+                          <p className="text-xs font-medium text-orange-700/80 dark:text-orange-400/80 mb-1">Parcelas Restantes</p>
+                          <p className="font-bold text-lg text-orange-700 dark:text-orange-300">
+                            {financingSummary.remainingInstallments} / {financingSummary.totalInstallments}
+                          </p>
+                        </div>
+                        <div className="bg-orange-50 dark:bg-orange-900/20 p-4 rounded-xl border border-orange-100 dark:border-orange-800/50">
+                          <p className="text-xs font-medium text-orange-700/80 dark:text-orange-400/80 mb-1">Total Restante</p>
+                          <p className="font-bold text-lg text-orange-700 dark:text-orange-300">
+                            {formatCurrency(financingSummary.remainingAmount)}
+                          </p>
+                        </div>
+                        <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Valor da Parcela</p>
+                          <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(financingSummary.installmentValue)}</p>
+                        </div>
+                        <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Vencimento</p>
+                          <p className="font-semibold text-gray-900 dark:text-gray-100">
+                            {financingSummary.dueDay ? `Dia ${financingSummary.dueDay}` : '-'}
+                          </p>
+                        </div>
+                        {v.down_payment !== undefined && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Entrada</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(v.down_payment)}</p>
+                          </div>
+                        )}
+                        {v.total_vehicle_value !== undefined && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Valor Total</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(v.total_vehicle_value)}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Section: Contrato */}
                   {v.type === 'rented' && (
                     <div className="mb-8">
@@ -999,6 +1596,30 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                           <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">KM Inicial Contrato</p>
                           <p className="font-semibold text-gray-900 dark:text-gray-100">{v.contract_initial_km ? Math.round(v.contract_initial_km).toLocaleString('pt-BR') : '-'}</p>
                         </div>
+                        {v.rental_billing_period && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Periodicidade</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{getRentalBillingPeriodLabel(v.rental_billing_period)}</p>
+                          </div>
+                        )}
+                        {v.rental_due_day !== undefined && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Vencimento</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">Dia {v.rental_due_day}</p>
+                          </div>
+                        )}
+                        {v.excess_km_rate !== undefined && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">KM Excedente</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(v.excess_km_rate)}/km</p>
+                          </div>
+                        )}
+                        {v.rental_company && (
+                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Locadora</p>
+                            <p className="font-semibold text-gray-900 dark:text-gray-100">{v.rental_company}</p>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1068,9 +1689,30 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
         onClose={() => setDeleteModalOpen(false)}
         title="Confirmar Exclusão"
       >
-        <p className="mb-6 text-sm text-gray-600 dark:text-gray-400">
-          Tem certeza que deseja excluir este veículo? Os lançamentos atrelados a ele não serão apagados, apenas perderão o vínculo.
+        <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
+          Tem certeza que deseja excluir este veículo? Os lançamentos realizados nunca são apagados, apenas perdem o vínculo.
         </p>
+        {futurePlannedForDeletingVehicle.length > 0 && (
+          <label className="mb-6 flex items-start gap-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 p-3 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              data-testid="delete-future-planned-checkbox"
+              checked={deleteFuturePlanned}
+              onChange={(e) => setDeleteFuturePlanned(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[#F59E0B]"
+            />
+            <span className="text-amber-900 dark:text-amber-200">
+              Excluir também{' '}
+              <strong>
+                {futurePlannedForDeletingVehicle.length}{' '}
+                {futurePlannedForDeletingVehicle.length === 1
+                  ? 'lançamento previsto futuro'
+                  : 'lançamentos previstos futuros'}
+              </strong>{' '}
+              deste veículo.
+            </span>
+          </label>
+        )}
         <div className="flex flex-col sm:flex-row justify-end gap-2">
           <Button variant="outline" onClick={() => setDeleteModalOpen(false)} className="w-full sm:w-auto">
             Cancelar

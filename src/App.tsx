@@ -1,15 +1,17 @@
-import React, { useState, useEffect, Suspense, useCallback } from 'react';
+import React, { useState, useEffect, Suspense, useCallback, useRef } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
-import { docToProfile, ensureUserProfile, redeemEligibleReferrals } from '@/lib/firestoreHelpers';
+import { docToProfile, ensureUserProfile, redeemEligibleReferrals, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import {
+  enqueueOfflineItem,
   isNetworkOnline,
   isOfflineNetworkError,
   loadOfflineSnapshot,
   updateOfflineUserInSnapshot,
 } from '@/lib/offlineStore';
 import { performSafeSignOut, syncOfflineQueue } from '@/lib/offlineSync';
+import { generateMissingPlannedVehicleEntries } from '@/lib/plannedTransactions';
 import { User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
 import { getLegalPageKindFromPath, LEGAL_NAVIGATE_EVENT, navigateToPath } from '@/lib/legal';
@@ -325,6 +327,75 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
   }, [user.id, refetchAll]);
+
+  const plannedGenKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (loading || !user.id || vehicles.length === 0 || categorias.length === 0) return;
+    const nowLocal = new Date();
+    const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+    const vehiclesSig = vehicles
+      .map(
+        (v) =>
+          `${v.id}:${v.status}:${v.ownership_type || v.type}:${v.contract_value || 0}:${v.rental_billing_period || ''}:${v.rental_due_day || ''}:${v.contract_start_date || ''}:${v.contract_end_date || ''}:${v.installment_value || 0}:${v.installments_total || 0}:${v.installments_paid || 0}:${v.payment_due_day || ''}`,
+      )
+      .sort()
+      .join('|');
+    const runKey = `${user.id}__${todayStr}__${vehiclesSig}`;
+    if (plannedGenKeyRef.current === runKey) return;
+    plannedGenKeyRef.current = runKey;
+
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: user.id,
+      vehicles,
+      categorias,
+      existingLancamentos: lancamentos,
+      todayStr,
+      monthsAhead: 3,
+    });
+    if (drafts.length === 0) return;
+
+    let cancelled = false;
+    const persistDrafts = async () => {
+      try {
+        if (!isNetworkOnline()) {
+          await enqueueOfflineItem({
+            userId: user.id,
+            kind: 'create_lancamento',
+            docIds: drafts.map((d) => d.docId),
+            payloads: drafts.map((d) => sanitizeLancamentoInput(d.payload)),
+          });
+        } else {
+          const nowTs = serverTimestamp();
+          const batch = writeBatch(db);
+          drafts.forEach(({ docId, payload }) => {
+            batch.set(doc(db, 'lancamentos', docId), {
+              ...sanitizeLancamentoInput(payload),
+              createdAt: nowTs,
+              updatedAt: nowTs,
+            });
+          });
+          await batch.commit();
+        }
+        if (!cancelled) {
+          void refetch();
+        }
+      } catch (err) {
+        if (isOfflineNetworkError(err)) {
+          await enqueueOfflineItem({
+            userId: user.id,
+            kind: 'create_lancamento',
+            docIds: drafts.map((d) => d.docId),
+            payloads: drafts.map((d) => sanitizeLancamentoInput(d.payload)),
+          });
+          if (!cancelled) void refetch();
+        }
+      }
+    };
+    void persistDrafts();
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, user.id, vehicles, categorias, lancamentos, refetch]);
 
   useEffect(() => {
     if (!loading && user) {

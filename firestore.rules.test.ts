@@ -252,4 +252,685 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
     expect(matchBlock).toContain('allow delete: if false;');
     expect(matchBlock).not.toContain('isOwner(');
   });
+
+  it('validates the 13 new optional vehicle ownership fields and preserves owner-only isolation', () => {
+    const newFields = [
+      'ownership_type',
+      'estimated_value',
+      'purchase_date',
+      'installment_value',
+      'installments_total',
+      'installments_paid',
+      'payment_due_day',
+      'down_payment',
+      'total_vehicle_value',
+      'rental_billing_period',
+      'rental_due_day',
+      'excess_km_rate',
+      'rental_company',
+    ];
+
+    const validatorStart = rulesText.indexOf('function isValidVehicle(data)');
+    const validatorEnd = rulesText.indexOf('\n    function ', validatorStart + 10);
+    const validatorBlock = rulesText.slice(validatorStart, validatorEnd);
+
+    const matchStart = rulesText.indexOf('match /vehicles/{vehicleId}');
+    const matchEnd = rulesText.indexOf('match /manutencoes/', matchStart);
+    const matchBlock = rulesText.slice(matchStart, matchEnd);
+
+    for (const field of newFields) {
+      expect(blueprint.entities.Vehicle.properties[field]).toBeDefined();
+      expect(validatorBlock).toContain(`'${field}'`);
+      expect(matchBlock).toContain(`'${field}'`);
+    }
+
+    expect(validatorBlock).toContain("data.ownership_type in ['paid_off', 'financed', 'rented']");
+    expect(validatorBlock).toContain("data.rental_billing_period in ['weekly', 'monthly']");
+    expect(validatorBlock).toContain("isOptionalInt(data, 'installments_total', 0, 600)");
+    expect(validatorBlock).toContain("isOptionalInt(data, 'installments_paid', 0, 600)");
+    expect(validatorBlock).toContain('data.installments_paid <= data.installments_total');
+    expect(validatorBlock).toContain("isOptionalInt(data, 'payment_due_day', 1, 31)");
+    expect(validatorBlock).toContain("isOptionalInt(data, 'rental_due_day', 1, 31)");
+    expect(validatorBlock).toContain('data.estimated_value is number && data.estimated_value >= 0');
+    expect(validatorBlock).toContain('data.installment_value is number && data.installment_value >= 0');
+    expect(validatorBlock).toContain('data.down_payment is number && data.down_payment >= 0');
+    expect(validatorBlock).toContain('data.total_vehicle_value is number && data.total_vehicle_value >= 0');
+    expect(validatorBlock).toContain('data.excess_km_rate is number && data.excess_km_rate >= 0');
+    expect(validatorBlock).toContain("isOptionalString(data, 'purchase_date', 20)");
+    expect(validatorBlock).toContain("isOptionalString(data, 'rental_company', 100)");
+
+    // Owner-only isolation and strict extra-field rejection
+    expect(matchBlock).toContain('incoming().user_id == request.auth.uid');
+    expect(matchBlock).toContain('existing().user_id == request.auth.uid');
+    expect(matchBlock).toContain('incoming().diff(existing()).affectedKeys().hasOnly([');
+  });
+
+  it('validates optional planned/realized fields on lancamentos and preserves owner-only isolation', () => {
+    const newFields = ['status', 'planned_source', 'planned_key'];
+    const validatorStart = rulesText.indexOf('function isValidLancamento(data)');
+    const validatorEnd = rulesText.indexOf('\n    function ', validatorStart + 10);
+    const validatorBlock = rulesText.slice(validatorStart, validatorEnd);
+
+    const matchStart = rulesText.indexOf('match /lancamentos/{lancamentoId}');
+    const matchEnd = rulesText.indexOf('match /calculator_goals/', matchStart);
+    const matchBlock = rulesText.slice(matchStart, matchEnd);
+
+    for (const field of newFields) {
+      expect(blueprint.entities.Lancamento.properties[field]).toBeDefined();
+      expect(validatorBlock).toContain(`'${field}'`);
+      expect(matchBlock).toContain(`'${field}'`);
+    }
+
+    expect(validatorBlock).toContain("data.status in ['realized', 'planned']");
+    expect(validatorBlock).toContain(
+      "data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing']",
+    );
+    expect(validatorBlock).toContain("isOptionalString(data, 'planned_key', 128)");
+
+    expect(matchBlock).toContain('incoming().user_id == request.auth.uid');
+    expect(matchBlock).toContain('existing().user_id == request.auth.uid');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2 Real-App-Payload Rules Evaluator
+// Note: Local Firestore Emulator requires Java (not installed in this container).
+// This evaluator parses firestore.rules directly (hasAll, hasOnly, affectedKeys,
+// enums, integer/number bounds, isValidId regex, timestamps, isVerified, and
+// cross-document ownership lookups) and compares current rules against the
+// reconstructed pre-Phase-2 (Phase 1) lancamentos ruleset.
+// ---------------------------------------------------------------------------
+import { sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
+import {
+  generateMissingPlannedVehicleEntries,
+  getNextPaidInstallments,
+  getPreviousPaidInstallments,
+} from '@/lib/plannedTransactions';
+import type { Categoria, Vehicle } from '@/types';
+
+const SERVER_TIMESTAMP = Symbol('serverTimestamp');
+
+type RuleAuth = {
+  uid: string;
+  email: string;
+  email_verified: boolean;
+} | null;
+
+type MockDocs = Record<string, Record<string, unknown>>;
+
+function extractList(source: string, marker: string): string[] {
+  const start = source.indexOf(marker);
+  if (start === -1) throw new Error(`Marker not found: ${marker}`);
+  const openBracket = source.indexOf('[', start);
+  const closeBracket = source.indexOf(']', openBracket);
+  const body = source.slice(openBracket + 1, closeBracket);
+  return Array.from(body.matchAll(/'([^']+)'/g), (m) => m[1]);
+}
+
+function getFunctionBody(source: string, name: string): string {
+  const start = source.indexOf(`function ${name}(`);
+  if (start === -1) throw new Error(`Function not found: ${name}`);
+  const end = source.indexOf('\n    function ', start + 10);
+  const fallbackEnd = source.indexOf('// Collection Rules', start + 10);
+  const sliceEnd = end !== -1 ? end : fallbackEnd !== -1 ? fallbackEnd : source.length;
+  return source.slice(start, sliceEnd);
+}
+
+function getMatchBody(source: string, collectionMatch: string, nextMatch: string): string {
+  const start = source.indexOf(collectionMatch);
+  if (start === -1) throw new Error(`Match block not found: ${collectionMatch}`);
+  const end = source.indexOf(nextMatch, start);
+  return source.slice(start, end === -1 ? source.length : end);
+}
+
+function isValidIdValue(val: unknown): boolean {
+  return typeof val === 'string' && val.length >= 1 && val.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(val);
+}
+
+function isTimestampValue(val: unknown): boolean {
+  return val === SERVER_TIMESTAMP || val instanceof Date;
+}
+
+function isOptionalStringValue(data: Record<string, unknown>, field: string, maxLen: number): boolean {
+  if (!(field in data) || data[field] === null || data[field] === undefined) return true;
+  return typeof data[field] === 'string' && (data[field] as string).length <= maxLen;
+}
+
+function isOptionalNumberValue(data: Record<string, unknown>, field: string): boolean {
+  if (!(field in data) || data[field] === null || data[field] === undefined) return true;
+  return typeof data[field] === 'number' && Number.isFinite(data[field] as number);
+}
+
+function isOptionalIntValue(
+  data: Record<string, unknown>,
+  field: string,
+  minVal: number,
+  maxVal: number,
+): boolean {
+  if (!(field in data) || data[field] === null || data[field] === undefined) return true;
+  const v = data[field];
+  return typeof v === 'number' && Number.isInteger(v) && v >= minVal && v <= maxVal;
+}
+
+function isOptionalBoolValue(data: Record<string, unknown>, field: string): boolean {
+  if (!(field in data) || data[field] === null || data[field] === undefined) return true;
+  return typeof data[field] === 'boolean';
+}
+
+function hasOnlyKeys(keys: string[], allowed: string[]): boolean {
+  return keys.every((k) => allowed.includes(k));
+}
+
+function hasAllKeys(keys: string[], required: string[]): boolean {
+  return required.every((k) => keys.includes(k));
+}
+
+function getAffectedKeys(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): string[] {
+  const all = new Set([...Object.keys(existing), ...Object.keys(incoming)]);
+  return Array.from(all).filter((k) => !Object.is(existing[k], incoming[k]));
+}
+
+function stripFieldsFromRuleList(source: string, fieldsToRemove: string[]): string {
+  let out = source;
+  for (const field of fieldsToRemove) {
+    out = out.replaceAll(`'${field}', `, '');
+    out = out.replaceAll(`, '${field}'`, '');
+    out = out.replaceAll(`'${field}'`, '');
+  }
+  return out;
+}
+
+function evaluateVehicleWrite(
+  rulesSource: string,
+  op: 'create' | 'update',
+  vehicleId: string,
+  auth: RuleAuth,
+  incoming: Record<string, unknown>,
+  existing?: Record<string, unknown>,
+): { allowed: boolean; reason?: string } {
+  if (!auth || !auth.email_verified) return { allowed: false, reason: 'unverified' };
+  if (!isValidIdValue(vehicleId)) return { allowed: false, reason: 'invalid_doc_id' };
+
+  const fn = getFunctionBody(rulesSource, 'isValidVehicle');
+  const match = getMatchBody(rulesSource, 'match /vehicles/{vehicleId}', 'match /manutencoes/');
+  const required = extractList(fn, 'data.keys().hasAll(');
+  const allowed = extractList(fn, 'data.keys().hasOnly(');
+  const keys = Object.keys(incoming);
+
+  if (!hasAllKeys(keys, required)) return { allowed: false, reason: `missing_required:${required.filter((k) => !keys.includes(k)).join(',')}` };
+  if (!hasOnlyKeys(keys, allowed)) return { allowed: false, reason: `extra_field:${keys.filter((k) => !allowed.includes(k)).join(',')}` };
+  if (!isValidIdValue(incoming.user_id)) return { allowed: false, reason: 'invalid_user_id' };
+  if (typeof incoming.name !== 'string' || incoming.name.length < 1 || incoming.name.length > 100) return { allowed: false, reason: 'invalid_name' };
+  if (typeof incoming.plate !== 'string' || incoming.plate.length < 1 || incoming.plate.length > 20) return { allowed: false, reason: 'invalid_plate' };
+  if (!['own', 'rented'].includes(String(incoming.type))) return { allowed: false, reason: 'invalid_type' };
+  if ('ownership_type' in incoming && incoming.ownership_type !== null && !['paid_off', 'financed', 'rented'].includes(String(incoming.ownership_type))) return { allowed: false, reason: 'invalid_ownership_type' };
+  if ('vehicle_category' in incoming && incoming.vehicle_category !== null && !['car', 'motorcycle', 'truck', 'other'].includes(String(incoming.vehicle_category))) return { allowed: false, reason: 'invalid_vehicle_category' };
+  if (!['active', 'sold', 'deactivated'].includes(String(incoming.status))) return { allowed: false, reason: 'invalid_status' };
+  if (typeof incoming.initial_odometer !== 'number' || incoming.initial_odometer < 0) return { allowed: false, reason: 'invalid_initial_odometer' };
+  if (!isOptionalStringValue(incoming, 'fuel_type', 20)) return { allowed: false, reason: 'invalid_fuel_type' };
+  if ('home_energy_rate' in incoming && incoming.home_energy_rate !== null && (typeof incoming.home_energy_rate !== 'number' || incoming.home_energy_rate < 0)) return { allowed: false, reason: 'invalid_home_energy_rate' };
+  if ('estimated_value' in incoming && incoming.estimated_value !== null && (typeof incoming.estimated_value !== 'number' || incoming.estimated_value < 0)) return { allowed: false, reason: 'invalid_estimated_value' };
+  if (!isOptionalStringValue(incoming, 'purchase_date', 20)) return { allowed: false, reason: 'invalid_purchase_date' };
+  if ('installment_value' in incoming && incoming.installment_value !== null && (typeof incoming.installment_value !== 'number' || incoming.installment_value < 0)) return { allowed: false, reason: 'invalid_installment_value' };
+  if (!isOptionalIntValue(incoming, 'installments_total', 0, 600)) return { allowed: false, reason: 'invalid_installments_total' };
+  if (!isOptionalIntValue(incoming, 'installments_paid', 0, 600)) return { allowed: false, reason: 'invalid_installments_paid' };
+  if (
+    typeof incoming.installments_total === 'number' &&
+    typeof incoming.installments_paid === 'number' &&
+    incoming.installments_paid > incoming.installments_total
+  ) {
+    return { allowed: false, reason: 'installments_paid_gt_total' };
+  }
+  if (!isOptionalIntValue(incoming, 'payment_due_day', 1, 31)) return { allowed: false, reason: 'invalid_payment_due_day' };
+  if ('down_payment' in incoming && incoming.down_payment !== null && (typeof incoming.down_payment !== 'number' || incoming.down_payment < 0)) return { allowed: false, reason: 'invalid_down_payment' };
+  if ('total_vehicle_value' in incoming && incoming.total_vehicle_value !== null && (typeof incoming.total_vehicle_value !== 'number' || incoming.total_vehicle_value < 0)) return { allowed: false, reason: 'invalid_total_vehicle_value' };
+  if (!isOptionalNumberValue(incoming, 'contract_value')) return { allowed: false, reason: 'invalid_contract_value' };
+  if (!isOptionalStringValue(incoming, 'contract_start_date', 20)) return { allowed: false, reason: 'invalid_contract_start_date' };
+  if (!isOptionalStringValue(incoming, 'contract_end_date', 20)) return { allowed: false, reason: 'invalid_contract_end_date' };
+  if (!isOptionalNumberValue(incoming, 'contract_initial_km')) return { allowed: false, reason: 'invalid_contract_initial_km' };
+  if (!isOptionalNumberValue(incoming, 'contract_km_limit')) return { allowed: false, reason: 'invalid_contract_km_limit' };
+  if ('rental_billing_period' in incoming && incoming.rental_billing_period !== null && !['weekly', 'monthly'].includes(String(incoming.rental_billing_period))) return { allowed: false, reason: 'invalid_rental_billing_period' };
+  if (!isOptionalIntValue(incoming, 'rental_due_day', 1, 31)) return { allowed: false, reason: 'invalid_rental_due_day' };
+  if ('excess_km_rate' in incoming && incoming.excess_km_rate !== null && (typeof incoming.excess_km_rate !== 'number' || incoming.excess_km_rate < 0)) return { allowed: false, reason: 'invalid_excess_km_rate' };
+  if (!isOptionalStringValue(incoming, 'rental_company', 100)) return { allowed: false, reason: 'invalid_rental_company' };
+  if (!isTimestampValue(incoming.createdAt) || !isTimestampValue(incoming.updatedAt)) return { allowed: false, reason: 'invalid_timestamps' };
+
+  if (op === 'create') {
+    if (incoming.createdAt !== SERVER_TIMESTAMP || incoming.updatedAt !== SERVER_TIMESTAMP) return { allowed: false, reason: 'create_timestamp_must_be_request_time' };
+    if (incoming.user_id !== auth.uid) return { allowed: false, reason: 'owner_mismatch' };
+    return { allowed: true };
+  }
+
+  if (!existing) return { allowed: false, reason: 'missing_existing' };
+  if (incoming.createdAt !== existing.createdAt || incoming.updatedAt !== SERVER_TIMESTAMP) return { allowed: false, reason: 'update_timestamp_mismatch' };
+  if (incoming.user_id !== existing.user_id) return { allowed: false, reason: 'immutable_user_id' };
+  if (existing.user_id !== auth.uid) return { allowed: false, reason: 'owner_mismatch' };
+  const updateAllowed = extractList(match, 'affectedKeys().hasOnly(');
+  const affected = getAffectedKeys(existing, incoming);
+  if (!hasOnlyKeys(affected, updateAllowed)) {
+    return { allowed: false, reason: `disallowed_update_keys:${affected.filter((k) => !updateAllowed.includes(k)).join(',')}` };
+  }
+  return { allowed: true };
+}
+
+function evaluateLancamentoWrite(
+  rulesSource: string,
+  op: 'create' | 'update',
+  lancamentoId: string,
+  auth: RuleAuth,
+  incoming: Record<string, unknown>,
+  docs: MockDocs,
+  existing?: Record<string, unknown>,
+): { allowed: boolean; reason?: string } {
+  if (!auth || !auth.email_verified) return { allowed: false, reason: 'unverified' };
+  if (!isValidIdValue(lancamentoId)) return { allowed: false, reason: 'invalid_doc_id' };
+
+  const fn = getFunctionBody(rulesSource, 'isValidLancamento');
+  const match = getMatchBody(rulesSource, 'match /lancamentos/{lancamentoId}', 'match /calculator_goals/');
+  const required = extractList(fn, 'data.keys().hasAll(');
+  const allowed = extractList(fn, 'data.keys().hasOnly(');
+  const keys = Object.keys(incoming);
+
+  if (!hasAllKeys(keys, required)) return { allowed: false, reason: `missing_required:${required.filter((k) => !keys.includes(k)).join(',')}` };
+  if (!hasOnlyKeys(keys, allowed)) return { allowed: false, reason: `extra_field:${keys.filter((k) => !allowed.includes(k)).join(',')}` };
+  if (!isValidIdValue(incoming.user_id)) return { allowed: false, reason: 'invalid_user_id' };
+  if (!['receita', 'despesa', 'pessoal'].includes(String(incoming.tipo))) return { allowed: false, reason: 'invalid_tipo' };
+  if (!isValidIdValue(incoming.categoria_id)) return { allowed: false, reason: 'invalid_categoria_id' };
+  if (typeof incoming.valor !== 'number' || incoming.valor < 0) return { allowed: false, reason: 'invalid_valor' };
+  if (typeof incoming.data !== 'string' || incoming.data.length < 8 || incoming.data.length > 20) return { allowed: false, reason: 'invalid_data' };
+  if (typeof incoming.observacao !== 'string' || incoming.observacao.length > 500) return { allowed: false, reason: 'invalid_observacao' };
+  if (!isOptionalStringValue(incoming, 'vehicle_id', 128)) return { allowed: false, reason: 'invalid_vehicle_id' };
+  if (!isOptionalStringValue(incoming, 'shift_id', 128)) return { allowed: false, reason: 'invalid_shift_id' };
+  if (!isOptionalNumberValue(incoming, 'odometer')) return { allowed: false, reason: 'invalid_odometer' };
+  if (!isOptionalNumberValue(incoming, 'fuel_liters')) return { allowed: false, reason: 'invalid_fuel_liters' };
+  if (!isOptionalNumberValue(incoming, 'fuel_price_per_liter')) return { allowed: false, reason: 'invalid_fuel_price_per_liter' };
+  if (!isOptionalStringValue(incoming, 'fuel_type', 20)) return { allowed: false, reason: 'invalid_fuel_type' };
+  if (!isOptionalBoolValue(incoming, 'is_full_tank')) return { allowed: false, reason: 'invalid_is_full_tank' };
+  if (!isOptionalStringValue(incoming, 'group_id', 128)) return { allowed: false, reason: 'invalid_group_id' };
+  if (!isOptionalNumberValue(incoming, 'odometro_receita')) return { allowed: false, reason: 'invalid_odometro_receita' };
+  if (!isOptionalNumberValue(incoming, 'km_rodados')) return { allowed: false, reason: 'invalid_km_rodados' };
+
+  if (fn.includes("data.status in ['realized', 'planned']")) {
+    if ('status' in incoming && incoming.status !== null && !['realized', 'planned'].includes(String(incoming.status))) {
+      return { allowed: false, reason: 'invalid_status' };
+    }
+  }
+  if (fn.includes("data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing']")) {
+    if ('planned_source' in incoming && incoming.planned_source !== null && !['manual', 'vehicle_rental', 'vehicle_financing'].includes(String(incoming.planned_source))) {
+      return { allowed: false, reason: 'invalid_planned_source' };
+    }
+  }
+  if (fn.includes("isOptionalString(data, 'planned_key', 128)")) {
+    if (!isOptionalStringValue(incoming, 'planned_key', 128)) {
+      return { allowed: false, reason: 'invalid_planned_key' };
+    }
+  }
+  if (!isTimestampValue(incoming.createdAt) || !isTimestampValue(incoming.updatedAt)) return { allowed: false, reason: 'invalid_timestamps' };
+
+  const catDoc = docs[`categorias/${String(incoming.categoria_id)}`];
+  if (!catDoc || catDoc.user_id !== auth.uid) return { allowed: false, reason: 'categoria_owner_mismatch' };
+  if ('vehicle_id' in incoming && incoming.vehicle_id !== null && incoming.vehicle_id !== undefined) {
+    const vehDoc = docs[`vehicles/${String(incoming.vehicle_id)}`];
+    if (!vehDoc || vehDoc.user_id !== auth.uid) return { allowed: false, reason: 'vehicle_owner_mismatch' };
+  }
+
+  if (op === 'create') {
+    if (incoming.createdAt !== SERVER_TIMESTAMP || incoming.updatedAt !== SERVER_TIMESTAMP) return { allowed: false, reason: 'create_timestamp_must_be_request_time' };
+    if (incoming.user_id !== auth.uid) return { allowed: false, reason: 'owner_mismatch' };
+    return { allowed: true };
+  }
+
+  if (!existing) return { allowed: false, reason: 'missing_existing' };
+  if (incoming.createdAt !== existing.createdAt || incoming.updatedAt !== SERVER_TIMESTAMP) return { allowed: false, reason: 'update_timestamp_mismatch' };
+  if (incoming.user_id !== existing.user_id) return { allowed: false, reason: 'immutable_user_id' };
+  if (existing.user_id !== auth.uid) return { allowed: false, reason: 'owner_mismatch' };
+  const updateAllowed = extractList(match, 'affectedKeys().hasOnly(');
+  const affected = getAffectedKeys(existing, incoming);
+  if (!hasOnlyKeys(affected, updateAllowed)) {
+    return { allowed: false, reason: `disallowed_update_keys:${affected.filter((k) => !updateAllowed.includes(k)).join(',')}` };
+  }
+  return { allowed: true };
+}
+
+function buildPhase1Rules(source: string): string {
+  const fields = ['status', 'planned_source', 'planned_key'];
+  const fnStart = source.indexOf('function isValidLancamento(');
+  const fnEnd = source.indexOf('\n    function ', fnStart + 10);
+  const matchStart = source.indexOf('match /lancamentos/{lancamentoId}');
+  const matchEnd = source.indexOf('match /calculator_goals/', matchStart);
+
+  return (
+    source.slice(0, fnStart) +
+    stripFieldsFromRuleList(source.slice(fnStart, fnEnd), fields) +
+    source.slice(fnEnd, matchStart) +
+    stripFieldsFromRuleList(source.slice(matchStart, matchEnd), fields) +
+    source.slice(matchEnd)
+  );
+}
+
+describe('Phase 2 real-app writes vs Firestore rules (current vs pre-Phase-2)', () => {
+  const phase1Rules = buildPhase1Rules(rulesText);
+  const ownerAuth: RuleAuth = { uid: 'user_1', email: 'driver@example.com', email_verified: true };
+  const otherAuth: RuleAuth = { uid: 'user_2', email: 'other@example.com', email_verified: true };
+  const unverifiedAuth: RuleAuth = { uid: 'user_1', email: 'driver@example.com', email_verified: false };
+  const createdTs = new Date('2026-12-01T10:00:00.000Z');
+
+  const userCats: Categoria[] = [
+    { id: 'cat_parc', user_id: 'user_1', nome: 'Parcela do veículo', tipo: 'despesa', is_system_default: true, created_at: '2026-12-01T00:00:00Z' },
+    { id: 'cat_alug', user_id: 'user_1', nome: 'Aluguel', tipo: 'despesa', is_system_default: true, created_at: '2026-12-01T00:00:00Z' },
+    { id: 'cat_outra', user_id: 'user_1', nome: 'Seguro', tipo: 'despesa', is_system_default: false, created_at: '2026-12-01T00:00:00Z' },
+  ];
+
+  const baseDocs: MockDocs = {
+    'categorias/cat_parc': { user_id: 'user_1' },
+    'categorias/cat_alug': { user_id: 'user_1' },
+    'categorias/cat_outra': { user_id: 'user_1' },
+    'vehicles/veh_fin': { user_id: 'user_1' },
+    'vehicles/veh_rent': { user_id: 'user_1' },
+    'vehicles/veh_other': { user_id: 'user_2' },
+  };
+
+  it('manual planned lancamento (today and future, with and without vehicle) fails on Phase 1 rules and passes on current rules', () => {
+    const cases = [
+      { label: 'today without vehicle', data: '2026-12-20', vehicle_id: undefined },
+      { label: 'future without vehicle', data: '2026-12-28', vehicle_id: undefined },
+      { label: 'today with vehicle', data: '2026-12-20', vehicle_id: 'veh_fin' },
+      { label: 'future with vehicle', data: '2026-12-28', vehicle_id: 'veh_fin' },
+    ];
+
+    for (const c of cases) {
+      const payload = {
+        ...sanitizeLancamentoInput({
+          user_id: 'user_1',
+          tipo: 'despesa',
+          categoria_id: 'cat_outra',
+          valor: 320,
+          data: c.data,
+          observacao: `Previsto manual - ${c.label}`,
+          vehicle_id: c.vehicle_id,
+          status: 'planned',
+          planned_source: 'manual',
+        }),
+        createdAt: SERVER_TIMESTAMP,
+        updatedAt: SERVER_TIMESTAMP,
+      };
+
+      const phase1Result = evaluateLancamentoWrite(phase1Rules, 'create', 'manual_plan_1', ownerAuth, payload, baseDocs);
+      expect(phase1Result.allowed, c.label).toBe(false);
+      expect(phase1Result.reason).toContain('extra_field:');
+      expect(phase1Result.reason).toContain('status');
+
+      const currentResult = evaluateLancamentoWrite(rulesText, 'create', 'manual_plan_1', ownerAuth, payload, baseDocs);
+      expect(currentResult, c.label).toEqual({ allowed: true });
+    }
+  });
+
+  it('financed vehicle + auto-generated planned installment: vehicle passes Phase 1 & current; installment fails Phase 1 and passes current', () => {
+    const vehicleCreatePayload: Record<string, unknown> = {
+      user_id: 'user_1',
+      name: 'HB20 Financiado',
+      plate: 'FIN-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      vehicle_category: 'car',
+      status: 'active',
+      initial_odometer: 12000,
+      fuel_type: 'gasolina',
+      home_energy_rate: null,
+      estimated_value: null,
+      purchase_date: null,
+      installment_value: 1450,
+      installments_total: 48,
+      installments_paid: 6,
+      payment_due_day: 25,
+      down_payment: 10000,
+      total_vehicle_value: 79600,
+      contract_value: null,
+      contract_start_date: null,
+      contract_end_date: null,
+      contract_initial_km: null,
+      contract_km_limit: null,
+      rental_billing_period: null,
+      rental_due_day: null,
+      excess_km_rate: null,
+      rental_company: null,
+      createdAt: SERVER_TIMESTAMP,
+      updatedAt: SERVER_TIMESTAMP,
+    };
+
+    expect(evaluateVehicleWrite(phase1Rules, 'create', 'veh_fin', ownerAuth, vehicleCreatePayload)).toEqual({ allowed: true });
+    expect(evaluateVehicleWrite(rulesText, 'create', 'veh_fin', ownerAuth, vehicleCreatePayload)).toEqual({ allowed: true });
+
+    const financedVehicle: Vehicle = {
+      ...(vehicleCreatePayload as unknown as Vehicle),
+      id: 'veh_fin',
+      created_at: '2026-12-20T00:00:00Z',
+    };
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: 'user_1',
+      vehicles: [financedVehicle],
+      categorias: userCats,
+      existingLancamentos: [],
+      todayStr: '2026-12-20',
+      onlyVehicleId: 'veh_fin',
+      firstOnly: true,
+    });
+    expect(drafts).toHaveLength(1);
+
+    const plannedPayload = {
+      ...sanitizeLancamentoInput(drafts[0].payload),
+      createdAt: SERVER_TIMESTAMP,
+      updatedAt: SERVER_TIMESTAMP,
+    };
+
+    const phase1Res = evaluateLancamentoWrite(phase1Rules, 'create', drafts[0].docId, ownerAuth, plannedPayload, baseDocs);
+    expect(phase1Res.allowed).toBe(false);
+    expect(phase1Res.reason).toContain('planned_source');
+    expect(phase1Res.reason).toContain('planned_key');
+
+    expect(evaluateLancamentoWrite(rulesText, 'create', drafts[0].docId, ownerAuth, plannedPayload, baseDocs)).toEqual({
+      allowed: true,
+    });
+  });
+
+  it('rented vehicle (weekly & monthly) + auto-generated planned rent fails on Phase 1 and passes on current rules', () => {
+    const scenarios: Array<{ period: 'weekly' | 'monthly'; value: number }> = [
+      { period: 'weekly', value: 650 },
+      { period: 'monthly', value: 2400 },
+    ];
+
+    for (const s of scenarios) {
+      const rentedVehicle: Vehicle = {
+        id: 'veh_rent',
+        user_id: 'user_1',
+        name: `Onix ${s.period}`,
+        plate: 'LOC-1234',
+        type: 'rented',
+        ownership_type: 'rented',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 20000,
+        contract_value: s.value,
+        rental_billing_period: s.period,
+        rental_due_day: 25,
+        rental_company: 'Localiza',
+        created_at: '2026-12-20T00:00:00Z',
+      };
+
+      const drafts = generateMissingPlannedVehicleEntries({
+        userId: 'user_1',
+        vehicles: [rentedVehicle],
+        categorias: userCats,
+        existingLancamentos: [],
+        todayStr: '2026-12-20',
+        onlyVehicleId: 'veh_rent',
+        firstOnly: true,
+      });
+      expect(drafts).toHaveLength(1);
+
+      const plannedPayload = {
+        ...sanitizeLancamentoInput(drafts[0].payload),
+        createdAt: SERVER_TIMESTAMP,
+        updatedAt: SERVER_TIMESTAMP,
+      };
+
+      const phase1Res = evaluateLancamentoWrite(phase1Rules, 'create', drafts[0].docId, ownerAuth, plannedPayload, baseDocs);
+      expect(phase1Res.allowed, s.period).toBe(false);
+      expect(phase1Res.reason).toContain('status');
+
+      expect(
+        evaluateLancamentoWrite(rulesText, 'create', drafts[0].docId, ownerAuth, plannedPayload, baseDocs),
+        s.period,
+      ).toEqual({ allowed: true });
+    }
+  });
+
+  it('confirming a planned entry (realized + installments_paid++) fails on Phase 1 and passes on current rules', () => {
+    const existingLanc: Record<string, unknown> = {
+      user_id: 'user_1',
+      tipo: 'despesa',
+      categoria_id: 'cat_parc',
+      vehicle_id: 'veh_fin',
+      valor: 1450,
+      data: '2026-12-25',
+      observacao: 'Parcela 7/48 - HB20 Financiado',
+      status: 'planned',
+      planned_source: 'vehicle_financing',
+      planned_key: 'financing_veh_fin_2026-12-25',
+      createdAt: createdTs,
+      updatedAt: createdTs,
+    };
+    const confirmedLanc = {
+      ...existingLanc,
+      status: 'realized',
+      valor: 1475.5,
+      data: '2026-12-24',
+      updatedAt: SERVER_TIMESTAMP,
+    };
+
+    const existingVeh: Record<string, unknown> = {
+      user_id: 'user_1',
+      name: 'HB20 Financiado',
+      plate: 'FIN-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 12000,
+      installment_value: 1450,
+      installments_total: 48,
+      installments_paid: 6,
+      payment_due_day: 25,
+      createdAt: createdTs,
+      updatedAt: createdTs,
+    };
+    const nextPaid = getNextPaidInstallments(existingVeh as unknown as Vehicle);
+    expect(nextPaid).toBe(7);
+    const updatedVeh = { ...existingVeh, installments_paid: nextPaid, updatedAt: SERVER_TIMESTAMP };
+
+    expect(evaluateLancamentoWrite(phase1Rules, 'update', 'plan_fin_veh_fin_2026-12-25', ownerAuth, confirmedLanc, baseDocs, existingLanc).allowed).toBe(false);
+    expect(evaluateLancamentoWrite(rulesText, 'update', 'plan_fin_veh_fin_2026-12-25', ownerAuth, confirmedLanc, baseDocs, existingLanc)).toEqual({ allowed: true });
+    expect(evaluateVehicleWrite(rulesText, 'update', 'veh_fin', ownerAuth, updatedVeh, existingVeh)).toEqual({ allowed: true });
+  });
+
+  it('reverting a realized entry back to planned (installments_paid--) fails on Phase 1 and passes on current rules', () => {
+    const existingLanc: Record<string, unknown> = {
+      user_id: 'user_1',
+      tipo: 'despesa',
+      categoria_id: 'cat_parc',
+      vehicle_id: 'veh_fin',
+      valor: 1450,
+      data: '2026-12-25',
+      observacao: 'Parcela 7/48 - HB20 Financiado',
+      status: 'realized',
+      planned_source: 'vehicle_financing',
+      planned_key: 'financing_veh_fin_2026-12-25',
+      createdAt: createdTs,
+      updatedAt: createdTs,
+    };
+    const revertedLanc = {
+      ...existingLanc,
+      status: 'planned',
+      updatedAt: SERVER_TIMESTAMP,
+    };
+
+    const existingVeh: Record<string, unknown> = {
+      user_id: 'user_1',
+      name: 'HB20 Financiado',
+      plate: 'FIN-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 12000,
+      installment_value: 1450,
+      installments_total: 48,
+      installments_paid: 7,
+      payment_due_day: 25,
+      createdAt: createdTs,
+      updatedAt: createdTs,
+    };
+    const prevPaid = getPreviousPaidInstallments(existingVeh as unknown as Vehicle);
+    expect(prevPaid).toBe(6);
+    const updatedVeh = { ...existingVeh, installments_paid: prevPaid, updatedAt: SERVER_TIMESTAMP };
+
+    expect(evaluateLancamentoWrite(phase1Rules, 'update', 'plan_fin_veh_fin_2026-12-25', ownerAuth, revertedLanc, baseDocs, existingLanc).allowed).toBe(false);
+    expect(evaluateLancamentoWrite(rulesText, 'update', 'plan_fin_veh_fin_2026-12-25', ownerAuth, revertedLanc, baseDocs, existingLanc)).toEqual({ allowed: true });
+    expect(evaluateVehicleWrite(rulesText, 'update', 'veh_fin', ownerAuth, updatedVeh, existingVeh)).toEqual({ allowed: true });
+  });
+
+  it('preserves strict owner isolation, email verification, enum bounds, and extra-field rejection', () => {
+    const validPlanned = {
+      ...sanitizeLancamentoInput({
+        user_id: 'user_1',
+        tipo: 'despesa',
+        categoria_id: 'cat_outra',
+        valor: 100,
+        data: '2026-12-25',
+        observacao: 'Teste',
+        vehicle_id: 'veh_fin',
+        status: 'planned',
+        planned_source: 'manual',
+      }),
+      createdAt: SERVER_TIMESTAMP,
+      updatedAt: SERVER_TIMESTAMP,
+    };
+
+    // Cross-user create/update denied
+    expect(evaluateLancamentoWrite(rulesText, 'create', 'l1', otherAuth, validPlanned, baseDocs).allowed).toBe(false);
+    expect(evaluateLancamentoWrite(rulesText, 'update', 'l1', otherAuth, { ...validPlanned, createdAt: createdTs }, baseDocs, { ...validPlanned, createdAt: createdTs, updatedAt: createdTs }).allowed).toBe(false);
+
+    // Cross-user vehicle attachment denied
+    expect(evaluateLancamentoWrite(rulesText, 'create', 'l2', ownerAuth, { ...validPlanned, vehicle_id: 'veh_other' }, baseDocs).allowed).toBe(false);
+
+    // Unverified email denied
+    expect(evaluateLancamentoWrite(rulesText, 'create', 'l3', unverifiedAuth, validPlanned, baseDocs).allowed).toBe(false);
+
+    // Extra undeclared field denied
+    expect(evaluateLancamentoWrite(rulesText, 'create', 'l4', ownerAuth, { ...validPlanned, unexpected: true }, baseDocs).allowed).toBe(false);
+
+    // Invalid status & planned_source denied
+    expect(evaluateLancamentoWrite(rulesText, 'create', 'l5', ownerAuth, { ...validPlanned, status: 'pending' }, baseDocs).allowed).toBe(false);
+    expect(evaluateLancamentoWrite(rulesText, 'create', 'l6', ownerAuth, { ...validPlanned, planned_source: 'auto' }, baseDocs).allowed).toBe(false);
+
+    // Invalid financing bounds & non-integer denied
+    const badVehBase: Record<string, unknown> = {
+      user_id: 'user_1',
+      name: 'Carro',
+      plate: 'AAA-0000',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 0,
+      installment_value: 1000,
+      installments_total: 12,
+      installments_paid: 13,
+      payment_due_day: 10,
+      createdAt: SERVER_TIMESTAMP,
+      updatedAt: SERVER_TIMESTAMP,
+    };
+    expect(evaluateVehicleWrite(rulesText, 'create', 'v_bad_1', ownerAuth, badVehBase).allowed).toBe(false);
+    expect(evaluateVehicleWrite(rulesText, 'create', 'v_bad_2', ownerAuth, { ...badVehBase, installments_paid: 1, installments_total: 12.5 }).allowed).toBe(false);
+  });
 });
