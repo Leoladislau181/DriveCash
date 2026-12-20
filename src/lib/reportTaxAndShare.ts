@@ -38,6 +38,11 @@ export interface WhatsAppSummaryInput {
   totalHours: number;
   ganhoPorKm?: number;
   ganhoPorHora?: number;
+  custoDeRodar?: number;
+  custoDeTerRealizado?: number;
+  depreciacaoEstimada?: number;
+  resultadoOperacional?: number;
+  resultadoFinal?: number;
 }
 
 export interface AccountantShareInput {
@@ -165,6 +170,11 @@ export function buildWhatsAppReportSummary(input: WhatsAppSummaryInput): string 
     totalHours,
     ganhoPorKm,
     ganhoPorHora,
+    custoDeRodar,
+    custoDeTerRealizado,
+    depreciacaoEstimada,
+    resultadoOperacional,
+    resultadoFinal,
   } = input;
 
   const formattedKm = `${Math.round(Math.max(0, kmTotal)).toLocaleString('pt-BR')} km`;
@@ -185,6 +195,11 @@ export function buildWhatsAppReportSummary(input: WhatsAppSummaryInput): string 
       ? ` (${formatPlainCurrency(ganhoPorHora)}/h)`
       : '';
 
+  const hasBreakdown =
+    custoDeRodar !== undefined &&
+    resultadoOperacional !== undefined &&
+    resultadoFinal !== undefined;
+
   const lines = [
     '*Resumo DriveCash*',
     `*Período:* ${periodLabel}`,
@@ -193,10 +208,26 @@ export function buildWhatsAppReportSummary(input: WhatsAppSummaryInput): string 
     `*Receitas:* ${formatPlainCurrency(receitas)}`,
     `*Despesas:* ${formatPlainCurrency(despesas)}`,
     `*Saldo:* ${formatPlainCurrency(saldo)}${marginSuffix}`,
+  ];
+
+  if (hasBreakdown) {
+    lines.push(
+      '',
+      `*Custo de rodar:* ${formatPlainCurrency(custoDeRodar)}`,
+      `*Resultado operacional:* ${formatPlainCurrency(resultadoOperacional)}`,
+      `*Custo de ter (aluguel/parcela):* ${formatPlainCurrency(custoDeTerRealizado || 0)}`,
+    );
+    if ((depreciacaoEstimada || 0) > 0) {
+      lines.push(`*Depreciação estimada (não sai do saldo):* ${formatPlainCurrency(depreciacaoEstimada || 0)}`);
+    }
+    lines.push(`*Resultado final:* ${formatPlainCurrency(resultadoFinal)}`);
+  }
+
+  lines.push(
     '',
     `*KM rodados:* ${formattedKm}${kmSuffix}`,
     `*Horas trabalhadas:* ${formattedHours}${hoursSuffix}`,
-  ];
+  );
 
   return lines.join('\n');
 }

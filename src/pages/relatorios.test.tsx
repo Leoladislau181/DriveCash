@@ -520,3 +520,157 @@ describe('Relatorios custom period filter', () => {
     expect(bestDayValue.className).not.toContain('text-[#059568]');
   });
 });
+
+describe('Relatorios cost separation (custo de rodar x custo de ter o veículo)', () => {
+  it('displays 3 blocks, allows editing and zeroing paid-off depreciation without changing Saldo, and renders ownership details per vehicle type', () => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const d = `${yyyy}-${mm}-05`;
+    const nextMonthDate = new Date(yyyy, now.getMonth() + 1, 15);
+    const nextInstallmentStr = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}-15`;
+    const nextRentalDate = new Date(yyyy, now.getMonth() + 1, 5);
+    const nextRentalStr = `${nextRentalDate.getFullYear()}-${String(nextRentalDate.getMonth() + 1).padStart(2, '0')}-05`;
+
+    const allCategorias: Categoria[] = [
+      ...categorias,
+      { id: 'c-maint', user_id: 'u1', nome: 'Manutenção', tipo: 'despesa', is_deductible: true, created_at: `${d}T00:00:00Z` },
+      { id: 'c-rent', user_id: 'u1', nome: 'Aluguel', tipo: 'despesa', is_deductible: true, created_at: `${d}T00:00:00Z` },
+      { id: 'c-parc', user_id: 'u1', nome: 'Parcela do Veículo', tipo: 'despesa', is_deductible: true, created_at: `${d}T00:00:00Z` },
+    ];
+
+    const ownershipVehicles: Vehicle[] = [
+      {
+        id: 'v-paid',
+        user_id: 'u1',
+        name: 'Onix Quitado',
+        plate: 'QTD-0001',
+        type: 'own',
+        ownership_type: 'paid_off',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 10000,
+        estimated_value: 50000, // 1% = R$ 500
+        created_at: `${d}T00:00:00Z`,
+      },
+      {
+        id: 'v-fin',
+        user_id: 'u1',
+        name: 'HB20 Financiado',
+        plate: 'FIN-0002',
+        type: 'own',
+        ownership_type: 'financed',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 5000,
+        installment_value: 1000,
+        installments_total: 36,
+        installments_paid: 10,
+        created_at: `${d}T00:00:00Z`,
+      },
+      {
+        id: 'v-rent',
+        user_id: 'u1',
+        name: 'Kwid Alugado',
+        plate: 'ALU-0003',
+        type: 'rented',
+        ownership_type: 'rented',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 2000,
+        contract_value: 800,
+        rental_billing_period: 'monthly',
+        contract_km_limit: 4000,
+        created_at: `${d}T00:00:00Z`,
+      },
+    ];
+
+    const periodEntries: Lancamento[] = [
+      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: allCategorias[0], vehicle_id: 'v-paid', vehicles: ownershipVehicles[0], valor: 4000, data: d, observacao: 'Uber', created_at: `${d}T09:00:00Z` },
+      { id: 'd-fuel', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: allCategorias[1], vehicle_id: 'v-paid', vehicles: ownershipVehicles[0], valor: 700, data: d, observacao: 'Gasolina', created_at: `${d}T10:00:00Z` },
+      { id: 'd-maint', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-maint', categorias: allCategorias[2], vehicle_id: 'v-paid', vehicles: ownershipVehicles[0], valor: 300, data: d, observacao: 'Óleo', created_at: `${d}T11:00:00Z` },
+      { id: 'd-rent', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-rent', categorias: allCategorias[3], vehicle_id: 'v-rent', vehicles: ownershipVehicles[2], valor: 800, data: d, observacao: 'Aluguel mês', planned_source: 'vehicle_rental', status: 'realized', created_at: `${d}T12:00:00Z` },
+      { id: 'd-parc', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-parc', categorias: allCategorias[4], vehicle_id: 'v-fin', vehicles: ownershipVehicles[1], valor: 1000, data: d, observacao: 'Parcela 10/36', planned_source: 'vehicle_financing', status: 'realized', created_at: `${d}T13:00:00Z` },
+      // Planned next due dates
+      { id: 'p-parc', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-parc', categorias: allCategorias[4], vehicle_id: 'v-fin', vehicles: ownershipVehicles[1], valor: 1000, data: nextInstallmentStr, observacao: 'Próx parcela', planned_source: 'vehicle_financing', status: 'planned', created_at: `${d}T14:00:00Z` },
+      { id: 'p-rent', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-rent', categorias: allCategorias[3], vehicle_id: 'v-rent', vehicles: ownershipVehicles[2], valor: 800, data: nextRentalStr, observacao: 'Próx aluguel', planned_source: 'vehicle_rental', status: 'planned', created_at: `${d}T15:00:00Z` },
+    ];
+
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={periodEntries}
+          vehicles={ownershipVehicles}
+          categorias={allCategorias}
+          workShifts={[]}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    const card = screen.getByTestId('reports-cost-separation');
+    expect(within(card).getByTestId('cost-block-ganhos').textContent).toContain('4.000,00');
+    expect(within(card).getByTestId('cost-block-rodar').textContent).toContain('1.000,00');
+    expect(within(card).getByTestId('cost-block-depreciacao').textContent).toContain('500,00');
+    expect(within(card).getByTestId('cost-block-ter').textContent).toContain('2.300,00'); // 800 + 1000 + 500
+    expect(within(card).getByTestId('cost-resultado-operacional').textContent).toContain('3.000,00');
+    expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('700,00');
+
+    // Saldo KPI stays realized-only (4000 - 2800 = 1200), unaffected by R$ 500 depreciation estimate
+    expect(screen.getAllByText(/1\.200,00/).length).toBeGreaterThan(0);
+
+    // Zero depreciation via button
+    fireEvent.click(screen.getByTestId('report-depreciation-zero'));
+    expect(within(card).getByTestId('cost-block-depreciacao').textContent).toContain('0,00');
+    expect(within(card).getByTestId('cost-block-ter').textContent).toContain('1.800,00');
+    expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('1.200,00');
+    // Editable input stays visible so user can set a new %
+    const depInput = screen.getByTestId('report-depreciation-input') as HTMLInputElement;
+    fireEvent.change(depInput, { target: { value: '2' } });
+    expect(within(card).getByTestId('cost-block-depreciacao').textContent).toContain('1.000,00');
+    expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('200,00');
+
+    // Check per-vehicle ownership details in Veículos e Combustível tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Veículos e Combustível' }));
+    const paidDetail = screen.getByTestId('vehicle-ownership-mobile-v-paid');
+    expect(paidDetail.textContent).toContain('50.000,00');
+    expect(paidDetail.textContent).toContain('1.000,00');
+
+    const finDetail = screen.getByTestId('vehicle-ownership-mobile-v-fin');
+    expect(finDetail.textContent).toContain('10/36');
+    expect(finDetail.textContent).toContain('faltam 26');
+    expect(finDetail.textContent).toContain('26.000,00');
+
+    const rentDetail = screen.getByTestId('vehicle-ownership-mobile-v-rent');
+    expect(rentDetail.textContent).toContain('800,00');
+    expect(rentDetail.textContent).toContain('4.000 km');
+  });
+
+  it('renders cleanly when vehicle has no ownership cost and no estimated value', () => {
+    const now = new Date();
+    const d = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-05`;
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={[
+            { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', vehicles: vehicles[0], valor: 1000, data: d, observacao: '', created_at: `${d}T10:00:00Z` },
+            { id: 'd1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', vehicles: vehicles[0], valor: 250, data: d, observacao: '', created_at: `${d}T11:00:00Z` },
+          ]}
+          vehicles={vehicles}
+          categorias={categorias}
+          workShifts={[]}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    const card = screen.getByTestId('reports-cost-separation');
+    expect(within(card).getByTestId('cost-block-ter').textContent).toContain('0,00');
+    expect(within(card).getByTestId('cost-resultado-operacional').textContent).toContain('750,00');
+    expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('750,00');
+    expect(screen.queryByTestId('report-depreciation-input')).toBeNull();
+  });
+});
+

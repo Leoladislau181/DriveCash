@@ -739,3 +739,74 @@ describe('Dashboard planned vs realized balances and upcoming alert', () => {
     expect(alert.textContent).toContain('350,00');
   });
 });
+
+describe('Dashboard compact Operacional and Final result', () => {
+  it('hides Operacional/Final strip when there is no custo de ter in the month', () => {
+    const now = new Date();
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const entries: Lancamento[] = [
+      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+      { id: 'd1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 300, data: `${ym}-06`, observacao: '', created_at: `${ym}-06T10:00:00Z` },
+    ];
+
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={vehicles}
+          categorias={categorias}
+          lancamentos={entries}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
+  });
+
+  it('shows compact Operacional/Final strip inside Saldo card when ownership cost exists and keeps Saldo atual untouched by depreciation', () => {
+    const now = new Date();
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const paidOffVehicles: Vehicle[] = [
+      {
+        ...vehicles[0],
+        ownership_type: 'paid_off',
+        estimated_value: 50000, // 1% = R$ 500 estimated depreciation
+      },
+    ];
+    const entries: Lancamento[] = [
+      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 3000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+      { id: 'd1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 1000, data: `${ym}-06`, observacao: '', created_at: `${ym}-06T10:00:00Z` },
+    ];
+
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={paidOffVehicles}
+          categorias={categorias}
+          lancamentos={entries}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    const saldoCard = screen.getByTestId('dashboard-card-saldo');
+    // Saldo atual remains strictly realized (3000 - 1000 = 2000), ignoring depreciation
+    expect(saldoCard.textContent).toContain('2.000,00');
+
+    const ownershipStrip = screen.getByTestId('dashboard-ownership-result');
+    expect(ownershipStrip.textContent).toContain('Operacional:');
+    expect(ownershipStrip.textContent).toContain('2.000,00');
+    expect(ownershipStrip.textContent).toContain('Final:');
+    expect(ownershipStrip.textContent).toContain('1.500,00');
+    expect(ownershipStrip.textContent).toContain('500,00');
+  });
+});
+

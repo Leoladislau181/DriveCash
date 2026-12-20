@@ -401,6 +401,22 @@ export function buildExportVehicleRows(
   vehicleStats: VehicleStatsInput[],
   vehicles: Vehicle[],
   metrics: FormattedTransactionMetrics[],
+  vehicleCostById?: Record<string, {
+    ownershipLabel: string;
+    ownershipType: 'paid_off' | 'financed' | 'rented';
+    runningCostInPeriod: number;
+    rentalInPeriod: number;
+    installmentInPeriod: number;
+    depreciationPeriod: number;
+    estimatedValue: number;
+    installmentsPaid: number;
+    installmentsRemaining: number;
+    installmentsTotal: number;
+    remainingBalance: number;
+    nextPlannedInstallmentDate: string | null;
+    nextPlannedRentalDate: string | null;
+    contractKmLimit: number | null;
+  }>,
 ): Record<string, string | number>[] {
   const kmByVehicleKey = new Map<string, number>();
   for (const m of metrics) {
@@ -414,7 +430,9 @@ export function buildExportVehicleRows(
       (v) => v.name === vs.nome && (!vs.placa || v.plate === vs.placa),
     );
     const totalKm = veh && kmByVehicleKey.has(veh.id) ? kmByVehicleKey.get(veh.id)! : null;
-    return {
+    const costInfo = veh && vehicleCostById ? vehicleCostById[veh.id] : undefined;
+
+    const baseRow: Record<string, string | number> = {
       'Veículo': vs.nome,
       'Placa': vs.placa || veh?.plate || '-',
       'Categoria do Veículo': formatVehicleCategoryLabel(veh?.vehicle_category),
@@ -437,6 +455,36 @@ export function buildExportVehicleRows(
       'Ganho por Hora': vs.ganhoPorHora > 0 ? roundTo(vs.ganhoPorHora, 2) : '-',
       'Cadastrado em': formatDateBr(veh?.created_at),
     };
+
+    if (costInfo) {
+      baseRow['Posse'] = costInfo.ownershipLabel;
+      baseRow['Custo de Rodar'] = roundTo(costInfo.runningCostInPeriod, 2);
+      baseRow['Aluguel no Período'] = roundTo(costInfo.rentalInPeriod, 2);
+      baseRow['Parcela no Período'] = roundTo(costInfo.installmentInPeriod, 2);
+      baseRow['Depreciação Estimada (não sai do saldo)'] = roundTo(costInfo.depreciationPeriod, 2);
+      baseRow['Valor Estimado (Patrimônio)'] =
+        costInfo.ownershipType === 'paid_off' && costInfo.estimatedValue > 0
+          ? roundTo(costInfo.estimatedValue, 2)
+          : '-';
+      baseRow['Parcelas (Pagas/Restantes)'] =
+        costInfo.ownershipType === 'financed' && costInfo.installmentsTotal > 0
+          ? `${costInfo.installmentsPaid} pagas / ${costInfo.installmentsRemaining} restantes`
+          : '-';
+      baseRow['Falta Pagar (Financiamento)'] =
+        costInfo.ownershipType === 'financed' && costInfo.installmentsTotal > 0
+          ? roundTo(costInfo.remainingBalance, 2)
+          : '-';
+      const nextDueDate =
+        costInfo.ownershipType === 'financed'
+          ? costInfo.nextPlannedInstallmentDate
+          : costInfo.ownershipType === 'rented'
+            ? costInfo.nextPlannedRentalDate
+            : null;
+      baseRow['Próximo Vencimento Previsto'] = nextDueDate ? formatDateBr(nextDueDate) : '-';
+      baseRow['Franquia de KM'] = costInfo.contractKmLimit != null ? costInfo.contractKmLimit : '-';
+    }
+
+    return baseRow;
   });
 }
 

@@ -31,7 +31,8 @@ import { getVehicleCurrentOdometer } from '@/lib/workShifts';
 import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
 import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
 import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
-import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
+import { calculateGoalProgressStatus, DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
+import { calculatePeriodCostBreakdown } from '@/lib/vehicleCostBreakdown';
 import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
 import { formatRemainingKmText, getMaintenanceAlertBannerSummary, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
 import {
@@ -381,10 +382,15 @@ export function Dashboard({
     return hours >= 12;
   }, []);
 
+  const currentMonthLancamentos = useMemo(
+    () =>
+      lancamentos.filter((l) =>
+        isWithinInterval(parseLocalDate(l.data), { start, end }),
+      ),
+    [lancamentos, start, end],
+  );
+
   const stats = useMemo(() => {
-    const currentMonthLancamentos = lancamentos.filter((l) =>
-      isWithinInterval(parseLocalDate(l.data), { start, end }),
-    );
     const monthBreakdown = calculateBalanceBreakdown(currentMonthLancamentos);
     const allTimeBreakdown = calculateBalanceBreakdown(lancamentos);
 
@@ -398,7 +404,21 @@ export function Dashboard({
       saldoPrevistoMes: monthBreakdown.projectedSaldo,
       plannedCountMes: monthBreakdown.plannedCount,
     };
-  }, [lancamentos, start, end]);
+  }, [currentMonthLancamentos, lancamentos]);
+
+  const monthCostBreakdown = useMemo(
+    () =>
+      calculatePeriodCostBreakdown({
+        periodLancamentos: currentMonthLancamentos,
+        allLancamentos: lancamentos,
+        vehicles,
+        categorias,
+        periodMonths: 1,
+        depreciationPercent: DEFAULT_MONTHLY_DEPRECIATION_PERCENT,
+        todayStr: format(now, 'yyyy-MM-dd'),
+      }),
+    [currentMonthLancamentos, lancamentos, vehicles, categorias, now],
+  );
 
   const upcomingPlanned = useMemo(() => {
     const todayStr = format(now, 'yyyy-MM-dd');
@@ -1088,6 +1108,45 @@ export function Dashboard({
                     Saldo atual considera só realizados; o previsto soma os previstos do mês.
                   </span>
                 </div>
+                {monthCostBreakdown.hasOwnershipCost && (
+                  <div
+                    data-testid="dashboard-ownership-result"
+                    className="mt-1.5 pt-1.5 border-t border-gray-100 dark:border-gray-800 text-[11px] sm:text-xs text-gray-600 dark:text-gray-300 pr-12 sm:pr-0"
+                  >
+                    <div className="flex flex-wrap items-center justify-start sm:justify-center gap-x-2 gap-y-0.5">
+                      <span>
+                        Operacional:{' '}
+                        <strong
+                          className={
+                            monthCostBreakdown.resultadoOperacional >= 0
+                              ? 'text-[#059568] dark:text-[#10B981]'
+                              : 'text-[#EF4444] dark:text-[#F87171]'
+                          }
+                        >
+                          {formatCurrency(monthCostBreakdown.resultadoOperacional)}
+                        </strong>
+                      </span>
+                      <span className="text-gray-300 dark:text-gray-600" aria-hidden="true">·</span>
+                      <span>
+                        Final:{' '}
+                        <strong
+                          className={
+                            monthCostBreakdown.resultadoFinal >= 0
+                              ? 'text-[#059568] dark:text-[#10B981]'
+                              : 'text-[#EF4444] dark:text-[#F87171]'
+                          }
+                        >
+                          {formatCurrency(monthCostBreakdown.resultadoFinal)}
+                        </strong>
+                      </span>
+                    </div>
+                    {monthCostBreakdown.hasDepreciationEstimate && (
+                      <span className="block text-[10px] text-gray-400 dark:text-gray-500">
+                        Inclui deprec. estimada ({formatCurrency(monthCostBreakdown.depreciacaoEstimada)}) — não altera o Saldo atual.
+                      </span>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </div>
           </div>

@@ -38,6 +38,12 @@ import {
 } from '@/lib/reportVehiclesFuel';
 import { buildWhatsAppReportSummary, calculatePeriodTaxSummary } from '@/lib/reportTaxAndShare';
 import { calculateBalanceBreakdown, isPlannedLancamento } from '@/lib/plannedTransactions';
+import { DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
+import {
+  calculatePeriodCostBreakdown,
+  getPeriodMonthsFactor,
+  type VehicleOwnershipCostDetail,
+} from '@/lib/vehicleCostBreakdown';
 import {
   ReportFilterType,
   ReportPeriodState,
@@ -119,6 +125,43 @@ function ReportKpiDelta({
   );
 }
 
+function formatIsoDateShort(dateStr: string | null | undefined): string | null {
+  if (!dateStr) return null;
+  const parts = dateStr.slice(0, 10).split('-');
+  if (parts.length !== 3) return dateStr;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function buildVehicleOwnershipPdfText(detail: VehicleOwnershipCostDetail | undefined): string {
+  if (!detail) return '';
+  if (detail.ownershipType === 'paid_off') {
+    if (detail.estimatedValue <= 0) return 'Quitado';
+    return `Quitado · Patrim.: ${formatCurrency(detail.estimatedValue)} · Deprec. est.: ${formatCurrency(detail.depreciationPeriod)}`;
+  }
+  if (detail.ownershipType === 'financed') {
+    const parts = [
+      `Financiado · ${detail.installmentsPaid}/${detail.installmentsTotal} pagas (faltam ${detail.installmentsRemaining})`,
+      `Falta: ${formatCurrency(detail.remainingBalance)}`,
+    ];
+    if (detail.nextPlannedInstallmentDate) {
+      parts.push(
+        `Próx.: ${formatIsoDateShort(detail.nextPlannedInstallmentDate)}${detail.nextPlannedInstallmentValue != null ? ` (${formatCurrency(detail.nextPlannedInstallmentValue)})` : ''}`,
+      );
+    }
+    return parts.join(' · ');
+  }
+  const parts = [`Alugado · Aluguel: ${formatCurrency(detail.rentalInPeriod)}`];
+  if (detail.nextPlannedRentalDate) {
+    parts.push(
+      `Próx.: ${formatIsoDateShort(detail.nextPlannedRentalDate)}${detail.nextPlannedRentalValue != null ? ` (${formatCurrency(detail.nextPlannedRentalValue)})` : ''}`,
+    );
+  }
+  if (detail.contractKmLimit != null) {
+    parts.push(`Franquia: ${detail.contractKmLimit.toLocaleString('pt-BR')} km`);
+  }
+  return parts.join(' · ');
+}
+
 export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user, refetch, onBack, onBackToHome }: RelatoriosProps) {
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
@@ -139,9 +182,20 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
   const [exportLoading, setExportLoading] = useState(false);
   const [whatsAppCopied, setWhatsAppCopied] = useState(false);
   const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<{ date: Date; profit: number; revenue: number; expenses: number } | null>(null);
+  const [depreciationPercentInput, setDepreciationPercentInput] = useState(
+    String(DEFAULT_MONTHLY_DEPRECIATION_PERCENT),
+  );
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
   );
+
+  const depreciationPercent = useMemo(() => {
+    const normalized = depreciationPercentInput.replace(',', '.').trim();
+    if (!normalized) return 0;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return DEFAULT_MONTHLY_DEPRECIATION_PERCENT;
+    return Math.max(0, Math.min(100, parsed));
+  }, [depreciationPercentInput]);
 
   const selectedDayDetail = useMemo(
     () =>
@@ -357,6 +411,25 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     };
   }, [filteredLancamentos, realizedAllLancamentos, periodRange, selectedVehicleId, workShifts]);
 
+  const periodCostBreakdown = useMemo(
+    () =>
+      calculatePeriodCostBreakdown({
+        periodLancamentos: filteredLancamentos,
+        allLancamentos: lancamentos,
+        vehicles,
+        categorias,
+        selectedVehicleId,
+        depreciationPercent,
+        periodMonths: getPeriodMonthsFactor({
+          filterType,
+          start: periodRange.start,
+          end: periodRange.end,
+        }),
+        todayStr: format(new Date(), 'yyyy-MM-dd'),
+      }),
+    [filteredLancamentos, lancamentos, vehicles, categorias, selectedVehicleId, depreciationPercent, filterType, periodRange],
+  );
+
   const fuelSummary = useMemo(
     () =>
       buildFuelSummaryCards({
@@ -540,6 +613,11 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       totalHours: shiftStats.totalHours,
       ganhoPorKm: currentEfficiency.ganhoPorKm,
       ganhoPorHora: shiftStats.ganhoPorHora,
+      custoDeRodar: periodCostBreakdown.custoDeRodar,
+      custoDeTerRealizado: periodCostBreakdown.custoDeTerRealizado,
+      depreciacaoEstimada: periodCostBreakdown.depreciacaoEstimada,
+      resultadoOperacional: periodCostBreakdown.resultadoOperacional,
+      resultadoFinal: periodCostBreakdown.resultadoFinal,
     });
     const ok = await copyTextToClipboard(summaryText);
     if (ok) {
@@ -803,14 +881,26 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       }
 
       // Stats Table
+      const depPctLabel = periodCostBreakdown.depreciacaoPercent.toLocaleString('pt-BR', {
+        maximumFractionDigits: 2,
+      });
       autoTable(doc, {
         startY: currentY,
-        head: [['Resumo Financeiro', 'Valor']],
+        head: [['Resumo Financeiro (Realizados)', 'Valor']],
         body: [
-          ['Total Receitas', formatCurrency(stats.receitas)],
-          ['Total Despesas', formatCurrency(stats.despesas)],
-          ['Saldo', formatCurrency(stats.lucroLiquido)],
-          ['Saldo Acumulado', formatCurrency(stats.saldoAcumulado)],
+          ['Ganhos (Realizados)', formatCurrency(periodCostBreakdown.ganhos)],
+          ['Custo de rodar (combustível, manutenção e operação)', formatCurrency(periodCostBreakdown.custoDeRodar)],
+          ['Resultado operacional (Ganhos - Custo de rodar)', formatCurrency(periodCostBreakdown.resultadoOperacional)],
+          ['Custo de ter — Aluguel (Realizado)', formatCurrency(periodCostBreakdown.aluguelRealizado)],
+          ['Custo de ter — Parcela do veículo (Realizado)', formatCurrency(periodCostBreakdown.parcelaRealizada)],
+          [
+            `Depreciação estimada (não sai do saldo) (${depPctLabel}% a.m.)`,
+            formatCurrency(periodCostBreakdown.depreciacaoEstimada),
+          ],
+          ['Custo de ter total (Realizado + Estimativa)', formatCurrency(periodCostBreakdown.custoDeTerTotal)],
+          ['Resultado final (Operacional - Custo de ter)', formatCurrency(periodCostBreakdown.resultadoFinal)],
+          ['Saldo (Realizado — sem depreciação)', formatCurrency(stats.lucroLiquido)],
+          ['Saldo Acumulado (Realizado)', formatCurrency(stats.saldoAcumulado)],
         ],
         theme: 'striped',
         headStyles: { fillColor: [245, 158, 11] },
@@ -819,7 +909,32 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         }
       });
 
-      currentY = (doc as any).lastAutoTable.finalY + 15;
+      currentY = (doc as any).lastAutoTable.finalY + 10;
+
+      if (plannedStats.plannedCount > 0) {
+        if (currentY + 35 > pageHeight) {
+          doc.addPage();
+          currentY = 20;
+        }
+        autoTable(doc, {
+          startY: currentY,
+          head: [[`Previstos no período (${plannedStats.plannedCount}) — fora do realizado`, 'Valor']],
+          body: [
+            ['Receitas previstas', formatCurrency(plannedStats.plannedReceitas)],
+            ['Despesas previstas', formatCurrency(plannedStats.plannedDespesas)],
+            ['Saldo previsto (só previstos)', formatCurrency(plannedStats.plannedSaldo)],
+          ],
+          theme: 'grid',
+          styles: { fontSize: 8.5, cellPadding: 2.2 },
+          headStyles: { fillColor: [217, 119, 6] },
+          columnStyles: {
+            1: { halign: 'right', fontStyle: 'bold' }
+          }
+        });
+        currentY = (doc as any).lastAutoTable.finalY + 12;
+      } else {
+        currentY += 5;
+      }
 
       // Category Summary Table
       doc.setFontSize(14);
@@ -890,8 +1005,10 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           const totalKm = matched && kmByVehicleId.has(matched.id)
             ? `${Math.round(kmByVehicleId.get(matched.id)!).toLocaleString('pt-BR')} km`
             : '-';
+          const matchedDetail = matched ? periodCostBreakdown.byVehicle[matched.id] : undefined;
+          const ownershipPdfLine = buildVehicleOwnershipPdfText(matchedDetail);
           return [
-            v.nome + (v.placa ? `\n${v.placa}` : ''),
+            v.nome + (v.placa ? `\n${v.placa}` : '') + (ownershipPdfLine ? `\n${ownershipPdfLine}` : ''),
             typeStr,
             formatFuelTypeLabel(matched?.fuel_type),
             formatCurrency(v.receitas),
@@ -1197,21 +1314,44 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
       const data = buildExportTransactionRows(exportMetrics);
       const totalKmPeriodo = exportMetrics.reduce((acc, m) => acc + (m.kmRodados ?? 0), 0);
 
+      const depPctLabelExcel = periodCostBreakdown.depreciacaoPercent.toLocaleString('pt-BR', {
+        maximumFractionDigits: 2,
+      });
       const summary: { Item: string; Valor: string | number }[] = [
-        { Item: 'Total Receitas', Valor: stats.receitas },
-        { Item: 'Total Despesas', Valor: stats.despesas },
-        { Item: 'Saldo', Valor: stats.lucroLiquido },
-        { Item: 'Saldo Acumulado', Valor: stats.saldoAcumulado },
+        { Item: 'Ganhos (Realizados)', Valor: periodCostBreakdown.ganhos },
+        { Item: 'Custo de rodar (combustível, manutenção e operação)', Valor: periodCostBreakdown.custoDeRodar },
+        { Item: 'Resultado operacional (Ganhos - Custo de rodar)', Valor: periodCostBreakdown.resultadoOperacional },
+        { Item: 'Custo de ter — Aluguel (Realizado)', Valor: periodCostBreakdown.aluguelRealizado },
+        { Item: 'Custo de ter — Parcela do veículo (Realizado)', Valor: periodCostBreakdown.parcelaRealizada },
+        { Item: `Depreciação estimada (não sai do saldo) (${depPctLabelExcel}% a.m.)`, Valor: periodCostBreakdown.depreciacaoEstimada },
+        { Item: 'Custo de ter total (Realizado + Estimativa)', Valor: periodCostBreakdown.custoDeTerTotal },
+        { Item: 'Resultado final (Operacional - Custo de ter)', Valor: periodCostBreakdown.resultadoFinal },
+        { Item: 'Total Receitas (Realizado)', Valor: stats.receitas },
+        { Item: 'Total Despesas (Realizado)', Valor: stats.despesas },
+        { Item: 'Saldo (Realizado — sem depreciação)', Valor: stats.lucroLiquido },
+        { Item: 'Saldo Acumulado (Realizado)', Valor: stats.saldoAcumulado },
         { Item: 'KM Rodados (Total no Período)', Valor: Math.round(totalKmPeriodo * 100) / 100 },
         { Item: 'Uso Pessoal (Custo Estimado)', Valor: stats.pessoalTotal },
         { Item: 'Uso Pessoal (KM)', Valor: stats.pessoalKmTotal },
       ];
+      if (plannedStats.plannedCount > 0) {
+        summary.push(
+          { Item: `Previstos — Receitas (${plannedStats.plannedCount} lanç.)`, Valor: plannedStats.plannedReceitas },
+          { Item: 'Previstos — Despesas', Valor: plannedStats.plannedDespesas },
+          { Item: 'Previstos — Saldo previsto', Valor: plannedStats.plannedSaldo },
+        );
+      }
       if (exportNotes.trim()) {
         summary.push({ Item: 'Observações do Relatório', Valor: exportNotes.trim() });
       }
 
       const categorySummary = buildExportCategoryRows(exportMetrics);
-      const vehicleSummary = buildExportVehicleRows(stats.porVeiculo, vehicles, exportMetrics);
+      const vehicleSummary = buildExportVehicleRows(
+        stats.porVeiculo,
+        vehicles,
+        exportMetrics,
+        periodCostBreakdown.byVehicle,
+      );
 
       const { start: rangeStart, end: rangeEnd } = periodRange;
 
@@ -1599,6 +1739,163 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
               </CardContent>
             </Card>
           </div>
+
+          <Card
+            data-testid="reports-cost-separation"
+            className="border border-gray-200/80 dark:border-gray-800 shadow-none rounded-2xl bg-white dark:bg-gray-900 overflow-hidden"
+          >
+            <CardHeader className="px-4 sm:px-5 py-3.5 border-b border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-sm sm:text-base font-semibold text-gray-900 dark:text-gray-100">
+                  Custo de rodar x Custo de ter o veículo
+                </CardTitle>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                  O <strong>resultado operacional</strong> mede quanto sobrou ao rodar (Ganhos − Custo de rodar). O <strong>resultado final</strong> também desconta o custo de ter o veículo (aluguel, parcela e depreciação estimada).
+                </p>
+              </div>
+              {periodCostBreakdown.hasPaidOffWithEstimatedValue && (
+                <div className="flex items-center gap-2 shrink-0 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 px-3 py-1.5">
+                  <label
+                    htmlFor="report-depreciation-percent"
+                    className="text-[11px] font-medium text-gray-600 dark:text-gray-300 whitespace-nowrap"
+                  >
+                    Deprec. %/mês
+                  </label>
+                  <input
+                    id="report-depreciation-percent"
+                    data-testid="report-depreciation-input"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.1"
+                    value={depreciationPercentInput}
+                    onChange={(e) => setDepreciationPercentInput(e.target.value)}
+                    className="w-16 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-2 py-1 text-xs font-semibold text-right tabular-nums text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
+                    aria-label="Percentual mensal de depreciação estimada"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="report-depreciation-zero"
+                    onClick={() => setDepreciationPercentInput('0')}
+                    disabled={periodCostBreakdown.depreciacaoPercent === 0}
+                    className="h-7 px-2 text-[11px] border-gray-300 dark:border-gray-600"
+                  >
+                    Zerar
+                  </Button>
+                </div>
+              )}
+            </CardHeader>
+            <CardContent className="p-4 sm:p-5 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="rounded-xl border border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/40 dark:bg-emerald-950/15 p-3.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#059568] dark:text-[#10B981]">
+                    1. Ganhos
+                  </p>
+                  <p
+                    data-testid="cost-block-ganhos"
+                    className="mt-1 text-xl font-bold text-[#059568] dark:text-[#10B981] tabular-nums"
+                  >
+                    {formatCurrency(periodCostBreakdown.ganhos)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                    Somente receitas realizadas no período.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-red-100 dark:border-red-900/40 bg-red-50/35 dark:bg-red-950/15 p-3.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#EF4444] dark:text-[#F87171]">
+                    2. Custo de rodar
+                  </p>
+                  <p
+                    data-testid="cost-block-rodar"
+                    className="mt-1 text-xl font-bold text-[#EF4444] dark:text-[#F87171] tabular-nums"
+                  >
+                    {formatCurrency(periodCostBreakdown.custoDeRodar)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                    Combustível/energia, manutenção e demais despesas operacionais realizadas.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/40 bg-amber-50/40 dark:bg-amber-950/15 p-3.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                    3. Custo de ter o veículo
+                  </p>
+                  <p
+                    data-testid="cost-block-ter"
+                    className="mt-1 text-xl font-bold text-amber-700 dark:text-amber-400 tabular-nums"
+                  >
+                    {formatCurrency(periodCostBreakdown.custoDeTerTotal)}
+                  </p>
+                  <div className="mt-1.5 space-y-0.5 text-[11px] text-gray-600 dark:text-gray-300 tabular-nums">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Aluguel (realizado)</span>
+                      <span className="font-medium">{formatCurrency(periodCostBreakdown.aluguelRealizado)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Parcela (realizada)</span>
+                      <span className="font-medium">{formatCurrency(periodCostBreakdown.parcelaRealizada)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-amber-200/60 dark:border-amber-900/40">
+                      <span className="text-amber-800 dark:text-amber-300">
+                        Deprec. estimada ({periodCostBreakdown.depreciacaoPercent.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% a.m.)
+                      </span>
+                      <span
+                        data-testid="cost-block-depreciacao"
+                        className="font-semibold text-amber-800 dark:text-amber-300"
+                      >
+                        {formatCurrency(periodCostBreakdown.depreciacaoEstimada)}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-gray-500 dark:text-gray-400 pt-0.5">
+                      Estimativa — não é lançamento e não sai do saldo.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200/70 dark:border-gray-700/70 px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">Resultado operacional</p>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">Ganhos − Custo de rodar</p>
+                  </div>
+                  <p
+                    data-testid="cost-resultado-operacional"
+                    className={`text-lg sm:text-xl font-bold tabular-nums shrink-0 ${
+                      periodCostBreakdown.resultadoOperacional >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                    }`}
+                  >
+                    {formatCurrency(periodCostBreakdown.resultadoOperacional)}
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200/70 dark:border-gray-700/70 px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">Resultado final</p>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Operacional − Custo de ter
+                      {periodCostBreakdown.hasDepreciationEstimate ? ' (inclui estimativa)' : ''}
+                    </p>
+                  </div>
+                  <p
+                    data-testid="cost-resultado-final"
+                    className={`text-lg sm:text-xl font-bold tabular-nums shrink-0 ${
+                      periodCostBreakdown.resultadoFinal >= 0
+                        ? 'text-[#059568] dark:text-[#10B981]'
+                        : 'text-[#EF4444] dark:text-[#F87171]'
+                    }`}
+                  >
+                    {formatCurrency(periodCostBreakdown.resultadoFinal)}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
 
           {plannedStats.plannedCount > 0 && (
             <Card
@@ -2130,6 +2427,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                 {/* Mobile Stacked Cards */}
                 <div className="sm:hidden divide-y divide-gray-100 dark:divide-gray-800">
                   {vehicleRows.map((v) => {
+                    const detail = periodCostBreakdown.byVehicle[v.vehicleId];
                     const metaParts = [
                       v.placa || null,
                       v.realKmPerLiter
@@ -2143,6 +2441,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                     return (
                       <div
                         key={`mobile-${v.vehicleId}`}
+                        data-testid={`vehicle-card-mobile-${v.vehicleId}`}
                         className={`p-4 space-y-3 ${
                           v.isMostProfitable ? 'bg-emerald-50/40 dark:bg-emerald-950/15' : ''
                         }`}
@@ -2153,6 +2452,11 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                               <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                                 {v.nome}
                               </span>
+                              {detail && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-[10px] font-semibold text-gray-600 dark:text-gray-300">
+                                  {detail.ownershipLabel}
+                                </span>
+                              )}
                               {v.isMostProfitable && (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100/80 dark:bg-emerald-900/50 text-[11px] font-semibold text-[#059568] dark:text-[#10B981]">
                                   <Award className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -2206,6 +2510,55 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                             </p>
                           </div>
                         </div>
+
+                        {detail && (
+                          <div
+                            data-testid={`vehicle-ownership-mobile-${v.vehicleId}`}
+                            className="rounded-xl bg-gray-50/80 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-700/60 px-3 py-2 text-[11px] text-gray-600 dark:text-gray-300 space-y-0.5 tabular-nums"
+                          >
+                            {detail.ownershipType === 'paid_off' && (
+                              detail.estimatedValue > 0 ? (
+                                <>
+                                  <p>
+                                    Patrimônio estimado: <strong className="text-gray-900 dark:text-gray-100">{formatCurrency(detail.estimatedValue)}</strong>
+                                  </p>
+                                  <p className="text-amber-700 dark:text-amber-400">
+                                    Deprec. estimada: <strong>{formatCurrency(detail.depreciationPeriod)}</strong> ({detail.depreciationPercent.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% a.m., não sai do saldo)
+                                  </p>
+                                </>
+                              ) : (
+                                <p className="text-gray-500 dark:text-gray-400">Sem valor estimado cadastrado para depreciação.</p>
+                              )
+                            )}
+                            {detail.ownershipType === 'financed' && (
+                              <>
+                                <p>
+                                  Parcelas: <strong className="text-gray-900 dark:text-gray-100">{detail.installmentsPaid}/{detail.installmentsTotal}</strong> (faltam {detail.installmentsRemaining}) · Falta pagar: <strong className="text-gray-900 dark:text-gray-100">{formatCurrency(detail.remainingBalance)}</strong>
+                                </p>
+                                {detail.nextPlannedInstallmentDate && (
+                                  <p className="text-amber-700 dark:text-amber-400">
+                                    Próx. parcela prevista: <strong>{formatIsoDateShort(detail.nextPlannedInstallmentDate)}</strong>{detail.nextPlannedInstallmentValue != null ? ` (${formatCurrency(detail.nextPlannedInstallmentValue)})` : ''}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                            {detail.ownershipType === 'rented' && (
+                              <>
+                                <p>
+                                  Aluguel no período: <strong className="text-gray-900 dark:text-gray-100">{formatCurrency(detail.rentalInPeriod)}</strong>
+                                  {detail.contractKmLimit != null && (
+                                    <> · Franquia: <strong>{detail.contractKmLimit.toLocaleString('pt-BR')} km</strong></>
+                                  )}
+                                </p>
+                                {detail.nextPlannedRentalDate && (
+                                  <p className="text-amber-700 dark:text-amber-400">
+                                    Próx. vencimento previsto: <strong>{formatIsoDateShort(detail.nextPlannedRentalDate)}</strong>{detail.nextPlannedRentalValue != null ? ` (${formatCurrency(detail.nextPlannedRentalValue)})` : ''}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2228,28 +2581,36 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                      {vehicleRows.map((v) => (
+                      {vehicleRows.map((v) => {
+                        const detail = periodCostBreakdown.byVehicle[v.vehicleId];
+                        return (
                         <tr
                           key={v.vehicleId}
+                          data-testid={`vehicle-row-desktop-${v.vehicleId}`}
                           className={`transition-colors ${
                             v.isMostProfitable
                               ? 'bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30'
                               : 'hover:bg-gray-50/80 dark:hover:bg-gray-800/30'
                           }`}
                         >
-                          <td className="px-5 py-4 whitespace-nowrap">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-gray-900 dark:text-gray-100">
+                          <td className="px-5 py-4">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                                 {v.nome}
                               </span>
+                              {detail && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-[10px] font-semibold text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                                  {detail.ownershipLabel}
+                                </span>
+                              )}
                               {v.isMostProfitable && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100/80 dark:bg-emerald-900/50 text-[11px] font-semibold text-[#059568] dark:text-[#10B981]">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100/80 dark:bg-emerald-900/50 text-[11px] font-semibold text-[#059568] dark:text-[#10B981] whitespace-nowrap">
                                   <Award className="h-3 w-3 shrink-0" aria-hidden="true" />
                                   <span>Mais rentável</span>
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5">
+                            <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5 whitespace-nowrap">
                               {[
                                 v.placa || null,
                                 v.realKmPerLiter
@@ -2262,6 +2623,48 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                                 .filter(Boolean)
                                 .join(' · ') || '—'}
                             </div>
+                            {detail && (
+                              <div
+                                data-testid={`vehicle-ownership-desktop-${v.vehicleId}`}
+                                className="mt-1 text-[11px] text-gray-600 dark:text-gray-300 tabular-nums max-w-xs leading-snug"
+                              >
+                                {detail.ownershipType === 'paid_off' && (
+                                  detail.estimatedValue > 0 ? (
+                                    <span>
+                                      Patrimônio: {formatCurrency(detail.estimatedValue)} ·{' '}
+                                      <span className="text-amber-700 dark:text-amber-400">
+                                        Deprec. est.: {formatCurrency(detail.depreciationPeriod)} ({detail.depreciationPercent.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% a.m.)
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-gray-400 dark:text-gray-500">Sem valor estimado para depreciação</span>
+                                  )
+                                )}
+                                {detail.ownershipType === 'financed' && (
+                                  <span>
+                                    {detail.installmentsPaid}/{detail.installmentsTotal} pagas (faltam {detail.installmentsRemaining}) · Falta: {formatCurrency(detail.remainingBalance)}
+                                    {detail.nextPlannedInstallmentDate && (
+                                      <span className="block text-amber-700 dark:text-amber-400">
+                                        Próx. parcela: {formatIsoDateShort(detail.nextPlannedInstallmentDate)}
+                                        {detail.nextPlannedInstallmentValue != null ? ` (${formatCurrency(detail.nextPlannedInstallmentValue)})` : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                                {detail.ownershipType === 'rented' && (
+                                  <span>
+                                    Aluguel: {formatCurrency(detail.rentalInPeriod)}
+                                    {detail.contractKmLimit != null ? ` · Franquia: ${detail.contractKmLimit.toLocaleString('pt-BR')} km` : ''}
+                                    {detail.nextPlannedRentalDate && (
+                                      <span className="block text-amber-700 dark:text-amber-400">
+                                        Próx. venc.: {formatIsoDateShort(detail.nextPlannedRentalDate)}
+                                        {detail.nextPlannedRentalValue != null ? ` (${formatCurrency(detail.nextPlannedRentalValue)})` : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-4 text-right text-[#059568] dark:text-[#10B981] font-medium tabular-nums whitespace-nowrap">
                             {formatCurrency(v.receitas)}
@@ -2319,7 +2722,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                             {v.totalMinutes > 0 ? `${formatCurrency(v.lucroPorHora)}/h` : '—'}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
