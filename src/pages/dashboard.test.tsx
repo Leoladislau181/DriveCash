@@ -883,9 +883,64 @@ describe('Dashboard streamlined Saldo atual card', () => {
     expect(helpDialog.textContent).toContain('500,00');
 
     // Closing the help modal does not navigate to extrato
-    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar janela' }));
     expect(screen.queryByTestId('saldo-help-dialog')).toBeNull();
     expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('hides Final badge when a paid financing installment is already inside Saldo atual (Final === Saldo atual), while ? still shows all numbers', () => {
+    const now = new Date();
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const financedVehicles: Vehicle[] = [
+      {
+        ...vehicles[0],
+        id: 'v-fin',
+        name: 'HB20 Financiado',
+        ownership_type: 'financed',
+        installment_value: 1200,
+        installments_total: 48,
+        installments_paid: 12,
+      },
+    ];
+    const allCategorias: Categoria[] = [
+      ...categorias,
+      { id: 'c-parc', user_id: 'u1', nome: 'Parcela do veículo', tipo: 'despesa', is_deductible: false, created_at: '2026-01-01T00:00:00Z' },
+    ];
+    const entries: Lancamento[] = [
+      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: allCategorias[0], vehicle_id: 'v-fin', valor: 4000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+      { id: 'd-fuel', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: allCategorias[1], vehicle_id: 'v-fin', valor: 800, data: `${ym}-06`, observacao: '', created_at: `${ym}-06T10:00:00Z` },
+      { id: 'd-parc', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-parc', categorias: allCategorias[2], vehicle_id: 'v-fin', valor: 1200, data: `${ym}-10`, observacao: 'Parcela 12/48', status: 'realized', planned_source: 'vehicle_financing', created_at: `${ym}-10T10:00:00Z` },
+    ];
+
+    render(
+      <FeatureProvider user={baseUser}>
+        <Dashboard
+          user={baseUser}
+          vehicles={financedVehicles}
+          categorias={allCategorias}
+          lancamentos={entries}
+          manutencoes={[]}
+          workShifts={workShifts}
+          calculatorGoals={[]}
+          refetch={vi.fn()}
+        />
+      </FeatureProvider>,
+    );
+
+    const saldoCard = screen.getByTestId('dashboard-card-saldo');
+    // Saldo atual = 4000 - 800 - 1200 = 2000; Final = 2000 (equal -> badge hidden)
+    expect(saldoCard.textContent).toContain('2.000,00');
+    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
+    expect(saldoCard.textContent).not.toContain('Final:');
+    expect(saldoCard.textContent).not.toContain('Operacional');
+
+    // Help modal still shows every number cleanly
+    fireEvent.click(screen.getByTestId('saldo-help-button'));
+    expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('1.200,00');
+    expect(screen.getByTestId('saldo-help-operacional').textContent).toContain('3.200,00');
+    expect(screen.getByTestId('saldo-help-final').textContent).toContain('2.000,00');
   });
 
   it('keeps EXTRATO in its own non-overlapping footer row and hides Previsto/Final when empty', () => {

@@ -1070,6 +1070,9 @@ export function Dashboard({
             Math.round(stats.saldoPrevistoMes * 100) !== Math.round(stats.lucroLiquido * 100);
           const hasOwnershipCost =
             monthCostBreakdown.hasOwnershipCost && monthCostBreakdown.custoDeTerTotal > 0;
+          const showFinalBadge =
+            hasOwnershipCost &&
+            Math.round(monthCostBreakdown.resultadoFinal * 100) !== Math.round(stats.lucroLiquido * 100);
           return (
             <Card
               data-testid="dashboard-card-saldo"
@@ -1119,7 +1122,7 @@ export function Dashboard({
                       </span>
                     </div>
                   )}
-                  {hasOwnershipCost && (
+                  {showFinalBadge && (
                     <div
                       data-testid="dashboard-ownership-result"
                       className="flex flex-wrap items-center justify-start sm:justify-center pt-0.5 tabular-nums"

@@ -2303,16 +2303,23 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                 </div>
               )}
 
-              {vehicleId && odometer && personalKmRodados > 0 && (
-                <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums">
-                  <span className="text-blue-700 dark:text-blue-300">
-                    Distância: <strong>{Math.round(personalKmRodados).toLocaleString('pt-BR')} km</strong>
-                  </span>
-                  <span className="text-blue-700 dark:text-blue-300">
-                    Custo est.: <strong>{formatCurrency(personalCalculatedValue)}</strong>
-                  </span>
-                </div>
-              )}
+              {vehicleId && odometer && personalKmRodados > 0 && (() => {
+                const { consumption } = getPersonalUseData(vehicleId);
+                return (
+                  <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums">
+                    <span className="text-blue-700 dark:text-blue-300">
+                      <span>Distância Percorrida:</span>{' '}
+                      <strong>{Math.round(personalKmRodados).toLocaleString('pt-BR')} km</strong>
+                    </span>
+                    <span className="text-blue-600/90 dark:text-blue-300/90">
+                      Média: <strong>{consumption.toFixed(1)} {isElectricSelected ? 'km/kWh' : 'km/L'}</strong>
+                    </span>
+                    <span className="text-blue-700 dark:text-blue-300">
+                      Custo est.: <strong>{formatCurrency(personalCalculatedValue)}</strong>
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-1">
                 <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Observação (Onde você foi?)</label>
@@ -2432,11 +2439,11 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
                         <div className="min-w-0">
                           <label htmlFor="lanc-despesa-odometer" className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                            Odômetro (km){isOdometerRequired() ? ' *' : ''}
+                            Odômetro Atual (KM){isOdometerRequired() ? ' *' : ''}
                           </label>
                           {lastExpenseReferenceOdometer > 0 && (
                             <span className="ml-1.5 text-[10px] text-gray-500 dark:text-gray-400 tabular-nums">
-                              Atual: {lastExpenseReferenceOdometer.toLocaleString('pt-BR')}
+                              Atual: {lastExpenseReferenceOdometer.toLocaleString('pt-BR')} km
                             </span>
                           )}
                         </div>
