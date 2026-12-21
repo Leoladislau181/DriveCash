@@ -482,3 +482,44 @@ describe('Veiculos ownership types', () => {
     expect(screen.queryByText('Erro ao salvar veículo.')).toBeNull();
   });
 });
+
+describe('Veiculos patrimônio estimado card', () => {
+  it('shows compact patrimônio card for paid_off vehicle with estimated value using compound 1% monthly depreciation, and zeroes cleanly', () => {
+    localStorage.clear();
+    const paidOff: Vehicle = {
+      id: 'v-paid-100k',
+      user_id: 'u1',
+      name: 'Corolla Quitado',
+      plate: 'PAT-1000',
+      type: 'own',
+      ownership_type: 'paid_off',
+      vehicle_category: 'car',
+      status: 'active',
+      initial_odometer: 20000,
+      estimated_value: 100000,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    renderVeiculos([paidOff], []);
+
+    const card = screen.getByTestId('vehicle-patrimonio-card-v-paid-100k');
+    expect(screen.getByTestId('vehicle-patrimonio-atual-v-paid-100k').textContent).toContain('100.000,00');
+    expect(screen.getByTestId('vehicle-patrimonio-mes-v-paid-100k').textContent).toContain('1.000,00');
+    expect(screen.getByTestId('vehicle-patrimonio-12m-v-paid-100k').textContent).toContain('88.638,49');
+    expect(card.textContent).toMatch(/não é lançamento/i);
+    expect(card.textContent).toMatch(/não altera o saldo/i);
+    expect(card.textContent).toMatch(/valor real de mercado/i);
+
+    // Zeroing via Zerar button zeroes monthly depreciation and keeps R$ 100.000,00 in 12 months
+    fireEvent.click(screen.getByTestId('vehicle-depreciation-zero-v-paid-100k'));
+    expect((screen.getByTestId('vehicle-depreciation-input-v-paid-100k') as HTMLInputElement).value).toBe('0');
+    expect(screen.getByTestId('vehicle-patrimonio-mes-v-paid-100k').textContent).toContain('0,00');
+    expect(screen.getByTestId('vehicle-patrimonio-12m-v-paid-100k').textContent).toContain('100.000,00');
+  });
+
+  it('does not render patrimônio card when paid_off vehicle has no estimated value', () => {
+    renderVeiculos(vehicles, []);
+    expect(screen.queryByTestId('vehicle-patrimonio-card-v-onix')).toBeNull();
+  });
+});
+

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculateCompoundDepreciationProjection,
   calculatePeriodCostBreakdown,
   classifyExpenseBucket,
   getPeriodMonthsFactor,
@@ -214,3 +215,26 @@ describe('calculatePeriodCostBreakdown', () => {
     expect(result.byVehicle['v-basic'].ownershipType).toBe('paid_off');
   });
 });
+
+describe('calculateCompoundDepreciationProjection', () => {
+  it('applies declining-balance depreciation month by month (100k at 1%/month)', () => {
+    const proj = calculateCompoundDepreciationProjection(100000, 1, 12);
+    expect(proj.currentValue).toBe(100000);
+    expect(proj.monthlyPercent).toBe(1);
+    expect(proj.monthlyDepreciation).toBeCloseTo(1000, 2);
+    expect(proj.monthByMonth).toHaveLength(12);
+    expect(proj.monthByMonth[1].depreciation).toBeCloseTo(990, 2);
+    expect(proj.monthByMonth[1].remainingValue).toBeCloseTo(98010, 2);
+    expect(proj.monthByMonth[2].depreciation).toBeCloseTo(980.1, 2);
+    expect(proj.projectedValue12Months).toBeCloseTo(100000 * Math.pow(0.99, 12), 4);
+    expect(proj.totalDepreciation12Months).toBeCloseTo(100000 - proj.projectedValue12Months, 4);
+  });
+
+  it('zeroes depreciation and preserves value when monthly percent is 0', () => {
+    const proj = calculateCompoundDepreciationProjection(100000, 0, 12);
+    expect(proj.monthlyDepreciation).toBe(0);
+    expect(proj.projectedValue12Months).toBe(100000);
+    expect(proj.totalDepreciation12Months).toBe(0);
+  });
+});
+

@@ -366,3 +366,56 @@ export function calculatePeriodCostBreakdown(params: {
     byVehicle,
   };
 }
+
+export interface CompoundDepreciationProjection {
+  currentValue: number;
+  monthlyPercent: number;
+  monthlyDepreciation: number;
+  projectedValue12Months: number;
+  totalDepreciation12Months: number;
+  monthByMonth: Array<{
+    month: number;
+    depreciation: number;
+    remainingValue: number;
+  }>;
+}
+
+/**
+ * Calculates declining-balance (compound) depreciation projection over a number of months
+ * (default 12 months at 1%/month). Used on the Veículos patrimônio card as a non-cash estimate:
+ * each month depreciates from the remaining value after previous months' depreciation.
+ */
+export function calculateCompoundDepreciationProjection(
+  estimatedValue: number,
+  monthlyPercent: number = DEFAULT_MONTHLY_DEPRECIATION_PERCENT,
+  months: number = 12,
+): CompoundDepreciationProjection {
+  const safeCurrentValue = Number.isFinite(estimatedValue) ? Math.max(0, estimatedValue) : 0;
+  const safePercent = Number.isFinite(monthlyPercent)
+    ? Math.max(0, Math.min(100, monthlyPercent))
+    : DEFAULT_MONTHLY_DEPRECIATION_PERCENT;
+  const safeMonths = Number.isFinite(months) && months > 0 ? Math.floor(months) : 12;
+
+  const rate = safePercent / 100;
+  const monthByMonth: CompoundDepreciationProjection['monthByMonth'] = [];
+  let remaining = safeCurrentValue;
+
+  for (let month = 1; month <= safeMonths; month += 1) {
+    const depreciation = remaining * rate;
+    remaining = Math.max(0, remaining - depreciation);
+    monthByMonth.push({ month, depreciation, remainingValue: remaining });
+  }
+
+  const monthlyDepreciation = monthByMonth[0]?.depreciation ?? 0;
+  const projectedValue12Months = monthByMonth[monthByMonth.length - 1]?.remainingValue ?? safeCurrentValue;
+
+  return {
+    currentValue: safeCurrentValue,
+    monthlyPercent: safePercent,
+    monthlyDepreciation,
+    projectedValue12Months,
+    totalDepreciation12Months: Math.max(0, safeCurrentValue - projectedValue12Months),
+    monthByMonth,
+  };
+}
+

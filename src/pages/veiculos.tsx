@@ -26,6 +26,8 @@ import {
   resolveVehicleOwnershipType,
   validateVehicleOwnershipFields,
 } from '@/lib/vehicleOwnership';
+import { calculateCompoundDepreciationProjection } from '@/lib/vehicleCostBreakdown';
+import { DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
 import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
@@ -70,6 +72,43 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   // Paid-off specific (optional)
   const [estimatedValueStr, setEstimatedValueStr] = useState('');
   const [purchaseDate, setPurchaseDate] = useState('');
+
+  // Local editable depreciation % per paid-off vehicle (display-only estimate, never a transaction)
+  const [depreciationPercents, setDepreciationPercents] = useState<Record<string, string>>({});
+
+  const getVehicleDepreciationStorageKey = (vehicleId: string) =>
+    `drivecash:vehicle-depreciation:${user.id}:${vehicleId}`;
+
+  const getVehicleDepreciationInput = (vehicleId: string): string => {
+    if (depreciationPercents[vehicleId] !== undefined) {
+      return depreciationPercents[vehicleId];
+    }
+    try {
+      const saved = localStorage.getItem(getVehicleDepreciationStorageKey(vehicleId));
+      if (saved !== null && saved.trim() !== '') return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return String(DEFAULT_MONTHLY_DEPRECIATION_PERCENT);
+  };
+
+  const setVehicleDepreciationInput = (vehicleId: string, rawValue: string) => {
+    const cleaned = rawValue.replace(/[^0-9.,]/g, '');
+    setDepreciationPercents((prev) => ({ ...prev, [vehicleId]: cleaned }));
+    try {
+      localStorage.setItem(getVehicleDepreciationStorageKey(vehicleId), cleaned);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
+
+  const parseDepreciationPercentValue = (raw: string): number => {
+    const normalized = raw.replace(',', '.').trim();
+    if (normalized === '') return 0;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return DEFAULT_MONTHLY_DEPRECIATION_PERCENT;
+    return Math.max(0, Math.min(100, parsed));
+  };
 
   // Financed specific
   const [installmentValueStr, setInstallmentValueStr] = useState('');
@@ -1399,6 +1438,84 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                   </Button>
                 </div>
               </div>
+
+              {ownership === 'paid_off' && typeof v.estimated_value === 'number' && v.estimated_value > 0 && (() => {
+                const rawPct = getVehicleDepreciationInput(v.id);
+                const pct = parseDepreciationPercentValue(rawPct);
+                const projection = calculateCompoundDepreciationProjection(v.estimated_value, pct, 12);
+                return (
+                  <div
+                    data-testid={`vehicle-patrimonio-card-${v.id}`}
+                    onClick={(e) => e.stopPropagation()}
+                    className="mx-3 mb-3 sm:mx-6 sm:mb-4 rounded-xl border border-blue-100 dark:border-blue-900/50 bg-blue-50/50 dark:bg-blue-950/20 px-3 py-2.5 sm:px-4 sm:py-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                        Patrimônio estimado
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <label
+                          htmlFor={`depreciation-pct-${v.id}`}
+                          className="text-[11px] text-gray-600 dark:text-gray-300 whitespace-nowrap"
+                        >
+                          Depreciação/mês (%)
+                        </label>
+                        <Input
+                          id={`depreciation-pct-${v.id}`}
+                          data-testid={`vehicle-depreciation-input-${v.id}`}
+                          type="text"
+                          inputMode="decimal"
+                          value={rawPct}
+                          onChange={(e) => setVehicleDepreciationInput(v.id, e.target.value)}
+                          className="w-16 h-7 px-2 text-xs text-right bg-white dark:bg-gray-900"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`vehicle-depreciation-zero-${v.id}`}
+                          onClick={() => setVehicleDepreciationInput(v.id, '0')}
+                          className="h-7 px-2 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                        >
+                          Zerar
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-left sm:text-center tabular-nums">
+                      <div className="rounded-lg bg-white/80 dark:bg-gray-900/70 border border-blue-100/80 dark:border-blue-900/40 px-2 py-1.5">
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400">Valor atual</p>
+                        <p
+                          data-testid={`vehicle-patrimonio-atual-${v.id}`}
+                          className="text-xs sm:text-sm font-bold text-gray-900 dark:text-gray-100"
+                        >
+                          {formatCurrency(projection.currentValue)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-white/80 dark:bg-gray-900/70 border border-blue-100/80 dark:border-blue-900/40 px-2 py-1.5">
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400">No mês (estim.)</p>
+                        <p
+                          data-testid={`vehicle-patrimonio-mes-${v.id}`}
+                          className="text-xs sm:text-sm font-bold text-amber-700 dark:text-amber-400"
+                        >
+                          {formatCurrency(projection.monthlyDepreciation)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-white/80 dark:bg-gray-900/70 border border-blue-100/80 dark:border-blue-900/40 px-2 py-1.5">
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400">Em 12 meses</p>
+                        <p
+                          data-testid={`vehicle-patrimonio-12m-${v.id}`}
+                          className="text-xs sm:text-sm font-bold text-blue-700 dark:text-blue-300"
+                        >
+                          {formatCurrency(projection.projectedValue12Months)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] leading-snug text-gray-500 dark:text-gray-400">
+                      Estimativa sobre o valor que cai mês a mês: não é lançamento, não altera o saldo e o valor real de mercado pode ser diferente.
+                    </p>
+                  </div>
+                );
+              })()}
               
               {expandedId === v.id && (
                 <CardContent className="p-6 animate-in fade-in slide-in-from-top-2 duration-200 bg-gray-50/50 dark:bg-gray-800/20 border-t border-gray-100 dark:border-gray-800">

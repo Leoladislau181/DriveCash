@@ -31,7 +31,7 @@ import { getVehicleCurrentOdometer } from '@/lib/workShifts';
 import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
 import { buildReferralUrl, buildWhatsAppReferralUrl, copyReferralLink } from '@/lib/referralShare';
 import { formatCompactCurrencyAxisTick } from '@/lib/reportFilters';
-import { calculateGoalProgressStatus, DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
+import { calculateGoalProgressStatus } from '@/lib/calculatorGoal';
 import { calculatePeriodCostBreakdown } from '@/lib/vehicleCostBreakdown';
 import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
 import { formatRemainingKmText, getMaintenanceAlertBannerSummary, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
@@ -415,7 +415,7 @@ export function Dashboard({
         vehicles,
         categorias,
         periodMonths: 1,
-        depreciationPercent: DEFAULT_MONTHLY_DEPRECIATION_PERCENT,
+        depreciationPercent: 0,
         todayStr: format(now, 'yyyy-MM-dd'),
       }),
     [currentMonthLancamentos, lancamentos, vehicles, categorias, now],
@@ -2134,7 +2134,7 @@ export function Dashboard({
               </strong>
             </div>
             <p className="text-xs leading-relaxed">
-              Considera apenas lançamentos <strong>já realizados</strong> no mês. Não inclui previstos nem depreciação estimada.
+              Considera apenas lançamentos <strong>já realizados</strong> no mês. Não inclui previstos.
             </p>
           </div>
           <div className="space-y-1">
@@ -2165,7 +2165,7 @@ export function Dashboard({
               </strong>
             </div>
             <p className="text-xs leading-relaxed">
-              Reúne aluguel, parcela de financiamento e depreciação estimada do veículo quitado no mês.
+              Reúne aluguel e parcela de financiamento lançados no mês.
             </p>
           </div>
           <div className="space-y-1">
@@ -2203,16 +2203,7 @@ export function Dashboard({
               </strong>
             </div>
             <p className="text-xs leading-relaxed">
-              É o resultado operacional descontando o custo de ter o veículo (aluguel, parcela e depreciação estimada).
-            </p>
-          </div>
-          <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-800/40 p-2.5">
-            <p className="font-semibold text-amber-900 dark:text-amber-200 text-xs">Depreciação estimada</p>
-            <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 leading-relaxed mt-0.5">
-              É uma estimativa mensal para veículo quitado — <strong>não é lançamento e não altera o Saldo atual</strong>.
-              {monthCostBreakdown.hasDepreciationEstimate && (
-                <> Neste mês: <strong>{formatCurrency(monthCostBreakdown.depreciacaoEstimada)}</strong>.</>
-              )}
+              É o resultado operacional descontando o custo de ter o veículo (aluguel e parcela).
             </p>
           </div>
           <div className="pt-1 flex justify-end">

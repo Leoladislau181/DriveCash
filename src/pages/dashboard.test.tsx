@@ -650,53 +650,58 @@ describe('Dashboard upcoming maintenance alerts & browser notifications', () => 
 
 describe('Dashboard planned vs realized balances and upcoming alert', () => {
   it('shows Saldo atual from realized only, Saldo previsto do mês separately, and hides upcoming alert when empty', () => {
-    const now = new Date();
-    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const entries: Lancamento[] = [
-      {
-        id: 'r1',
-        user_id: 'u1',
-        tipo: 'receita',
-        categoria_id: 'c1',
-        valor: 1000,
-        data: `${ym}-05`,
-        observacao: 'Corridas',
-        created_at: `${ym}-05T10:00:00Z`,
-      },
-      {
-        id: 'p1',
-        user_id: 'u1',
-        tipo: 'despesa',
-        categoria_id: 'c2',
-        valor: 400,
-        data: `${ym}-28`,
-        observacao: 'Parcela longe',
-        status: 'planned',
-        created_at: `${ym}-05T11:00:00Z`,
-      },
-    ];
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const ym = '2026-12';
+      const entries: Lancamento[] = [
+        {
+          id: 'r1',
+          user_id: 'u1',
+          tipo: 'receita',
+          categoria_id: 'c1',
+          valor: 1000,
+          data: `${ym}-05`,
+          observacao: 'Corridas',
+          created_at: `${ym}-05T10:00:00Z`,
+        },
+        {
+          id: 'p1',
+          user_id: 'u1',
+          tipo: 'despesa',
+          categoria_id: 'c2',
+          valor: 400,
+          data: `${ym}-28`,
+          observacao: 'Parcela longe',
+          status: 'planned',
+          created_at: `${ym}-05T11:00:00Z`,
+        },
+      ];
 
-    render(
-      <FeatureProvider user={baseUser}>
-        <Dashboard
-          user={baseUser}
-          vehicles={vehicles}
-          categorias={categorias}
-          lancamentos={entries}
-          manutencoes={[]}
-          workShifts={workShifts}
-          calculatorGoals={[]}
-          refetch={vi.fn()}
-        />
-      </FeatureProvider>,
-    );
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={entries}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
 
-    const saldoCard = screen.getByTestId('dashboard-card-saldo');
-    expect(saldoCard.textContent).toContain('Saldo atual');
-    expect(saldoCard.textContent).toContain('1.000,00');
-    expect(saldoCard.textContent).toContain('Previsto do mês:');
-    expect(saldoCard.textContent).toContain('600,00');
-    expect(screen.queryByTestId('dashboard-upcoming-planned')).toBeNull();
+      const saldoCard = screen.getByTestId('dashboard-card-saldo');
+      expect(saldoCard.textContent).toContain('Saldo atual');
+      expect(saldoCard.textContent).toContain('1.000,00');
+      expect(saldoCard.textContent).toContain('Previsto do mês:');
+      expect(saldoCard.textContent).toContain('600,00');
+      expect(screen.queryByTestId('dashboard-upcoming-planned')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows compact upcoming alert when a planned entry is due within 7 days', () => {
@@ -812,7 +817,7 @@ describe('Dashboard streamlined Saldo atual card', () => {
     expect(saldoCard.textContent).not.toContain('Final:');
   });
 
-  it('shows only Final badge on Saldo card when ownership cost exists, hides Operacional from card, keeps Extrato separate, and opens/closes help modal with all numbers', () => {
+  it('ignores estimated depreciation on Dashboard: paid-off vehicle with estimated value shows no Final badge and no depreciation inside help modal', () => {
     const now = new Date();
     const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const onNavigate = vi.fn();
@@ -820,7 +825,7 @@ describe('Dashboard streamlined Saldo atual card', () => {
       {
         ...vehicles[0],
         ownership_type: 'paid_off',
-        estimated_value: 50000, // 1% = R$ 500 estimated depreciation
+        estimated_value: 50000, // depreciation is shown on Veículos, NOT on Início
       },
     ];
     const entries: Lancamento[] = [
@@ -845,28 +850,19 @@ describe('Dashboard streamlined Saldo atual card', () => {
     );
 
     const saldoCard = screen.getByTestId('dashboard-card-saldo');
-    // Saldo atual remains strictly realized (3000 - 1000 = 2000), ignoring depreciation
     expect(saldoCard.textContent).toContain('2.000,00');
-    // No planned entries -> Previsto do mês stays hidden
     expect(screen.queryByTestId('dashboard-projected-balance')).toBeNull();
-    // Operacional removed from card face
+    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
     expect(saldoCard.textContent).not.toContain('Operacional');
+    expect(saldoCard.textContent).not.toContain('Final:');
+    expect(saldoCard.textContent).not.toMatch(/deprecia/i);
 
-    // Only Final badge appears with exact value (2000 - 500 = 1500)
-    const ownershipStrip = screen.getByTestId('dashboard-ownership-result');
-    expect(ownershipStrip.textContent).not.toContain('Operacional');
-    expect(ownershipStrip.textContent).toContain('Final:');
-    expect(ownershipStrip.textContent).toContain('1.500,00');
-
-    // EXTRATO sits in a dedicated non-absolute footer row separate from the Final badge
     const extratoFooter = screen.getByTestId('saldo-extrato-footer');
     expect(extratoFooter.textContent).toContain('Extrato');
     expect(extratoFooter.className).not.toContain('absolute');
-    expect(extratoFooter.contains(ownershipStrip)).toBe(false);
-    expect(ownershipStrip.contains(extratoFooter)).toBe(false);
     expect(Array.from(saldoCard.children).indexOf(extratoFooter)).toBeGreaterThan(0);
 
-    // Help modal opens without navigating and contains all numbers and explanations
+    // Help modal opens without navigating and contains NO depreciation estimate
     expect(screen.queryByTestId('saldo-help-dialog')).toBeNull();
     fireEvent.click(screen.getByTestId('saldo-help-button'));
     expect(onNavigate).not.toHaveBeenCalled();
@@ -874,13 +870,13 @@ describe('Dashboard streamlined Saldo atual card', () => {
     const helpDialog = screen.getByTestId('saldo-help-dialog');
     expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('2.000,00');
     expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('2.000,00');
-    expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('500,00');
+    expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('0,00');
     expect(screen.getByTestId('saldo-help-operacional').textContent).toContain('2.000,00');
-    expect(screen.getByTestId('saldo-help-final').textContent).toContain('1.500,00');
+    expect(screen.getByTestId('saldo-help-final').textContent).toContain('2.000,00');
     expect(helpDialog.textContent).toContain('Custo de ter o veículo');
     expect(helpDialog.textContent).toContain('Resultado operacional');
     expect(helpDialog.textContent).toContain('Resultado final');
-    expect(helpDialog.textContent).toContain('500,00');
+    expect(helpDialog.textContent).not.toMatch(/deprecia/i);
 
     // Closing the help modal does not navigate to extrato
     fireEvent.click(screen.getByRole('button', { name: 'Fechar janela' }));
