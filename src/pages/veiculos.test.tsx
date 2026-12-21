@@ -484,7 +484,7 @@ describe('Veiculos ownership types', () => {
 });
 
 describe('Veiculos patrimônio estimado card', () => {
-  it('shows compact patrimônio card for paid_off vehicle with estimated value using compound 1% monthly depreciation, and zeroes cleanly', () => {
+  it('shows only a single-line summary when collapsed and merges full patrimônio block inside expanded Veículo Quitado without duplicating estimated value', () => {
     localStorage.clear();
     const paidOff: Vehicle = {
       id: 'v-paid-100k',
@@ -497,29 +497,118 @@ describe('Veiculos patrimônio estimado card', () => {
       status: 'active',
       initial_odometer: 20000,
       estimated_value: 100000,
+      purchase_date: '2024-05-10',
       created_at: '2026-12-01T00:00:00Z',
     };
 
-    renderVeiculos([paidOff], []);
+    const { container } = renderVeiculos([paidOff], []);
 
+    // Collapsed: only 1-line summary, NO full patrimônio block
+    const summary = screen.getByTestId('vehicle-patrimonio-summary-v-paid-100k');
+    expect(summary.textContent).toContain('Patrimônio');
+    expect(summary.textContent).toContain('100.000,00');
+    expect(summary.textContent).toContain('(-1%/mês)');
+    expect(screen.queryByTestId('vehicle-patrimonio-card-v-paid-100k')).toBeNull();
+
+    // Expand card
+    fireEvent.click(screen.getByText('Corolla Quitado'));
+
+    // Header summary hides while expanded so value is NEVER duplicated
+    expect(screen.queryByTestId('vehicle-patrimonio-summary-v-paid-100k')).toBeNull();
     const card = screen.getByTestId('vehicle-patrimonio-card-v-paid-100k');
     expect(screen.getByTestId('vehicle-patrimonio-atual-v-paid-100k').textContent).toContain('100.000,00');
     expect(screen.getByTestId('vehicle-patrimonio-mes-v-paid-100k').textContent).toContain('1.000,00');
     expect(screen.getByTestId('vehicle-patrimonio-12m-v-paid-100k').textContent).toContain('88.638,49');
+    expect(card.textContent).toContain('10/05/2024');
     expect(card.textContent).toMatch(/não é lançamento/i);
     expect(card.textContent).toMatch(/não altera o saldo/i);
     expect(card.textContent).toMatch(/valor real de mercado/i);
+
+    // Estimated value appears exactly once in the entire rendered vehicle card (no duplicate card)
+    const occurrences = (container.textContent || '').match(/100\.000,00/g) || [];
+    expect(occurrences).toHaveLength(1);
+
+    // Verify expanded section order stays intact
+    const fullText = container.textContent || '';
+    const idxFinanceiro = fullText.indexOf('Financeiro');
+    const idxDesempenho = fullText.indexOf('Desempenho em Turnos');
+    const idxQuitado = fullText.indexOf('Veículo Quitado');
+    const idxUso = fullText.indexOf('Uso e Consumo');
+    expect(idxFinanceiro).toBeGreaterThan(-1);
+    expect(idxDesempenho).toBeGreaterThan(idxFinanceiro);
+    expect(idxQuitado).toBeGreaterThan(idxDesempenho);
+    expect(idxUso).toBeGreaterThan(idxQuitado);
+
+    // Editing % updates monthly depreciation and collapsed summary
+    fireEvent.change(screen.getByTestId('vehicle-depreciation-input-v-paid-100k'), { target: { value: '2' } });
+    expect(screen.getByTestId('vehicle-patrimonio-mes-v-paid-100k').textContent).toContain('2.000,00');
 
     // Zeroing via Zerar button zeroes monthly depreciation and keeps R$ 100.000,00 in 12 months
     fireEvent.click(screen.getByTestId('vehicle-depreciation-zero-v-paid-100k'));
     expect((screen.getByTestId('vehicle-depreciation-input-v-paid-100k') as HTMLInputElement).value).toBe('0');
     expect(screen.getByTestId('vehicle-patrimonio-mes-v-paid-100k').textContent).toContain('0,00');
     expect(screen.getByTestId('vehicle-patrimonio-12m-v-paid-100k').textContent).toContain('100.000,00');
+
+    // Collapse again: summary reflects (0%/mês) and full block is hidden
+    fireEvent.click(screen.getByText('Corolla Quitado'));
+    expect(screen.queryByTestId('vehicle-patrimonio-card-v-paid-100k')).toBeNull();
+    expect(screen.getByTestId('vehicle-patrimonio-summary-v-paid-100k').textContent).toContain('(0%/mês)');
   });
 
-  it('does not render patrimônio card when paid_off vehicle has no estimated value', () => {
-    renderVeiculos(vehicles, []);
-    expect(screen.queryByTestId('vehicle-patrimonio-card-v-onix')).toBeNull();
+  it('does not render patrimônio summary or card for paid_off vehicle without estimated value, financed, or rented vehicles', () => {
+    const mixedVehicles: Vehicle[] = [
+      ...vehicles, // paid_off without estimated_value
+      {
+        id: 'v-fin-no-pat',
+        user_id: 'u1',
+        name: 'HB20 Financiado',
+        plate: 'FIN-1111',
+        type: 'own',
+        ownership_type: 'financed',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 5000,
+        estimated_value: 80000,
+        installment_value: 1200,
+        installments_total: 48,
+        installments_paid: 10,
+        payment_due_day: 10,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'v-rent-no-pat',
+        user_id: 'u1',
+        name: 'Kwid Alugado',
+        plate: 'REN-2222',
+        type: 'rented',
+        ownership_type: 'rented',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 12000,
+        estimated_value: 60000,
+        contract_value: 700,
+        rental_billing_period: 'weekly',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    renderVeiculos(mixedVehicles, []);
+
+    for (const id of ['v-onix', 'v-fin-no-pat', 'v-rent-no-pat']) {
+      expect(screen.queryByTestId(`vehicle-patrimonio-summary-${id}`)).toBeNull();
+      expect(screen.queryByTestId(`vehicle-patrimonio-card-${id}`)).toBeNull();
+    }
+
+    // Also verify when each card is expanded
+    for (const [name, id] of [
+      ['Onix TESTE', 'v-onix'],
+      ['HB20 Financiado', 'v-fin-no-pat'],
+      ['Kwid Alugado', 'v-rent-no-pat'],
+    ] as const) {
+      fireEvent.click(screen.getByText(name));
+      expect(screen.queryByTestId(`vehicle-patrimonio-summary-${id}`)).toBeNull();
+      expect(screen.queryByTestId(`vehicle-patrimonio-card-${id}`)).toBeNull();
+    }
   });
 });
 

@@ -110,6 +110,11 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
     return Math.max(0, Math.min(100, parsed));
   };
 
+  const formatDepreciationRateShort = (pct: number): string => {
+    const formatted = pct.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+    return pct > 0 ? `(-${formatted}%/mês)` : '(0%/mês)';
+  };
+
   // Financed specific
   const [installmentValueStr, setInstallmentValueStr] = useState('');
   const [installmentsTotalStr, setInstallmentsTotalStr] = useState('');
@@ -1360,6 +1365,13 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
           const metrics = calculateMetrics(v);
           const ownership = resolveVehicleOwnershipType(v);
           const financingSummary = calculateFinancingSummary(v);
+          const hasPaidOffPatrimonio =
+            ownership === 'paid_off' && typeof v.estimated_value === 'number' && v.estimated_value > 0;
+          const rawDepreciationPct = hasPaidOffPatrimonio ? getVehicleDepreciationInput(v.id) : '';
+          const depreciationPct = hasPaidOffPatrimonio ? parseDepreciationPercentValue(rawDepreciationPct) : 0;
+          const patrimonioProjection = hasPaidOffPatrimonio
+            ? calculateCompoundDepreciationProjection(v.estimated_value!, depreciationPct, 12)
+            : null;
           const ownershipBadgeClasses =
             ownership === 'financed'
               ? 'bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400'
@@ -1421,6 +1433,20 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                         </span>
                       </p>
                     )}
+                    {hasPaidOffPatrimonio && expandedId !== v.id && (
+                      <p
+                        data-testid={`vehicle-patrimonio-summary-${v.id}`}
+                        className="mt-1 text-xs text-gray-600 dark:text-gray-300 tabular-nums truncate"
+                      >
+                        Patrimônio{' '}
+                        <span className="font-semibold text-gray-900 dark:text-gray-100">
+                          {formatCurrency(v.estimated_value!)}
+                        </span>{' '}
+                        <span className="text-gray-500 dark:text-gray-400">
+                          {formatDepreciationRateShort(depreciationPct)}
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
                 
@@ -1438,84 +1464,6 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                   </Button>
                 </div>
               </div>
-
-              {ownership === 'paid_off' && typeof v.estimated_value === 'number' && v.estimated_value > 0 && (() => {
-                const rawPct = getVehicleDepreciationInput(v.id);
-                const pct = parseDepreciationPercentValue(rawPct);
-                const projection = calculateCompoundDepreciationProjection(v.estimated_value, pct, 12);
-                return (
-                  <div
-                    data-testid={`vehicle-patrimonio-card-${v.id}`}
-                    onClick={(e) => e.stopPropagation()}
-                    className="mx-3 mb-3 sm:mx-6 sm:mb-4 rounded-xl border border-blue-100 dark:border-blue-900/50 bg-blue-50/50 dark:bg-blue-950/20 px-3 py-2.5 sm:px-4 sm:py-3 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
-                        Patrimônio estimado
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <label
-                          htmlFor={`depreciation-pct-${v.id}`}
-                          className="text-[11px] text-gray-600 dark:text-gray-300 whitespace-nowrap"
-                        >
-                          Depreciação/mês (%)
-                        </label>
-                        <Input
-                          id={`depreciation-pct-${v.id}`}
-                          data-testid={`vehicle-depreciation-input-${v.id}`}
-                          type="text"
-                          inputMode="decimal"
-                          value={rawPct}
-                          onChange={(e) => setVehicleDepreciationInput(v.id, e.target.value)}
-                          className="w-16 h-7 px-2 text-xs text-right bg-white dark:bg-gray-900"
-                        />
-                        <button
-                          type="button"
-                          data-testid={`vehicle-depreciation-zero-${v.id}`}
-                          onClick={() => setVehicleDepreciationInput(v.id, '0')}
-                          className="h-7 px-2 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-                        >
-                          Zerar
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 text-left sm:text-center tabular-nums">
-                      <div className="rounded-lg bg-white/80 dark:bg-gray-900/70 border border-blue-100/80 dark:border-blue-900/40 px-2 py-1.5">
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400">Valor atual</p>
-                        <p
-                          data-testid={`vehicle-patrimonio-atual-${v.id}`}
-                          className="text-xs sm:text-sm font-bold text-gray-900 dark:text-gray-100"
-                        >
-                          {formatCurrency(projection.currentValue)}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white/80 dark:bg-gray-900/70 border border-blue-100/80 dark:border-blue-900/40 px-2 py-1.5">
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400">No mês (estim.)</p>
-                        <p
-                          data-testid={`vehicle-patrimonio-mes-${v.id}`}
-                          className="text-xs sm:text-sm font-bold text-amber-700 dark:text-amber-400"
-                        >
-                          {formatCurrency(projection.monthlyDepreciation)}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white/80 dark:bg-gray-900/70 border border-blue-100/80 dark:border-blue-900/40 px-2 py-1.5">
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400">Em 12 meses</p>
-                        <p
-                          data-testid={`vehicle-patrimonio-12m-${v.id}`}
-                          className="text-xs sm:text-sm font-bold text-blue-700 dark:text-blue-300"
-                        >
-                          {formatCurrency(projection.projectedValue12Months)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <p className="text-[10px] leading-snug text-gray-500 dark:text-gray-400">
-                      Estimativa sobre o valor que cai mês a mês: não é lançamento, não altera o saldo e o valor real de mercado pode ser diferente.
-                    </p>
-                  </div>
-                );
-              })()}
               
               {expandedId === v.id && (
                 <CardContent className="p-6 animate-in fade-in slide-in-from-top-2 duration-200 bg-gray-50/50 dark:bg-gray-800/20 border-t border-gray-100 dark:border-gray-800">
@@ -1619,26 +1567,100 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                   </PremiumLockedOverlay>
 
                   {/* Section: Dados de Posse (Quitado / Financiado) */}
-                  {ownership === 'paid_off' && (v.estimated_value !== undefined || v.purchase_date) && (
+                  {ownership === 'paid_off' && (hasPaidOffPatrimonio || v.purchase_date) && (
                     <div className="mb-8">
                       <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-4 flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-blue-500 dark:bg-blue-400"></span>
                         Veículo Quitado
                       </h4>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                        {v.estimated_value !== undefined && (
-                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
-                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Valor Estimado</p>
-                            <p className="font-semibold text-gray-900 dark:text-gray-100">{formatCurrency(v.estimated_value)}</p>
+                      {hasPaidOffPatrimonio && patrimonioProjection ? (
+                        <div
+                          data-testid={`vehicle-patrimonio-card-${v.id}`}
+                          className="rounded-xl border border-blue-100 dark:border-blue-900/50 bg-blue-50/50 dark:bg-blue-950/20 p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                              Patrimônio estimado
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <label
+                                htmlFor={`depreciation-pct-${v.id}`}
+                                className="text-xs text-gray-600 dark:text-gray-300 whitespace-nowrap"
+                              >
+                                Depreciação/mês (%)
+                              </label>
+                              <Input
+                                id={`depreciation-pct-${v.id}`}
+                                data-testid={`vehicle-depreciation-input-${v.id}`}
+                                type="text"
+                                inputMode="decimal"
+                                value={rawDepreciationPct}
+                                onChange={(e) => setVehicleDepreciationInput(v.id, e.target.value)}
+                                className="w-16 h-8 px-2 text-xs text-right bg-white dark:bg-gray-900"
+                              />
+                              <button
+                                type="button"
+                                data-testid={`vehicle-depreciation-zero-${v.id}`}
+                                onClick={() => setVehicleDepreciationInput(v.id, '0')}
+                                className="h-8 px-2.5 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                              >
+                                Zerar
+                              </button>
+                            </div>
                           </div>
-                        )}
-                        {v.purchase_date && (
-                          <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
-                            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Data de Compra</p>
-                            <p className="font-semibold text-gray-900 dark:text-gray-100">{v.purchase_date.split('-').reverse().join('/')}</p>
+
+                          <div className={`grid grid-cols-2 ${v.purchase_date ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3 tabular-nums`}>
+                            <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800">
+                              <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Valor atual estimado</p>
+                              <p
+                                data-testid={`vehicle-patrimonio-atual-${v.id}`}
+                                className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100"
+                              >
+                                {formatCurrency(patrimonioProjection.currentValue)}
+                              </p>
+                            </div>
+                            <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800">
+                              <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Depreciação no mês</p>
+                              <p
+                                data-testid={`vehicle-patrimonio-mes-${v.id}`}
+                                className="font-semibold text-sm sm:text-base text-amber-700 dark:text-amber-400"
+                              >
+                                {formatCurrency(patrimonioProjection.monthlyDepreciation)}
+                              </p>
+                            </div>
+                            <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800">
+                              <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Em 12 meses</p>
+                              <p
+                                data-testid={`vehicle-patrimonio-12m-${v.id}`}
+                                className="font-semibold text-sm sm:text-base text-blue-700 dark:text-blue-300"
+                              >
+                                {formatCurrency(patrimonioProjection.projectedValue12Months)}
+                              </p>
+                            </div>
+                            {v.purchase_date && (
+                              <div className="bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-800">
+                                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Data de Compra</p>
+                                <p className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100">
+                                  {v.purchase_date.split('-').reverse().join('/')}
+                                </p>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
+
+                          <p className="text-xs leading-snug text-gray-500 dark:text-gray-400">
+                            Estimativa sobre o valor que cai mês a mês: não é lançamento, não altera o saldo e o valor real de mercado pode ser diferente.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                          {v.purchase_date && (
+                            <div className="bg-white dark:bg-gray-900 p-4 rounded-xl border border-gray-200 dark:border-gray-800">
+                              <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Data de Compra</p>
+                              <p className="font-semibold text-gray-900 dark:text-gray-100">{v.purchase_date.split('-').reverse().join('/')}</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 
