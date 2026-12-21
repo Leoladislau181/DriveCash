@@ -59,6 +59,7 @@ import {
   VehicleInsurance,
 } from '@/types';
 import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate } from '@/lib/utils';
+import { isVehicleEligibleForInsurance, resolveVehicleOwnershipType } from '@/lib/vehicleOwnership';
 
 const Label: React.FC<React.LabelHTMLAttributes<HTMLLabelElement>> = ({
   className = '',
@@ -200,19 +201,34 @@ export function SegurosPage({
   onForceOpenAddReset,
 }: SegurosPageProps) {
   const todayStr = getLocalTodayStr();
-  const activeVehicles = useMemo(
-    () => vehicles.filter((v) => v.status === 'active' || !v.status),
-    [vehicles],
+  const eligibleVehicles = useMemo(
+    () => vehicles.filter((v) => isVehicleEligibleForInsurance(v, todayStr)),
+    [vehicles, todayStr],
+  );
+  const hasOnlyRentedVehicles = useMemo(
+    () =>
+      eligibleVehicles.length === 0 &&
+      vehicles.some(
+        (v) => (v.status === 'active' || !v.status) && resolveVehicleOwnershipType(v) === 'rented',
+      ),
+    [eligibleVehicles.length, vehicles],
   );
   const vehiclesById = useMemo(
     () => new Map(vehicles.map((v) => [v.id, v])),
     [vehicles],
   );
 
+  // Mirror server insurances locally so create/edit/end/delete reflect immediately
+  // without waiting for a tab switch or slow refetch.
+  const [displayInsurances, setDisplayInsurances] = useState<VehicleInsurance[]>(insurances);
+  useEffect(() => {
+    setDisplayInsurances(insurances);
+  }, [insurances]);
+
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingInsurance, setEditingInsurance] = useState<VehicleInsurance | null>(null);
   const [form, setForm] = useState<InsuranceFormState>(() =>
-    buildEmptyForm(activeVehicles[0]?.id || vehicles[0]?.id || ''),
+    buildEmptyForm(eligibleVehicles[0]?.id || ''),
   );
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -223,22 +239,26 @@ export function SegurosPage({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const activeInsurances = useMemo(
-    () => insurances.filter((i) => i.status === 'active'),
-    [insurances],
+    () => displayInsurances.filter((i) => i.status === 'active'),
+    [displayInsurances],
   );
   const endedInsurances = useMemo(
-    () => insurances.filter((i) => i.status === 'ended'),
-    [insurances],
+    () => displayInsurances.filter((i) => i.status === 'ended'),
+    [displayInsurances],
   );
 
   const renewalAlerts = useMemo(
-    () => getInsuranceRenewalAlerts(insurances, vehicles, todayStr, RENEWAL_TAB_ALERT_DAYS),
-    [insurances, vehicles, todayStr],
+    () => getInsuranceRenewalAlerts(displayInsurances, vehicles, todayStr, RENEWAL_TAB_ALERT_DAYS),
+    [displayInsurances, vehicles, todayStr],
   );
 
   useEffect(() => {
     if (forceOpenAdd || preselectedVehicleId) {
-      const targetVehId = preselectedVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+      const preselectedEligible =
+        preselectedVehicleId && eligibleVehicles.some((v) => v.id === preselectedVehicleId)
+          ? preselectedVehicleId
+          : '';
+      const targetVehId = preselectedEligible || eligibleVehicles[0]?.id || '';
       setEditingInsurance(null);
       setForm(buildEmptyForm(targetVehId));
       setFormError(null);
@@ -249,8 +269,7 @@ export function SegurosPage({
   }, [
     forceOpenAdd,
     preselectedVehicleId,
-    activeVehicles,
-    vehicles,
+    eligibleVehicles,
     onForceOpenAddReset,
     onPreselectedVehicleConsumed,
   ]);
@@ -258,7 +277,9 @@ export function SegurosPage({
   const openNewForm = (vehicleId?: string) => {
     setFeedback(null);
     setEditingInsurance(null);
-    setForm(buildEmptyForm(vehicleId || activeVehicles[0]?.id || vehicles[0]?.id || ''));
+    const preferredEligible =
+      vehicleId && eligibleVehicles.some((v) => v.id === vehicleId) ? vehicleId : '';
+    setForm(buildEmptyForm(preferredEligible || eligibleVehicles[0]?.id || ''));
     setFormError(null);
     setIsFormOpen(true);
   };
@@ -495,6 +516,10 @@ export function SegurosPage({
           }
         }
 
+        setDisplayInsurances((prev) => [
+          createdObj,
+          ...prev.filter((item) => item.id !== createdObj.id),
+        ]);
         setFeedback({
           type: 'success',
           message: 'Seguro cadastrado. Os lançamentos previstos foram gerados automaticamente.',
@@ -620,6 +645,9 @@ export function SegurosPage({
           }
         }
 
+        setDisplayInsurances((prev) =>
+          prev.map((item) => (item.id === updatedObj.id ? updatedObj : item)),
+        );
         setFeedback({
           type: 'success',
           message: 'Seguro atualizado. Apenas os lançamentos previstos futuros foram ajustados.',
@@ -684,6 +712,12 @@ export function SegurosPage({
         }
       }
 
+      const endedId = endingTarget.id;
+      setDisplayInsurances((prev) =>
+        prev.map((item) =>
+          item.id === endedId ? { ...item, status: 'ended', ended_at: todayStr } : item,
+        ),
+      );
       setEndingTarget(null);
       setFeedback({
         type: 'success',
@@ -738,6 +772,8 @@ export function SegurosPage({
         }
       }
 
+      const deletedId = deletingTarget.id;
+      setDisplayInsurances((prev) => prev.filter((item) => item.id !== deletedId));
       setDeletingTarget(null);
       setFeedback({
         type: 'success',
@@ -765,7 +801,7 @@ export function SegurosPage({
         <Button
           size="sm"
           onClick={() => openNewForm()}
-          disabled={vehicles.length === 0}
+          disabled={eligibleVehicles.length === 0}
           className="bg-amber-500 hover:bg-amber-600 text-gray-950 font-semibold"
           data-testid="add-insurance-btn"
         >
@@ -773,6 +809,15 @@ export function SegurosPage({
           Cadastrar seguro
         </Button>
       </div>
+
+      {hasOnlyRentedVehicles && displayInsurances.length > 0 && (
+        <div
+          className="rounded-xl border border-amber-200 bg-amber-50/80 dark:border-amber-900/50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+          data-testid="insurance-rented-only-notice"
+        >
+          Seguro é para veículo próprio (quitado ou financiado). No veículo alugado, o seguro já costuma estar incluso no aluguel.
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -843,7 +888,7 @@ export function SegurosPage({
       )}
 
       {/* Empty state */}
-      {insurances.length === 0 ? (
+      {displayInsurances.length === 0 ? (
         <div
           className="rounded-2xl border border-dashed border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/40 p-6 text-center space-y-3"
           data-testid="seguros-empty-state"
@@ -853,15 +898,19 @@ export function SegurosPage({
           </div>
           <div className="space-y-1">
             <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-              Nenhum seguro cadastrado
+              {hasOnlyRentedVehicles
+                ? 'Seguro é para veículo próprio'
+                : 'Nenhum seguro cadastrado'}
             </p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              {vehicles.length === 0
-                ? 'Cadastre um veículo primeiro para vincular o seguro.'
-                : 'Cadastre o seguro do veículo para gerar o previsto mensal e incluir no custo de ter.'}
+            <p className="text-xs text-gray-500 dark:text-gray-400" data-testid="seguros-empty-message">
+              {hasOnlyRentedVehicles
+                ? 'No veículo alugado, o seguro já está incluso no aluguel. Cadastre um veículo próprio (quitado ou financiado) para controlar o seguro aqui.'
+                : eligibleVehicles.length === 0
+                  ? 'Cadastre um veículo próprio (quitado ou financiado) ativo primeiro para vincular o seguro.'
+                  : 'Cadastre o seguro do veículo para gerar o previsto mensal e incluir no custo de ter.'}
             </p>
           </div>
-          {vehicles.length > 0 && (
+          {eligibleVehicles.length > 0 && (
             <Button
               size="sm"
               onClick={() => openNewForm()}
@@ -1045,21 +1094,32 @@ export function SegurosPage({
 
               <div className="space-y-1">
                 <Label htmlFor="insurance-vehicle" className="text-xs">Veículo</Label>
-                <select
-                  id="insurance-vehicle"
-                  value={form.vehicle_id}
-                  onChange={(e) => setForm((f) => ({ ...f, vehicle_id: e.target.value }))}
-                  className="flex h-10 w-full rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
-                  required
-                  data-testid="insurance-vehicle-select"
-                >
-                  <option value="">Selecione um veículo</option>
-                  {vehicles.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name} {v.plate ? `(${v.plate})` : ''}
-                    </option>
-                  ))}
-                </select>
+                {eligibleVehicles.length === 0 ? (
+                  <div
+                    className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+                    data-testid="insurance-no-eligible-vehicle-msg"
+                  >
+                    {hasOnlyRentedVehicles
+                      ? 'Seguro é para veículo próprio (quitado ou financiado). No veículo alugado, o seguro já está incluso no aluguel.'
+                      : 'Nenhum veículo próprio ativo disponível para vincular o seguro.'}
+                  </div>
+                ) : (
+                  <select
+                    id="insurance-vehicle"
+                    value={form.vehicle_id}
+                    onChange={(e) => setForm((f) => ({ ...f, vehicle_id: e.target.value }))}
+                    className="flex h-10 w-full rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
+                    required
+                    data-testid="insurance-vehicle-select"
+                  >
+                    <option value="">Selecione um veículo</option>
+                    {eligibleVehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} {v.plate ? `(${v.plate})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {/* Vigência livre — separada da forma de cobrança */}

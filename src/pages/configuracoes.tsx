@@ -210,7 +210,7 @@ export function Configuracoes({
                 <Car className="h-5 w-5 text-blue-500 dark:text-blue-400" />
               </div>
               <div>
-                <h3 className="font-bold text-gray-900 dark:text-gray-100">Veículos e Manutenção</h3>
+                <h3 className="font-bold text-gray-900 dark:text-gray-100">Veículos, Manutenção e Seguros</h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400">Gerencie sua frota e agendamentos de revisão</p>
               </div>
             </div>
@@ -230,7 +230,7 @@ export function Configuracoes({
                 <Settings className="h-5 w-5 text-amber-600 dark:text-amber-400" />
               </div>
               <div>
-                <h3 className="font-bold text-gray-900 dark:text-gray-100">Recursos e Funcionalidades</h3>
+                <h3 className="font-bold text-gray-900 dark:text-gray-100">Funções do aplicativo</h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400">Personalize sua experiência e conheça os recursos</p>
               </div>
             </div>

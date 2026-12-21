@@ -46,6 +46,7 @@ import {
   getInsuranceRenewalAlerts,
   RENEWAL_HOME_ALERT_DAYS,
 } from '@/lib/vehicleInsurance';
+import { isVehicleAvailableForNewSelection } from '@/lib/vehicleOwnership';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -1770,7 +1771,7 @@ export function Dashboard({
                 options={[
                   { value: '', label: 'Selecione um veículo' },
                   ...vehicles
-                    .filter(v => v.status === 'active')
+                    .filter((v) => isVehicleAvailableForNewSelection(v))
                     .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
                 ]}
               />

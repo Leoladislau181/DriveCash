@@ -9,6 +9,7 @@ import {
   upsertOfflineShiftUpdate,
 } from '@/lib/offlineStore';
 import { SyncStatusBadge } from '@/components/OfflineBanner';
+import { isVehicleAvailableForNewSelection } from '@/lib/vehicleOwnership';
 import { format } from 'date-fns';
 import {
   Briefcase,
@@ -92,7 +93,10 @@ export function ShiftTimerCard({
   const [discardConfirm, setDiscardConfirm] = useState(false);
 
   const todayStr = format(new Date(nowMs), 'yyyy-MM-dd');
-  const activeVehicles = useMemo(() => vehicles.filter((v) => v.status === 'active'), [vehicles]);
+  const activeVehicles = useMemo(
+    () => vehicles.filter((v) => isVehicleAvailableForNewSelection(v)),
+    [vehicles],
+  );
   const vehicleById = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
   const mostUsedVehicleId = useMemo(() => getMostUsedVehicleId(vehicles, lancamentos), [vehicles, lancamentos]);
 
@@ -807,7 +811,7 @@ export function ShiftTimerCard({
                 <CustomSelect
                   value={startVehicleId}
                   onChange={handleStartVehicleChange}
-                  options={(activeVehicles.length > 0 ? activeVehicles : vehicles).map((v) => ({
+                  options={activeVehicles.map((v) => ({
                     value: v.id,
                     label: `${v.name} (${v.plate})`,
                   }))}

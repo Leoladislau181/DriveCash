@@ -5,6 +5,9 @@ import {
   getRentalBillingPeriodLabel,
   getVehicleOwnershipFullLabel,
   getVehicleOwnershipLabel,
+  isVehicleAvailableForNewSelection,
+  isVehicleContractExpired,
+  isVehicleEligibleForInsurance,
   ownershipTypeToLegacyType,
   resolveVehicleOwnershipType,
   validateVehicleOwnershipFields,
@@ -255,5 +258,63 @@ describe('vehicleOwnership helpers', () => {
     expect(full.rental_due_day).toBe(5);
     expect(full.excess_km_rate).toBe(1.25);
     expect(full.rental_company).toBe('Kovi');
+  });
+
+  it('detects expired rental contracts accurately without affecting own vehicles', () => {
+    expect(
+      isVehicleContractExpired(
+        { type: 'rented', ownership_type: 'rented', contract_end_date: '2026-12-20' },
+        '2026-12-21',
+      ),
+    ).toBe(true);
+    expect(
+      isVehicleContractExpired(
+        { type: 'rented', ownership_type: 'rented', contract_end_date: '2026-12-21' },
+        '2026-12-21',
+      ),
+    ).toBe(false);
+    expect(
+      isVehicleContractExpired(
+        { type: 'rented', ownership_type: 'rented', contract_end_date: '2027-01-10' },
+        '2026-12-21',
+      ),
+    ).toBe(false);
+    expect(
+      isVehicleContractExpired(
+        { type: 'rented', ownership_type: 'rented' },
+        '2026-12-21',
+      ),
+    ).toBe(false);
+    expect(
+      isVehicleContractExpired(
+        { type: 'own', ownership_type: 'paid_off', contract_end_date: '2020-01-01' },
+        '2026-12-21',
+      ),
+    ).toBe(false);
+  });
+
+  it('filters vehicles for new-entry selectors and insurance eligibility', () => {
+    const paidOffActive = { status: 'active' as const, type: 'own' as const, ownership_type: 'paid_off' as const };
+    const financedActive = { status: 'active' as const, type: 'own' as const, ownership_type: 'financed' as const };
+    const rentedActive = { status: 'active' as const, type: 'rented' as const, ownership_type: 'rented' as const, contract_end_date: '2027-06-01' };
+    const rentedExpired = { status: 'active' as const, type: 'rented' as const, ownership_type: 'rented' as const, contract_end_date: '2026-11-30' };
+    const paidOffInactive = { status: 'deactivated' as const, type: 'own' as const, ownership_type: 'paid_off' as const };
+    const financedInactive = { status: 'sold' as const, type: 'own' as const, ownership_type: 'financed' as const };
+
+    // New-entry selectors exclude inactive and expired contracts, keeping active own & rented
+    expect(isVehicleAvailableForNewSelection(paidOffActive, '2026-12-21')).toBe(true);
+    expect(isVehicleAvailableForNewSelection(financedActive, '2026-12-21')).toBe(true);
+    expect(isVehicleAvailableForNewSelection(rentedActive, '2026-12-21')).toBe(true);
+    expect(isVehicleAvailableForNewSelection(rentedExpired, '2026-12-21')).toBe(false);
+    expect(isVehicleAvailableForNewSelection(paidOffInactive, '2026-12-21')).toBe(false);
+    expect(isVehicleAvailableForNewSelection(financedInactive, '2026-12-21')).toBe(false);
+
+    // Insurance strictly allows only active own vehicles (paid_off or financed)
+    expect(isVehicleEligibleForInsurance(paidOffActive, '2026-12-21')).toBe(true);
+    expect(isVehicleEligibleForInsurance(financedActive, '2026-12-21')).toBe(true);
+    expect(isVehicleEligibleForInsurance(rentedActive, '2026-12-21')).toBe(false);
+    expect(isVehicleEligibleForInsurance(rentedExpired, '2026-12-21')).toBe(false);
+    expect(isVehicleEligibleForInsurance(paidOffInactive, '2026-12-21')).toBe(false);
+    expect(isVehicleEligibleForInsurance(financedInactive, '2026-12-21')).toBe(false);
   });
 });

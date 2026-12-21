@@ -308,3 +308,49 @@ export function validateVehicleOwnershipFields(
 
   return { valid: true };
 }
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Returns true when a rented vehicle has a contract_end_date strictly before todayStr.
+ */
+export function isVehicleContractExpired(
+  vehicle: Pick<Vehicle, 'type' | 'ownership_type' | 'contract_end_date'>,
+  todayStr: string = getLocalTodayIso(),
+): boolean {
+  if (resolveVehicleOwnershipType(vehicle) !== 'rented') return false;
+  const rawEnd = vehicle.contract_end_date?.trim().slice(0, 10);
+  if (!rawEnd || !/^\d{4}-\d{2}-\d{2}$/.test(rawEnd)) return false;
+  return rawEnd < todayStr;
+}
+
+/**
+ * Returns true when a vehicle is active and its rental contract (if rented) is not expired.
+ * Inactive or expired vehicles remain in historical records and filters, just hidden from new-entry selectors.
+ */
+export function isVehicleAvailableForNewSelection(
+  vehicle: Pick<Vehicle, 'status' | 'type' | 'ownership_type' | 'contract_end_date'>,
+  todayStr: string = getLocalTodayIso(),
+): boolean {
+  if (vehicle.status && vehicle.status !== 'active') return false;
+  return !isVehicleContractExpired(vehicle, todayStr);
+}
+
+/**
+ * Insurance is strictly for active own vehicles (paid_off or financed).
+ * Rented, inactive, or expired vehicles are excluded.
+ */
+export function isVehicleEligibleForInsurance(
+  vehicle: Pick<Vehicle, 'status' | 'type' | 'ownership_type' | 'contract_end_date'>,
+  todayStr: string = getLocalTodayIso(),
+): boolean {
+  if (!isVehicleAvailableForNewSelection(vehicle, todayStr)) return false;
+  return resolveVehicleOwnershipType(vehicle) !== 'rented';
+}
+

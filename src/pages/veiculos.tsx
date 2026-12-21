@@ -25,6 +25,7 @@ import {
   ownershipTypeToLegacyType,
   resolveVehicleOwnershipType,
   validateVehicleOwnershipFields,
+  isVehicleEligibleForInsurance,
 } from '@/lib/vehicleOwnership';
 import { calculateCompoundDepreciationProjection } from '@/lib/vehicleCostBreakdown';
 import { DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
@@ -372,7 +373,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
         if (postSaveWarning) {
           setErrorMsg(postSaveWarning);
         }
-        if (newVehicleId && status === 'active') {
+        if (newVehicleId && status === 'active' && ownershipType !== 'rented') {
           setInsurancePromptVehicle({ id: newVehicleId, name: createdName });
         }
         return;
@@ -1952,8 +1953,8 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
                     </div>
                   </div>
 
-                  {/* Discrete insurance discovery card inside expanded view when vehicle has no active insurance */}
-                  {(v.status === 'active' || !v.status) && !getActiveInsuranceForVehicle(insurances, v.id) && (
+                  {/* Discrete insurance discovery card inside expanded view when own active vehicle has no active insurance */}
+                  {isVehicleEligibleForInsurance(v) && !getActiveInsuranceForVehicle(insurances, v.id) && (
                     <div
                       data-testid={`vehicle-no-insurance-card-${v.id}`}
                       className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 dark:border-gray-700 bg-white/80 dark:bg-gray-900/60 px-3 py-2.5 text-xs"

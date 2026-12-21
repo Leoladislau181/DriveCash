@@ -104,7 +104,7 @@ export function VeiculosManutencaoPage({
           </Button>
           <div>
             <h2 className="text-xl font-black text-gray-900 dark:text-gray-100 uppercase tracking-tight">
-              Veículos e Manutenção
+              Veículos, Manutenção e Seguros
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">Gerencie sua frota, seguros e agendamentos</p>
           </div>

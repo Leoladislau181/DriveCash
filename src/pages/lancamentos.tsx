@@ -30,6 +30,7 @@ import {
   shouldIncrementPaidInstallmentOnConfirm,
   suggestStatusForDate,
 } from '@/lib/plannedTransactions';
+import { isVehicleAvailableForNewSelection } from '@/lib/vehicleOwnership';
 import { Edit2, Trash2, Car, Plus, ChevronUp, Filter, Search, ChevronLeft, ChevronRight, Calendar, Download, TrendingUp, TrendingDown, DollarSign, Lock, Clock, X, CheckSquare, Square, Check, CheckCircle2, RotateCcw, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { format, addMonths, subMonths, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -2222,14 +2223,14 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             </div>
 
             {tipo === 'pessoal' ? (
-              vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 1 ? (
+              vehicles.filter(v => isVehicleAvailableForNewSelection(v) || v.id === vehicleId).length > 1 ? (
                 <div className="space-y-1">
                   <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Veículo</label>
                   <CustomSelect
                     value={vehicleId}
                     onChange={handleVehicleSelectionChange}
                     options={vehicles
-                      .filter(v => v.status === 'active' || v.id === vehicleId)
+                      .filter(v => isVehicleAvailableForNewSelection(v) || v.id === vehicleId)
                       .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))}
                     placeholder="Selecione..."
                     className="h-10 text-sm"
@@ -2255,7 +2256,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   />
                 </div>
               )
-            ) : vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 0 ? (
+            ) : vehicles.filter(v => isVehicleAvailableForNewSelection(v) || v.id === vehicleId).length > 0 ? (
               <div className="space-y-1">
                 <label className="text-[11px] font-medium text-gray-500 dark:text-gray-400">Veículo</label>
                 <CustomSelect
@@ -2264,7 +2265,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
                   options={[
                     { value: '', label: 'Nenhum' },
                     ...vehicles
-                      .filter(v => v.status === 'active' || v.id === vehicleId)
+                      .filter(v => isVehicleAvailableForNewSelection(v) || v.id === vehicleId)
                       .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
                   ]}
                   className="h-10 text-sm"
@@ -2277,7 +2278,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
           {tipo === 'pessoal' ? (
             <div className="space-y-2.5">
-              {vehicles.filter(v => v.status === 'active' || v.id === vehicleId).length > 1 && (
+              {vehicles.filter(v => isVehicleAvailableForNewSelection(v) || v.id === vehicleId).length > 1 && (
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-800">
                   <div className="min-w-0">
                     <label htmlFor="lanc-pessoal-odometer-multi" className="text-xs font-medium text-gray-700 dark:text-gray-300">

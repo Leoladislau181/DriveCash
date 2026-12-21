@@ -12,12 +12,22 @@ const mockBatchCommit = vi.fn(async () => {});
 vi.mock('@/lib/firebase', () => ({
   db: {},
   auth: {},
+  stripUndefined: (obj: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)),
 }));
+
+let mockAutoDocCounter = 0;
 
 vi.mock('firebase/firestore', () => ({
   collection: vi.fn((_db, name) => ({ path: name })),
   deleteField: vi.fn(() => '__DELETE_FIELD__'),
-  doc: vi.fn((_db, col, id) => ({ col, id })),
+  doc: vi.fn((_dbOrCol, col?: string, id?: string) => {
+    if (col === undefined) {
+      mockAutoDocCounter += 1;
+      return { col: _dbOrCol?.path || 'unknown', id: `auto-id-${mockAutoDocCounter}` };
+    }
+    return { col, id };
+  }),
   serverTimestamp: vi.fn(() => 'SERVER_TS'),
   writeBatch: vi.fn(() => ({
     delete: mockBatchDelete,
@@ -65,6 +75,7 @@ beforeEach(() => {
   mockBatchSet.mockClear();
   mockBatchUpdate.mockClear();
   mockBatchCommit.mockClear();
+  mockAutoDocCounter = 0;
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date(2026, 11, 21, 12, 0, 0));
 });
@@ -220,5 +231,171 @@ describe('SegurosPage UI adjustments', () => {
     ]);
     expect(deletedRefs).not.toContain('lancamentos/plan_ins_ins-ended_2026-11');
     expect(refetch).toHaveBeenCalledTimes(1);
+    // Immediate UI removal even while parent prop remains static
+    expect(screen.queryByTestId('insurance-ended-card-ins-ended')).toBeNull();
+  });
+
+  it('shows only active own vehicles in the selector (excludes rented, inactive, and expired)', () => {
+    const mixedVehicles: Vehicle[] = [
+      {
+        id: 'v-paid',
+        user_id: 'u1',
+        name: 'Onix Quitado',
+        plate: 'AAA-1111',
+        type: 'own',
+        ownership_type: 'paid_off',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 10000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'v-fin',
+        user_id: 'u1',
+        name: 'HB20 Financiado',
+        plate: 'BBB-2222',
+        type: 'own',
+        ownership_type: 'financed',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 5000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'v-rented',
+        user_id: 'u1',
+        name: 'Mobi Alugado',
+        plate: 'CCC-3333',
+        type: 'rented',
+        ownership_type: 'rented',
+        vehicle_category: 'car',
+        status: 'active',
+        contract_end_date: '2027-05-01',
+        initial_odometer: 2000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'v-inactive',
+        user_id: 'u1',
+        name: 'Gol Inativo',
+        plate: 'DDD-4444',
+        type: 'own',
+        ownership_type: 'paid_off',
+        vehicle_category: 'car',
+        status: 'deactivated',
+        initial_odometer: 80000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'v-expired',
+        user_id: 'u1',
+        name: 'Argo Vencido',
+        plate: 'EEE-5555',
+        type: 'rented',
+        ownership_type: 'rented',
+        vehicle_category: 'car',
+        status: 'active',
+        contract_end_date: '2026-10-01',
+        initial_odometer: 15000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    render(
+      <SegurosPage
+        user={user}
+        vehicles={mixedVehicles}
+        categorias={categorias}
+        lancamentos={[]}
+        insurances={[]}
+        refetch={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('add-insurance-btn'));
+    const select = screen.getByTestId('insurance-vehicle-select') as HTMLSelectElement;
+    const optionValues = Array.from(select.options).map((o) => o.value).filter(Boolean);
+    expect(optionValues).toEqual(['v-paid', 'v-fin']);
+    expect(select.textContent).not.toContain('Mobi Alugado');
+    expect(select.textContent).not.toContain('Gol Inativo');
+    expect(select.textContent).not.toContain('Argo Vencido');
+  });
+
+  it('shows rented-only explanation and disables creating insurance when user has only rented vehicles', () => {
+    const rentedOnly: Vehicle[] = [
+      {
+        id: 'v-rented',
+        user_id: 'u1',
+        name: 'Kwid Alugado',
+        plate: 'XYZ-9999',
+        type: 'rented',
+        ownership_type: 'rented',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 1000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    render(
+      <SegurosPage
+        user={user}
+        vehicles={rentedOnly}
+        categorias={categorias}
+        lancamentos={[]}
+        insurances={[]}
+        refetch={vi.fn()}
+      />,
+    );
+
+    const addBtn = screen.getByTestId('add-insurance-btn') as HTMLButtonElement;
+    expect(addBtn.disabled).toBe(true);
+    expect(screen.getByTestId('seguros-empty-message').textContent).toMatch(/alugado/i);
+    expect(screen.getByTestId('seguros-empty-message').textContent).toMatch(/próprio/i);
+    expect(screen.queryByTestId('empty-add-insurance-btn')).toBeNull();
+  });
+
+  it('immediately updates the list on create and end even before parent props refresh', async () => {
+    const refetch = vi.fn();
+    render(
+      <SegurosPage
+        user={user}
+        vehicles={vehicles}
+        categorias={categorias}
+        lancamentos={[]}
+        insurances={[]}
+        refetch={refetch}
+      />,
+    );
+
+    expect(screen.getByTestId('seguros-empty-state')).toBeTruthy();
+
+    // Create new insurance
+    fireEvent.click(screen.getByTestId('add-insurance-btn'));
+    fireEvent.change(screen.getByTestId('insurance-insurer-input'), { target: { value: 'Tokio Teste' } });
+    fireEvent.change(screen.getByTestId('insurance-monthly-input'), { target: { value: '25000' } });
+    fireEvent.submit(screen.getByTestId('save-insurance-btn').closest('form')!);
+
+    await waitFor(() => {
+      expect(mockBatchCommit).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('seguros-feedback').textContent).toContain('Seguro cadastrado');
+    });
+
+    // Newly created insurance appears immediately without parent updating props
+    expect(screen.queryByTestId('seguros-empty-state')).toBeNull();
+    expect(screen.getByTestId('insurance-card-auto-id-1').textContent).toContain('Tokio Teste');
+
+    // End the newly created insurance immediately
+    fireEvent.click(screen.getByTestId('end-insurance-btn-auto-id-1'));
+    fireEvent.click(screen.getByTestId('confirm-end-insurance-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('seguros-feedback').textContent).toContain('Seguro encerrado');
+    });
+
+    expect(screen.queryByTestId('insurance-card-auto-id-1')).toBeNull();
+    expect(screen.getByTestId('insurance-ended-card-auto-id-1').textContent).toContain('Tokio Teste');
   });
 });

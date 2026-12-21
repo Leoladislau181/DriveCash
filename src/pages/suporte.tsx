@@ -207,7 +207,7 @@ export function Suporte({ user, onBack, onBackToHome }: SuporteProps) {
     },
     {
       question: "Como configurar alertas de manutenção?",
-      answer: "Vá em 'Veículos e Manutenção', clique no ícone de engrenagem/edição do seu veículo e defina os intervalos (em KM) para cada item de manutenção. O sistema avisará quando estiver próximo do vencimento com base nos seus lançamentos."
+      answer: "Vá em 'Veículos, Manutenção e Seguros', clique no ícone de engrenagem/edição do seu veículo e defina os intervalos (em KM) para cada item de manutenção. O sistema avisará quando estiver próximo do vencimento com base nos seus lançamentos."
     },
     {
       question: "É possível exportar meus dados?",

@@ -134,7 +134,7 @@ export function Funcionalidades({ user, onBackToConfig, onBackToHome, onNavigate
         >
           <ArrowLeft className="h-6 w-6" />
         </Button>
-        <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">Recursos e Funcionalidades</h2>
+        <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">Funções do aplicativo</h2>
         <Button 
           variant="ghost" 
           size="icon" 

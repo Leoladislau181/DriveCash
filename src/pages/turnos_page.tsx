@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/ui/custom-select';
 import { Modal } from '@/components/ui/modal';
 import { User, WorkShift, Vehicle, Lancamento, CalculatorGoal } from '@/types';
+import { isVehicleAvailableForNewSelection } from '@/lib/vehicleOwnership';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
@@ -100,7 +101,10 @@ export function TurnosPage({
   const [shiftFilterEndDate, setShiftFilterEndDate] = useState(format(endOfMonth(new Date()), 'yyyy-MM-dd'));
 
   const mostUsedVehicleId = useMemo(() => getMostUsedVehicleId(vehicles, lancamentos), [vehicles, lancamentos]);
-  const activeVehicles = useMemo(() => vehicles.filter((v) => v.status === 'active'), [vehicles]);
+  const activeVehicles = useMemo(
+    () => vehicles.filter((v) => isVehicleAvailableForNewSelection(v)),
+    [vehicles],
+  );
   const vehicleById = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
 
   const latestRepeatableShift = useMemo(() => {
@@ -1127,7 +1131,7 @@ export function TurnosPage({
 
           {vehicles.length === 0 && (
             <div className="p-3 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 text-xs rounded-xl border border-amber-200 dark:border-amber-800">
-              Cadastre ao menos um veículo em <strong>Veículos e Manutenção</strong> antes de registrar um turno.
+              Cadastre ao menos um veículo em <strong>Veículos, Manutenção e Seguros</strong> antes de registrar um turno.
             </div>
           )}
 
@@ -1162,7 +1166,7 @@ export function TurnosPage({
               value={shiftVehicleId}
               onChange={handleModalVehicleChange}
               options={vehicles
-                .filter(v => v.status === 'active' || v.id === shiftVehicleId)
+                .filter((v) => isVehicleAvailableForNewSelection(v) || v.id === shiftVehicleId)
                 .map(v => ({ value: v.id, label: `${v.name} (${v.plate})` }))
               }
             />
