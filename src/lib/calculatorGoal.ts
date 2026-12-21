@@ -1,6 +1,7 @@
-import type { CalculatorGoal, Lancamento, Vehicle, VehicleOwnershipType } from '@/types';
+import type { CalculatorGoal, Lancamento, Vehicle, VehicleInsurance, VehicleOwnershipType } from '@/types';
 import { resolveVehicleOwnershipType } from '@/lib/vehicleOwnership';
 import { calculateVehicleConsumption } from '@/lib/vehicleConsumption';
+import { getActiveInsuranceForVehicle, getInsuranceMonthlyAmount } from '@/lib/vehicleInsurance';
 
 export interface GoalProgressInput {
   realGross: number;
@@ -275,6 +276,15 @@ export function resolveVehicleCostDefaults(
   };
 }
 
+export function resolveVehicleInsuranceMonthlyCost(
+  insurances: VehicleInsurance[],
+  vehicleId: string | null | undefined,
+): { amount: number; insurance: VehicleInsurance | null } {
+  const insurance = getActiveInsuranceForVehicle(insurances, vehicleId);
+  if (!insurance) return { amount: 0, insurance: null };
+  return { amount: getInsuranceMonthlyAmount(insurance), insurance };
+}
+
 export interface SimulationMetricsInput {
   mode: CalcMode;
   days: number;
@@ -283,6 +293,7 @@ export interface SimulationMetricsInput {
   fuelPrice: number;
   consumption: number;
   vehicleCostPeriod: number;
+  insuranceCostPeriod?: number;
   maintenanceReservePerKm: number;
   otherFixedMonthly: number;
 }
@@ -293,6 +304,7 @@ export interface SimulationMetricsResult {
   maintenanceCostPerKm: number;
   maintenanceCost: number;
   vehicleCostPeriod: number;
+  insuranceCostPeriod: number;
   otherFixedMonthly: number;
   otherFixedPeriod: number;
   fixedCost: number;
@@ -313,6 +325,7 @@ export function calculateSimulationMetrics(input: SimulationMetricsInput): Simul
   const fuelPrice = Math.max(0, Number(input.fuelPrice) || 0);
   const consumption = Math.max(0, Number(input.consumption) || 0);
   const vehicleCostPeriod = Math.max(0, Number(input.vehicleCostPeriod) || 0);
+  const insuranceCostPeriod = Math.max(0, Number(input.insuranceCostPeriod) || 0);
   const maintenanceCostPerKm = Math.max(0, Number(input.maintenanceReservePerKm) || 0);
   const otherFixedMonthly = Math.max(0, Number(input.otherFixedMonthly) || 0);
 
@@ -320,7 +333,7 @@ export function calculateSimulationMetrics(input: SimulationMetricsInput): Simul
   const fuelCost = consumption > 0 ? (totalKm / consumption) * fuelPrice : 0;
   const maintenanceCost = totalKm * maintenanceCostPerKm;
   const otherFixedPeriod = convertMonthlyToPeriodCost(otherFixedMonthly, input.mode);
-  const fixedCost = vehicleCostPeriod + otherFixedPeriod;
+  const fixedCost = vehicleCostPeriod + insuranceCostPeriod + otherFixedPeriod;
 
   const totalCosts = fuelCost + maintenanceCost + fixedCost;
   const totalRevenueNeeded = Math.max(0, totalCosts + profitGoal);
@@ -336,6 +349,7 @@ export function calculateSimulationMetrics(input: SimulationMetricsInput): Simul
     maintenanceCostPerKm,
     maintenanceCost,
     vehicleCostPeriod,
+    insuranceCostPeriod,
     otherFixedMonthly,
     otherFixedPeriod,
     fixedCost,
@@ -354,6 +368,7 @@ export interface GoalTrackingCostBreakdown {
   fuelCostPerKm: number;
   maintenanceReservePerKm: number;
   vehicleCostPeriod: number;
+  insuranceCostPeriod: number;
   otherFixedPeriod: number;
   periodFixedCost: number;
   breakEvenPricePerKm: number;
@@ -370,15 +385,18 @@ export function resolveGoalSnapshotTrackingCosts(
   vehicle: Vehicle | undefined,
 ): GoalTrackingCostBreakdown {
   const hasSnapshot =
-    goal.vehicle_cost_period !== undefined || goal.maintenance_reserve_per_km !== undefined;
+    goal.vehicle_cost_period !== undefined ||
+    goal.insurance_cost_period !== undefined ||
+    goal.maintenance_reserve_per_km !== undefined;
 
   const fuelCostPerKm = goal.consumption > 0 ? goal.fuel_price / goal.consumption : 0;
   const otherFixedPeriod = convertMonthlyToPeriodCost(goal.other_fixed || 0, goal.mode);
 
   if (hasSnapshot) {
     const vehicleCostPeriod = Math.max(0, Number(goal.vehicle_cost_period) || 0);
+    const insuranceCostPeriod = Math.max(0, Number(goal.insurance_cost_period) || 0);
     const maintenanceReservePerKm = Math.max(0, Number(goal.maintenance_reserve_per_km) || 0);
-    const periodFixedCost = vehicleCostPeriod + otherFixedPeriod;
+    const periodFixedCost = vehicleCostPeriod + insuranceCostPeriod + otherFixedPeriod;
     const metaKm = Math.max(0, (goal.km_per_day || 0) * (goal.days_per_week || 0));
     const fallbackBreakEven =
       metaKm > 0
@@ -393,6 +411,7 @@ export function resolveGoalSnapshotTrackingCosts(
       fuelCostPerKm,
       maintenanceReservePerKm,
       vehicleCostPeriod,
+      insuranceCostPeriod,
       otherFixedPeriod,
       periodFixedCost,
       breakEvenPricePerKm,
@@ -416,6 +435,7 @@ export function resolveGoalSnapshotTrackingCosts(
     fuelCostPerKm,
     maintenanceReservePerKm,
     vehicleCostPeriod,
+    insuranceCostPeriod: 0,
     otherFixedPeriod,
     periodFixedCost,
     breakEvenPricePerKm,

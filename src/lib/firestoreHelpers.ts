@@ -23,6 +23,7 @@ import {
   SupportTicket,
   User,
   Vehicle,
+  VehicleInsurance,
   WorkShift,
 } from '@/types';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
@@ -136,7 +137,8 @@ export function sanitizeLancamentoInput(
   if (
     input.planned_source === 'manual' ||
     input.planned_source === 'vehicle_rental' ||
-    input.planned_source === 'vehicle_financing'
+    input.planned_source === 'vehicle_financing' ||
+    input.planned_source === 'vehicle_insurance'
   ) {
     payload.planned_source = input.planned_source;
   }
@@ -291,7 +293,8 @@ export function docToLancamento(id: string, data: Record<string, unknown>): Lanc
     planned_source:
       data.planned_source === 'manual' ||
       data.planned_source === 'vehicle_rental' ||
-      data.planned_source === 'vehicle_financing'
+      data.planned_source === 'vehicle_financing' ||
+      data.planned_source === 'vehicle_insurance'
         ? data.planned_source
         : undefined,
     planned_key: (data.planned_key as string | undefined) || undefined,
@@ -353,10 +356,81 @@ export function docToCalculatorGoal(id: string, data: Record<string, unknown>): 
     created_at: tsToIso(data.createdAt),
     ownership_type_snapshot,
     vehicle_cost_period: toOptionalNonNegativeNumber(data.vehicle_cost_period),
+    insurance_cost_period: toOptionalNonNegativeNumber(data.insurance_cost_period),
     depreciation_percent: toOptionalNonNegativeNumber(data.depreciation_percent),
     maintenance_reserve_per_km: toOptionalNonNegativeNumber(data.maintenance_reserve_per_km),
     break_even_price_per_km: toOptionalNonNegativeNumber(data.break_even_price_per_km),
     fuel_type_simulated,
+  };
+}
+
+export function sanitizeInsuranceInput(
+  input: Omit<VehicleInsurance, 'id' | 'created_at' | 'updated_at' | 'syncStatus' | 'syncError' | 'offlineQueueId'>,
+): Record<string, unknown> {
+  const billingType =
+    input.billing_type === 'annual_installments' ? 'annual_installments' : 'monthly_recurring';
+  const status = input.status === 'ended' ? 'ended' : 'active';
+  const payload: Record<string, unknown> = {
+    user_id: truncateString(input.user_id, 128),
+    vehicle_id: truncateString(input.vehicle_id, 128),
+    insurer: truncateString(input.insurer, 100),
+    billing_type: billingType,
+    due_day: Math.min(31, Math.max(1, Math.trunc(Number(input.due_day) || 1))),
+    start_date: truncateString(input.start_date, 20),
+    status,
+  };
+
+  if (billingType === 'monthly_recurring') {
+    payload.monthly_amount = Math.max(0, Number(input.monthly_amount) || 0);
+  } else {
+    const annualTotal = Math.max(0, Number(input.annual_total) || 0);
+    const installmentsCount = Math.min(24, Math.max(1, Math.trunc(Number(input.installments_count) || 1)));
+    payload.annual_total = annualTotal;
+    payload.installments_count = installmentsCount;
+    payload.monthly_amount = Math.round((annualTotal / installmentsCount) * 100) / 100;
+  }
+
+  if (input.end_date && input.end_date.trim().length > 0) {
+    payload.end_date = truncateString(input.end_date, 20);
+  }
+  if (input.ended_at && input.ended_at.trim().length > 0) {
+    payload.ended_at = truncateString(input.ended_at, 40);
+  }
+
+  return stripUndefined(payload);
+}
+
+export function docToInsurance(id: string, data: Record<string, unknown>): VehicleInsurance {
+  const billing_type: VehicleInsurance['billing_type'] =
+    data.billing_type === 'annual_installments' ? 'annual_installments' : 'monthly_recurring';
+  const status: VehicleInsurance['status'] = data.status === 'ended' ? 'ended' : 'active';
+  const toOptionalNumber = (value: unknown): number | undefined => {
+    if (value === undefined || value === null) return undefined;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  return {
+    id,
+    user_id: String(data.user_id || ''),
+    vehicle_id: String(data.vehicle_id || ''),
+    insurer: String(data.insurer || ''),
+    billing_type,
+    monthly_amount: toOptionalNumber(data.monthly_amount),
+    annual_total: toOptionalNumber(data.annual_total),
+    installments_count: toOptionalNumber(data.installments_count),
+    due_day: Math.min(31, Math.max(1, Math.trunc(Number(data.due_day) || 1))),
+    start_date: String(data.start_date || ''),
+    end_date:
+      typeof data.end_date === 'string' && data.end_date.trim().length > 0
+        ? data.end_date.trim()
+        : undefined,
+    status,
+    ended_at:
+      typeof data.ended_at === 'string' && data.ended_at.trim().length > 0
+        ? data.ended_at.trim()
+        : undefined,
+    created_at: tsToIso(data.createdAt),
+    updated_at: data.updatedAt ? tsToIso(data.updatedAt) : undefined,
   };
 }
 

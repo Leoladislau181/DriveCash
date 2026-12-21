@@ -2,13 +2,13 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate, isPremium, getEffectivePremiumUntil, getMostUsedVehicleId, cn } from '@/lib/utils';
-import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal, WorkShift, TipoLancamento } from '@/types';
+import { Lancamento, Categoria, Vehicle, Manutencao, User, FuelType, CalculatorGoal, WorkShift, TipoLancamento, VehicleInsurance } from '@/types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { startOfMonth, endOfMonth, isWithinInterval, format, subMonths, startOfDay, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useFuelAutoFill } from '@/hooks/useFuelAutoFill';
 
-import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp, MessageCircle, Bell, Wrench, HelpCircle } from 'lucide-react';
+import { ArrowUpCircle, ArrowDownCircle, DollarSign, Wallet, Filter, Zap, Fuel, AlertTriangle, CheckCircle, Camera, Clock, Briefcase, StopCircle, ChevronRight, ChevronDown, ChevronUp, X, Car, Tag, Target, TrendingUp, MessageCircle, Bell, Wrench, HelpCircle, Shield } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -37,9 +37,15 @@ import { useMaintenanceAlerts } from '@/hooks/useMaintenanceAlerts';
 import { formatRemainingKmText, getMaintenanceAlertBannerSummary, UpcomingMaintenanceAlert } from '@/lib/maintenanceAlerts';
 import {
   calculateBalanceBreakdown,
+  getLocalTodayStr,
   getUpcomingPlannedTransactions,
   isPlannedLancamento,
 } from '@/lib/plannedTransactions';
+import {
+  formatInsuranceRenewalText,
+  getInsuranceRenewalAlerts,
+  RENEWAL_HOME_ALERT_DAYS,
+} from '@/lib/vehicleInsurance';
 import {
   calculateCostFromEnergyAmount,
   calculateEnergyAmountFromCost,
@@ -57,15 +63,18 @@ interface DashboardProps {
   manutencoes: Manutencao[];
   workShifts?: WorkShift[];
   calculatorGoals?: CalculatorGoal[];
+  insurances?: VehicleInsurance[];
   refetch: () => void;
   user: User;
   onNavigate?: (tab: string) => void;
   onNavigateToNewVehicle?: () => void;
   onNavigateToNewCategory?: () => void;
   onNavigateToManutencao?: () => void;
+  onNavigateToSeguros?: () => void;
 }
 
 const EMPTY_WORK_SHIFTS: WorkShift[] = [];
+const EMPTY_INSURANCES: VehicleInsurance[] = [];
 const PLANNED_STRIP_DISMISS_STORAGE_PREFIX = 'drivecash:planned-strip-dismiss:';
 const PLANNED_STRIP_URGENT_DAYS = 3;
 
@@ -110,12 +119,14 @@ export function Dashboard({
   manutencoes, 
   workShifts = EMPTY_WORK_SHIFTS,
   calculatorGoals,
+  insurances = EMPTY_INSURANCES,
   refetch, 
   user, 
   onNavigate,
   onNavigateToNewVehicle,
   onNavigateToNewCategory,
-  onNavigateToManutencao
+  onNavigateToManutencao,
+  onNavigateToSeguros,
 }: DashboardProps) {
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
@@ -1156,6 +1167,50 @@ export function Dashboard({
           </div>
         </div>
       )}
+
+      {/* Insurance Renewal Alerts (only within 7 days of end_date or overdue; monthly recurring without end_date never alerts) */}
+      {(() => {
+        const urgentInsuranceAlerts = getInsuranceRenewalAlerts(
+          insurances,
+          vehicles,
+          getLocalTodayStr(),
+          RENEWAL_HOME_ALERT_DAYS,
+        );
+        if (urgentInsuranceAlerts.length === 0) return null;
+        return (
+          <div
+            data-testid="insurance-renewal-alerts-section"
+            className="rounded-xl border border-amber-300 bg-amber-50/90 dark:border-amber-800/70 dark:bg-amber-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                <Shield className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                  {urgentInsuranceAlerts.length === 1
+                    ? 'Renovação de seguro próxima'
+                    : `${urgentInsuranceAlerts.length} seguros próximos da renovação`}
+                </p>
+                <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 truncate">
+                  {urgentInsuranceAlerts[0].insurer} ({urgentInsuranceAlerts[0].vehicleName}) —{' '}
+                  {formatInsuranceRenewalText(urgentInsuranceAlerts[0].daysRemaining)}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => (onNavigateToSeguros ? onNavigateToSeguros() : onNavigate?.('veiculos'))}
+              className="shrink-0 self-start sm:self-auto h-8 px-3 text-xs border-amber-400 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40"
+              data-testid="open-seguros-from-alert-btn"
+            >
+              Abrir seguros
+            </Button>
+          </div>
+        );
+      })()}
 
       <div className="space-y-3">
         <div
@@ -2310,7 +2365,7 @@ export function Dashboard({
               </strong>
             </div>
             <p className="text-xs leading-relaxed">
-              Reúne aluguel e parcela de financiamento lançados no mês.
+              Reúne aluguel, parcela de financiamento e seguro lançados no mês.
             </p>
           </div>
           <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
@@ -2348,7 +2403,7 @@ export function Dashboard({
               </strong>
             </div>
             <p className="text-xs leading-relaxed">
-              É o resultado operacional descontando o custo de ter o veículo (aluguel e parcela).
+              É o resultado operacional descontando o custo de ter o veículo (aluguel, parcela e seguro).
             </p>
           </div>
           <div className="pt-1 flex justify-end">

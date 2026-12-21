@@ -13,6 +13,7 @@ import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
   docToCalculatorGoal,
   docToCategoria,
+  docToInsurance,
   docToLancamento,
   docToManutencao,
   docToVehicle,
@@ -23,17 +24,20 @@ import {
   Categoria,
   Lancamento,
   Vehicle,
+  VehicleInsurance,
   Manutencao,
   User,
   WorkShift,
 } from '@/types';
 import { ELECTRIC_CATEGORY_NAME } from '@/lib/vehicleEnergy';
+import { INSURANCE_CATEGORY_NAME } from '@/lib/vehicleInsurance';
 import {
   isNetworkOnline,
   isOfflineNetworkError,
   loadOfflineQueue,
   loadOfflineSnapshot,
   mergeCategoriasWithQueue,
+  mergeInsurancesWithQueue,
   mergeLancamentosWithQueue,
   mergeManutencoesWithQueue,
   mergeVehiclesWithQueue,
@@ -59,6 +63,7 @@ const DEFAULT_CATEGORIES: Array<{
   { slug: 'particular', nome: 'Particular', tipo: 'receita', is_system_default: true, is_deductible: false },
   { slug: 'aluguel', nome: 'Aluguel', tipo: 'despesa', is_system_default: true, is_deductible: true },
   { slug: 'parcela_veiculo', nome: 'Parcela do veículo', tipo: 'despesa', is_system_default: true, is_deductible: false },
+  { slug: 'seguro', nome: INSURANCE_CATEGORY_NAME, tipo: 'despesa', is_system_default: true, is_deductible: true },
 ];
 
 export function useFinanceData(overrideUserId?: string, userProfile?: User) {
@@ -68,6 +73,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
   const [manutencoes, setManutencoes] = useState<Manutencao[]>([]);
   const [workShifts, setWorkShifts] = useState<WorkShift[]>([]);
   const [calculatorGoals, setCalculatorGoals] = useState<CalculatorGoal[]>([]);
+  const [insurances, setInsurances] = useState<VehicleInsurance[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -81,6 +87,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
     lancamentos: Lancamento[];
     workShifts: WorkShift[];
     calculatorGoals: CalculatorGoal[];
+    insurances: VehicleInsurance[];
   } | null>(null);
 
   const userId = overrideUserId || auth.currentUser?.uid;
@@ -97,6 +104,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         lancamentos: Lancamento[];
         workShifts: WorkShift[];
         calculatorGoals: CalculatorGoal[];
+        insurances: VehicleInsurance[];
       },
     ) => {
       const queue = await loadOfflineQueue(uid);
@@ -105,6 +113,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       const mergedMans = mergeManutencoesWithQueue(base.manutencoes, queue);
       const mergedLancs = mergeLancamentosWithQueue(base.lancamentos, queue, mergedCats, mergedVehs);
       const mergedShifts = mergeWorkShiftsWithQueue(base.workShifts, queue);
+      const mergedInsurances = mergeInsurancesWithQueue(base.insurances || [], queue);
 
       setCategorias(mergedCats);
       setVehicles(mergedVehs);
@@ -112,6 +121,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       setLancamentos(mergedLancs);
       setWorkShifts(mergedShifts);
       setCalculatorGoals(base.calculatorGoals);
+      setInsurances(mergedInsurances);
     },
     [],
   );
@@ -126,6 +136,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         lancamentos: [],
         workShifts: [],
         calculatorGoals: [],
+        insurances: [],
       };
       serverDataRef.current = {
         categorias: base.categorias,
@@ -134,6 +145,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         lancamentos: base.lancamentos,
         workShifts: base.workShifts,
         calculatorGoals: base.calculatorGoals,
+        insurances: base.insurances || [],
       };
       await applyMergedFromBase(uid, serverDataRef.current);
       hasLoadedRef.current = true;
@@ -180,13 +192,21 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         }
       };
 
-      const [catSnap, vehSnap, manSnap, lanSnap, shiftSnap, goalsSnap] = await Promise.all([
+      const [catSnap, vehSnap, manSnap, lanSnap, shiftSnap, goalsSnap, insSnap] = await Promise.all([
         fetchCollection('categorias', 200),
         fetchCollection('vehicles', 100),
         fetchCollection('manutencoes', 300),
         fetchCollection('lancamentos', 1000),
         fetchCollection('work_shifts', 500),
         fetchCollection('calculator_goals', 100),
+        fetchCollection('insurances', 100).catch((err) => {
+          // Graceful fallback if rules aren't deployed yet in an environment
+          const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+          if (msg.includes('permission') || msg.includes('insufficient')) {
+            return { docs: [] };
+          }
+          throw err;
+        }),
       ]);
 
       let catList = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
@@ -274,6 +294,10 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         })
         .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
+      const insList = insSnap.docs
+        .map((d) => docToInsurance(d.id, d.data()))
+        .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+
       const base = {
         categorias: catList,
         vehicles: vehList,
@@ -281,6 +305,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         lancamentos: lanList,
         workShifts: shiftList,
         calculatorGoals: goalsList,
+        insurances: insList,
       };
       serverDataRef.current = base;
 
@@ -341,6 +366,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
     manutencoes,
     workShifts,
     calculatorGoals,
+    insurances,
     loading,
     error,
     refetch: fetchData,

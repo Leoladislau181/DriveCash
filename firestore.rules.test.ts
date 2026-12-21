@@ -31,11 +31,12 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
       'app_settings/{settingId}',
       'admin_audit_logs/{logId}',
       'premium_activations/{activationId}',
+      'insurances/{insuranceId}',
     ];
     for (const col of collections) {
       expect(rulesText).toContain(`match /${col}`);
     }
-    expect(Object.keys(blueprint.firestore)).toHaveLength(16);
+    expect(Object.keys(blueprint.firestore)).toHaveLength(17);
   });
 
   it('Dirty Dozen #1 & #2: blocks self-escalation to admin and arbitrary premium_until updates', () => {
@@ -64,6 +65,7 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
       'isValidAppSettings',
       'isValidAdminAuditLog',
       'isValidPremiumActivation',
+      'isValidInsurance',
     ];
     for (const fn of entityValidators) {
       expect(rulesText).toContain(`function ${fn}(data)`);
@@ -323,12 +325,43 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
 
     expect(validatorBlock).toContain("data.status in ['realized', 'planned']");
     expect(validatorBlock).toContain(
-      "data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing']",
+      "data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing', 'vehicle_insurance']",
     );
     expect(validatorBlock).toContain("isOptionalString(data, 'planned_key', 128)");
 
     expect(matchBlock).toContain('incoming().user_id == request.auth.uid');
     expect(matchBlock).toContain('existing().user_id == request.auth.uid');
+  });
+
+  it('locks down /insurances to verified owners with strict schema and vehicle ownership check', () => {
+    const start = rulesText.indexOf('match /insurances/{insuranceId}');
+    expect(start).toBeGreaterThan(-1);
+    const end = rulesText.indexOf('match /work_shifts/', start);
+    const block = rulesText.slice(start, end);
+
+    expect(block).toContain('allow get: if isSignedIn() && isValidId(insuranceId) && (existing().user_id == request.auth.uid || isAdmin());');
+    expect(block).toContain('allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());');
+    expect(block).toContain('isVerified()');
+    expect(block).toContain('incoming().user_id == request.auth.uid');
+    expect(block).toContain('existing().user_id == request.auth.uid');
+    expect(block).toContain('isValidInsurance(incoming())');
+    expect(block).toContain('hasValidTimestampsOnCreate(incoming())');
+    expect(block).toContain('hasValidTimestampsOnUpdate()');
+    expect(block).toContain('get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid');
+    expect(block).toContain('incoming().user_id == existing().user_id');
+    expect(block).toContain('affectedKeys().hasOnly(');
+
+    const validatorStart = rulesText.indexOf('function isValidInsurance(data)');
+    expect(validatorStart).toBeGreaterThan(-1);
+    const validatorEnd = rulesText.indexOf('\n    function ', validatorStart + 10);
+    const validatorBlock = rulesText.slice(validatorStart, validatorEnd === -1 ? undefined : validatorEnd);
+    expect(validatorBlock).toContain("data.billing_type in ['monthly_recurring', 'annual_installments']");
+    expect(validatorBlock).toContain("data.status in ['active', 'ended']");
+    expect(validatorBlock).toContain('data.due_day >= 1 && data.due_day <= 31');
+    expect(blueprint.entities.Insurance).toBeDefined();
+    expect(blueprint.firestore['/insurances/{insuranceId}']).toBeDefined();
+    expect(blueprint.entities.Lancamento.properties.planned_source.enum).toContain('vehicle_insurance');
+    expect(blueprint.entities.CalculatorGoal.properties.insurance_cost_period).toBeDefined();
   });
 });
 
@@ -558,8 +591,15 @@ function evaluateLancamentoWrite(
       return { allowed: false, reason: 'invalid_status' };
     }
   }
-  if (fn.includes("data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing']")) {
-    if ('planned_source' in incoming && incoming.planned_source !== null && !['manual', 'vehicle_rental', 'vehicle_financing'].includes(String(incoming.planned_source))) {
+  if (
+    fn.includes("data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing', 'vehicle_insurance']") ||
+    fn.includes("data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing']")
+  ) {
+    if (
+      'planned_source' in incoming &&
+      incoming.planned_source !== null &&
+      !['manual', 'vehicle_rental', 'vehicle_financing', 'vehicle_insurance'].includes(String(incoming.planned_source))
+    ) {
       return { allowed: false, reason: 'invalid_planned_source' };
     }
   }

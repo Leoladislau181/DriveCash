@@ -5,7 +5,7 @@ import { FeatureProvider } from '@/contexts/FeatureContext';
 import { Veiculos } from './veiculos';
 import { calculatePeriodCostBreakdown } from '@/lib/vehicleCostBreakdown';
 import { resolveVehicleCostDefaults } from '@/lib/calculatorGoal';
-import type { Categoria, Lancamento, User, Vehicle } from '@/types';
+import type { Categoria, Lancamento, User, Vehicle, VehicleInsurance } from '@/types';
 
 const mockAddDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => ({ id: 'new-vehicle-id' }));
 const mockUpdateDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => {});
@@ -769,6 +769,48 @@ describe('Veiculos patrimônio estimado card', () => {
       expect(screen.queryByTestId(`vehicle-patrimonio-summary-${id}`)).toBeNull();
       expect(screen.queryByTestId(`vehicle-patrimonio-card-${id}`)).toBeNull();
     }
+  });
+
+  it('shows discrete no-insurance card only when expanded and opens optional skippable insurance prompt after creating a new vehicle', async () => {
+    const onOpenInsuranceForVehicle = vi.fn();
+    render(
+      <FeatureProvider user={user}>
+        <Veiculos
+          vehicles={vehicles}
+          lancamentos={[]}
+          manutencoes={[]}
+          workShifts={[]}
+          insurances={[] as VehicleInsurance[]}
+          onOpenInsuranceForVehicle={onOpenInsuranceForVehicle}
+          refetch={vi.fn()}
+          user={user}
+        />
+      </FeatureProvider>,
+    );
+
+    // Collapsed card stays compact: no-insurance shortcut is NOT visible
+    expect(screen.queryByTestId('vehicle-no-insurance-card-v-onix')).toBeNull();
+
+    // Expanding shows discrete shortcut
+    fireEvent.click(screen.getByText('Onix TESTE'));
+    const noInsCard = screen.getByTestId('vehicle-no-insurance-card-v-onix');
+    expect(noInsCard.textContent).toContain('Sem seguro cadastrado');
+    fireEvent.click(screen.getByTestId('vehicle-register-insurance-btn-v-onix'));
+    expect(onOpenInsuranceForVehicle).toHaveBeenCalledWith('v-onix');
+
+    // Creating a new vehicle opens optional skippable prompt
+    fireEvent.click(screen.getByText('Novo Veículo'));
+    fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'Argo Drive' } });
+    fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'ARG-9999' } });
+    fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '10000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('new-vehicle-insurance-prompt')).toBeTruthy();
+    });
+    expect(screen.getByText(/Tem seguro deste veículo\?/i)).toBeTruthy();
+    fireEvent.click(screen.getByTestId('insurance-prompt-later-btn'));
+    expect(screen.queryByTestId('new-vehicle-insurance-prompt')).toBeNull();
   });
 });
 

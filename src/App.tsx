@@ -12,6 +12,7 @@ import {
 } from '@/lib/offlineStore';
 import { performSafeSignOut, syncOfflineQueue } from '@/lib/offlineSync';
 import { generateMissingPlannedVehicleEntries } from '@/lib/plannedTransactions';
+import { generateMissingPlannedInsuranceEntries } from '@/lib/vehicleInsurance';
 import { User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
 import { getLegalPageKindFromPath, LEGAL_NAVIGATE_EVENT, navigateToPath } from '@/lib/legal';
@@ -260,11 +261,12 @@ export default function App() {
 
 function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) {
   const [activeTab, setActiveTab] = useState('inicio');
-  const { categorias, lancamentos, vehicles, manutencoes, workShifts, calculatorGoals, loading, refetch } = useFinanceData(user.id, user);
+  const { categorias, lancamentos, vehicles, manutencoes, workShifts, calculatorGoals, insurances, loading, refetch } = useFinanceData(user.id, user);
   const [isNewLancamentoOpen, setIsNewLancamentoOpen] = useState(false);
   const [forceOpenProfile, setForceOpenProfile] = useState(false);
   const [forceOpenVehicle, setForceOpenVehicle] = useState(false);
   const [forceOpenMaintenanceTab, setForceOpenMaintenanceTab] = useState(false);
+  const [forceOpenInsuranceTab, setForceOpenInsuranceTab] = useState(false);
   const [forceOpenCategory, setForceOpenCategory] = useState(false);
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
@@ -340,11 +342,18 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       )
       .sort()
       .join('|');
-    const runKey = `${user.id}__${todayStr}__${vehiclesSig}`;
+    const insurancesSig = insurances
+      .map(
+        (ins) =>
+          `${ins.id}:${ins.status}:${ins.vehicle_id}:${ins.billing_type}:${ins.monthly_amount || 0}:${ins.annual_total || 0}:${ins.installments_count || 0}:${ins.due_day}:${ins.start_date}:${ins.end_date || ''}`,
+      )
+      .sort()
+      .join('|');
+    const runKey = `${user.id}__${todayStr}__${vehiclesSig}__${insurancesSig}`;
     if (plannedGenKeyRef.current === runKey) return;
     plannedGenKeyRef.current = runKey;
 
-    const drafts = generateMissingPlannedVehicleEntries({
+    const vehicleDrafts = generateMissingPlannedVehicleEntries({
       userId: user.id,
       vehicles,
       categorias,
@@ -352,6 +361,16 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       todayStr,
       monthsAhead: 3,
     });
+    const insuranceDrafts = generateMissingPlannedInsuranceEntries({
+      userId: user.id,
+      insurances,
+      vehicles,
+      categorias,
+      existingLancamentos: lancamentos,
+      todayStr,
+      monthsAhead: 3,
+    });
+    const drafts = [...vehicleDrafts, ...insuranceDrafts];
     if (drafts.length === 0) return;
 
     let cancelled = false;
@@ -395,7 +414,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
     return () => {
       cancelled = true;
     };
-  }, [loading, user.id, vehicles, categorias, lancamentos, refetch]);
+  }, [loading, user.id, vehicles, insurances, categorias, lancamentos, refetch]);
 
   useEffect(() => {
     if (!loading && user) {
@@ -483,6 +502,11 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
     setForceOpenMaintenanceTab(true);
   };
 
+  const handleNavigateToSeguros = () => {
+    setActiveTab('veiculos');
+    setForceOpenInsuranceTab(true);
+  };
+
   const handleNavigateToNewCategory = () => {
     setActiveTab('categorias');
     setForceOpenCategory(true);
@@ -523,12 +547,14 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             manutencoes={manutencoes}
             workShifts={workShifts}
             calculatorGoals={calculatorGoals}
+            insurances={insurances}
             refetch={refetchAll}
             user={user}
             onNavigate={setActiveTab}
             onNavigateToNewVehicle={handleNavigateToNewVehicle}
             onNavigateToNewCategory={handleNavigateToNewCategory}
             onNavigateToManutencao={handleNavigateToManutencao}
+            onNavigateToSeguros={handleNavigateToSeguros}
           />
         )}
         {activeTab === 'lancamentos' && (
@@ -560,9 +586,11 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
           <VeiculosManutencaoPage
             user={user}
             vehicles={vehicles}
+            categorias={categorias}
             lancamentos={lancamentos}
             manutencoes={manutencoes}
             workShifts={workShifts}
+            insurances={insurances}
             refetch={refetchAll}
             onBack={() => setActiveTab('configuracoes')}
             onBackToHome={() => setActiveTab('inicio')}
@@ -570,6 +598,8 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             onForceOpenReset={() => setForceOpenVehicle(false)}
             forceOpenManutencao={forceOpenMaintenanceTab}
             onForceOpenManutencaoReset={() => setForceOpenMaintenanceTab(false)}
+            forceOpenSeguros={forceOpenInsuranceTab}
+            onForceOpenSegurosReset={() => setForceOpenInsuranceTab(false)}
           />
         )}
         {activeTab === 'funcionalidades' && (
@@ -621,6 +651,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             user={user}
             vehicles={vehicles}
             lancamentos={lancamentos}
+            insurances={insurances}
             onBack={() => setActiveTab('configuracoes')}
             onBackToHome={() => setActiveTab('inicio')}
             onGoalsChange={refetchAll}

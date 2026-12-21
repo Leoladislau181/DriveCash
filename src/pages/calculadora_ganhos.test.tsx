@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CalculadoraGanhos } from './calculadora_ganhos';
-import { CalculatorGoal, Lancamento, User, Vehicle } from '@/types';
+import { CalculatorGoal, Lancamento, User, Vehicle, VehicleInsurance } from '@/types';
 
 const mockAddDoc = vi.fn(async (..._args: unknown[]) => ({ id: 'new-goal' }));
 const mockDeleteDoc = vi.fn(async (..._args: unknown[]) => {});
@@ -434,5 +434,67 @@ describe('CalculadoraGanhos goals', () => {
     expect(kmInput.value).toBe('240');
     expect(profitInput.value).toContain('1.800,00');
     expect(otherFixedInput.value).toContain('125,00');
+  });
+
+  it('auto-fills active R$ 400/month insurance in monthly mode without summing manual field, and keeps manual field when uninsured', async () => {
+    const insuredVehicle: Vehicle = {
+      id: 'v-ins',
+      user_id: 'u1',
+      name: 'Onix Segurado',
+      plate: 'SEG-1000',
+      type: 'own',
+      ownership_type: 'paid_off',
+      vehicle_category: 'car',
+      status: 'active',
+      initial_odometer: 10000,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+    const activeInsurance: VehicleInsurance = {
+      id: 'ins-1',
+      user_id: 'u1',
+      vehicle_id: 'v-ins',
+      insurer: 'Porto Seguro',
+      billing_type: 'monthly_recurring',
+      monthly_amount: 400,
+      due_day: 10,
+      start_date: '2026-12-01',
+      status: 'active',
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    const { rerender } = render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[insuredVehicle]}
+        lancamentos={[]}
+        insurances={[activeInsurance]}
+        onBack={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+
+    // Switch to monthly mode to verify R$ 400,00 directly
+    fireEvent.click(screen.getByRole('button', { name: 'Mensal' }));
+    await waitFor(() => {
+      const insInput = screen.getByTestId('calc-insurance-cost-input') as HTMLInputElement;
+      expect(insInput.value).toContain('400,00');
+    });
+    expect(screen.getByTestId('calc-insurance-result-row').textContent).toContain('400,00');
+    expect(screen.getByText(/Porto Seguro/i)).toBeTruthy();
+    expect(screen.getByText(/Seguro já incluído acima/i)).toBeTruthy();
+
+    // Uninsured vehicle keeps the original manual field without auto-insurance block
+    rerender(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[insuredVehicle]}
+        lancamentos={[]}
+        insurances={[]}
+        onBack={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('calc-insurance-cost-input')).toBeNull();
+    expect(screen.getByLabelText(/Outros custos fixos \(mensal — seguro, IPVA\.\.\.\)/i)).toBeTruthy();
   });
 });

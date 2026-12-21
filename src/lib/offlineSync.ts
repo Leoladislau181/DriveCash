@@ -1,4 +1,4 @@
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { auth, db, stripUndefined } from '@/lib/firebase';
 import { attachReferralProgressToBatch } from '@/lib/firestoreHelpers';
@@ -25,6 +25,7 @@ export interface OfflineSyncFirestoreAdapter {
     docId: string,
     payload: Record<string, unknown>,
   ): Promise<void>;
+  deleteDocById?(collectionName: string, docId: string): Promise<void>;
 }
 
 const defaultFirestoreAdapter: OfflineSyncFirestoreAdapter = {
@@ -78,6 +79,9 @@ const defaultFirestoreAdapter: OfflineSyncFirestoreAdapter = {
       updatedAt: serverTimestamp(),
     });
   },
+  async deleteDocById(collectionName, docId) {
+    await deleteDoc(doc(db, collectionName, docId));
+  },
 };
 
 export interface OfflineSyncResult {
@@ -103,6 +107,7 @@ function getCollectionForKind(kind: OfflineQueueKind): string {
   switch (kind) {
     case 'create_lancamento':
     case 'update_lancamento':
+    case 'delete_lancamento':
       return 'lancamentos';
     case 'create_work_shift':
     case 'update_work_shift':
@@ -111,6 +116,9 @@ function getCollectionForKind(kind: OfflineQueueKind): string {
       return 'manutencoes';
     case 'update_vehicle':
       return 'vehicles';
+    case 'create_insurance':
+    case 'update_insurance':
+      return 'insurances';
   }
 }
 
@@ -239,10 +247,22 @@ async function processSingleQueueItem(
 
   const col = getCollectionForKind(item.kind);
 
+  if (item.kind === 'delete_lancamento') {
+    for (const docId of item.docIds) {
+      if (!docId) continue;
+      const exists = await adapter.docExists(col, docId);
+      if (exists && adapter.deleteDocById) {
+        await adapter.deleteDocById(col, docId);
+      }
+    }
+    return;
+  }
+
   if (
     item.kind === 'update_work_shift' ||
     item.kind === 'update_lancamento' ||
-    item.kind === 'update_vehicle'
+    item.kind === 'update_vehicle' ||
+    item.kind === 'update_insurance'
   ) {
     const targetId = item.targetDocId || item.docIds[0];
     if (!targetId) return;

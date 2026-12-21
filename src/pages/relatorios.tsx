@@ -893,6 +893,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
           ['Resultado operacional (Ganhos - Custo de rodar)', formatCurrency(periodCostBreakdown.resultadoOperacional)],
           ['Custo de ter — Aluguel (Realizado)', formatCurrency(periodCostBreakdown.aluguelRealizado)],
           ['Custo de ter — Parcela do veículo (Realizado)', formatCurrency(periodCostBreakdown.parcelaRealizada)],
+          ['Custo de ter — Seguro (Realizado)', formatCurrency(periodCostBreakdown.seguroRealizado)],
           [
             `Depreciação estimada (não sai do saldo) (${depPctLabel}% a.m.)`,
             formatCurrency(periodCostBreakdown.depreciacaoEstimada),
@@ -1323,6 +1324,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         { Item: 'Resultado operacional (Ganhos - Custo de rodar)', Valor: periodCostBreakdown.resultadoOperacional },
         { Item: 'Custo de ter — Aluguel (Realizado)', Valor: periodCostBreakdown.aluguelRealizado },
         { Item: 'Custo de ter — Parcela do veículo (Realizado)', Valor: periodCostBreakdown.parcelaRealizada },
+        { Item: 'Custo de ter — Seguro (Realizado)', Valor: periodCostBreakdown.seguroRealizado },
         { Item: `Depreciação estimada (não sai do saldo) (${depPctLabelExcel}% a.m.)`, Valor: periodCostBreakdown.depreciacaoEstimada },
         { Item: 'Custo de ter total (Realizado + Estimativa)', Valor: periodCostBreakdown.custoDeTerTotal },
         { Item: 'Resultado final (Operacional - Custo de ter)', Valor: periodCostBreakdown.resultadoFinal },
@@ -1692,6 +1694,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-gray-600 dark:text-gray-300 tabular-nums">
                     <span>Alug.: <strong>{formatCurrency(periodCostBreakdown.aluguelRealizado)}</strong></span>
                     <span>Parc.: <strong>{formatCurrency(periodCostBreakdown.parcelaRealizada)}</strong></span>
+                    <span data-testid="cost-block-seguro">Seg.: <strong>{formatCurrency(periodCostBreakdown.seguroRealizado)}</strong></span>
                     <span className="text-amber-800 dark:text-amber-300">
                       Deprec. ({periodCostBreakdown.depreciacaoPercent.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%):{' '}
                       <strong data-testid="cost-block-depreciacao">

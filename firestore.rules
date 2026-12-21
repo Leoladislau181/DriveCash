@@ -243,6 +243,33 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidInsurance(data) {
+      return data.keys().hasAll([
+          'user_id', 'vehicle_id', 'insurer', 'billing_type',
+          'due_day', 'start_date', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'user_id', 'vehicle_id', 'insurer', 'billing_type',
+          'monthly_amount', 'annual_total', 'installments_count',
+          'due_day', 'start_date', 'end_date', 'status', 'ended_at',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.user_id)
+        && isValidId(data.vehicle_id)
+        && data.insurer is string && data.insurer.size() >= 1 && data.insurer.size() <= 100
+        && data.billing_type in ['monthly_recurring', 'annual_installments']
+        && (!('monthly_amount' in data) || data.monthly_amount == null || (data.monthly_amount is number && data.monthly_amount >= 0))
+        && (!('annual_total' in data) || data.annual_total == null || (data.annual_total is number && data.annual_total >= 0))
+        && isOptionalInt(data, 'installments_count', 1, 24)
+        && data.due_day is int && data.due_day >= 1 && data.due_day <= 31
+        && data.start_date is string && data.start_date.size() >= 8 && data.start_date.size() <= 20
+        && isOptionalString(data, 'end_date', 20)
+        && data.status in ['active', 'ended']
+        && isOptionalString(data, 'ended_at', 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidWorkShift(data) {
       return data.keys().hasAll(['user_id', 'vehicle_id', 'type', 'date', 'start_time', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -295,7 +322,7 @@ service cloud.firestore {
         && isOptionalNumber(data, 'odometro_receita')
         && isOptionalNumber(data, 'km_rodados')
         && (!('status' in data) || data.status == null || data.status in ['realized', 'planned'])
-        && (!('planned_source' in data) || data.planned_source == null || data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing'])
+        && (!('planned_source' in data) || data.planned_source == null || data.planned_source in ['manual', 'vehicle_rental', 'vehicle_financing', 'vehicle_insurance'])
         && isOptionalString(data, 'planned_key', 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -313,7 +340,7 @@ service cloud.firestore {
           'profit_goal', 'fuel_price', 'consumption', 'other_fixed',
           'min_price_per_km', 'total_revenue_needed', 'daily_gross_target',
           'start_date', 'end_date',
-          'ownership_type_snapshot', 'vehicle_cost_period', 'depreciation_percent',
+          'ownership_type_snapshot', 'vehicle_cost_period', 'insurance_cost_period', 'depreciation_percent',
           'maintenance_reserve_per_km', 'break_even_price_per_km', 'fuel_type_simulated',
           'createdAt', 'updatedAt'
         ])
@@ -333,6 +360,7 @@ service cloud.firestore {
         && data.end_date is string && data.end_date.size() >= 8 && data.end_date.size() <= 20
         && (!('ownership_type_snapshot' in data) || data.ownership_type_snapshot == null || data.ownership_type_snapshot in ['paid_off', 'financed', 'rented'])
         && (!('vehicle_cost_period' in data) || data.vehicle_cost_period == null || (data.vehicle_cost_period is number && data.vehicle_cost_period >= 0))
+        && (!('insurance_cost_period' in data) || data.insurance_cost_period == null || (data.insurance_cost_period is number && data.insurance_cost_period >= 0))
         && (!('depreciation_percent' in data) || data.depreciation_percent == null || (data.depreciation_percent is number && data.depreciation_percent >= 0 && data.depreciation_percent <= 100))
         && (!('maintenance_reserve_per_km' in data) || data.maintenance_reserve_per_km == null || (data.maintenance_reserve_per_km is number && data.maintenance_reserve_per_km >= 0))
         && (!('break_even_price_per_km' in data) || data.break_even_price_per_km == null || (data.break_even_price_per_km is number && data.break_even_price_per_km >= 0))
@@ -769,6 +797,38 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(manutencaoId) && (existing().user_id == request.auth.uid || isAdmin());
     }
 
+    match /insurances/{insuranceId} {
+      allow get: if isSignedIn() && isValidId(insuranceId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(insuranceId)
+        && isValidInsurance(incoming())
+        && hasValidTimestampsOnCreate(incoming())
+        && incoming().user_id == request.auth.uid
+        && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid;
+
+      allow update: if isVerified()
+        && isValidId(insuranceId)
+        && isValidInsurance(incoming())
+        && hasValidTimestampsOnUpdate()
+        && incoming().user_id == existing().user_id
+        && (
+          isAdmin()
+          || (
+            existing().user_id == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'vehicle_id', 'insurer', 'billing_type',
+              'monthly_amount', 'annual_total', 'installments_count',
+              'due_day', 'start_date', 'end_date', 'status', 'ended_at', 'updatedAt'
+            ])
+            && get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(insuranceId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
     match /work_shifts/{shiftId} {
       allow get: if isSignedIn() && isValidId(shiftId) && (existing().user_id == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
@@ -870,7 +930,7 @@ service cloud.firestore {
               'profit_goal', 'fuel_price', 'consumption', 'other_fixed',
               'min_price_per_km', 'total_revenue_needed', 'daily_gross_target',
               'start_date', 'end_date',
-              'ownership_type_snapshot', 'vehicle_cost_period', 'depreciation_percent',
+              'ownership_type_snapshot', 'vehicle_cost_period', 'insurance_cost_period', 'depreciation_percent',
               'maintenance_reserve_per_km', 'break_even_price_per_km', 'fuel_type_simulated',
               'updatedAt'
             ])

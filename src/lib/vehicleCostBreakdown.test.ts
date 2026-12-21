@@ -238,3 +238,103 @@ describe('calculateCompoundDepreciationProjection', () => {
   });
 });
 
+describe('vehicle insurance in cost breakdown (no double counting)', () => {
+  it('excludes unpaid planned insurance and discounts paid R$ 400 insurance exactly once in balance and resultadoFinal', () => {
+    const catSeguro: Categoria = {
+      id: 'c-seg',
+      user_id: 'u1',
+      nome: 'Seguro',
+      tipo: 'despesa',
+      is_deductible: true,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+    const allCats = [...categorias, catSeguro];
+    const vehicles: Vehicle[] = [
+      {
+        id: 'v1',
+        user_id: 'u1',
+        name: 'Onix',
+        plate: 'ABC-1234',
+        type: 'own',
+        ownership_type: 'paid_off',
+        vehicle_category: 'car',
+        status: 'active',
+        initial_odometer: 10000,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    const baseEntries: Lancamento[] = [
+      {
+        id: 'r1',
+        user_id: 'u1',
+        tipo: 'receita',
+        categoria_id: 'c-uber',
+        categorias: categorias[0],
+        vehicle_id: 'v1',
+        valor: 2000,
+        data: '2026-12-05',
+        observacao: '',
+        status: 'realized',
+        created_at: '2026-12-05T10:00:00Z',
+      },
+      {
+        id: 'd-fuel',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c-fuel',
+        categorias: categorias[1],
+        vehicle_id: 'v1',
+        valor: 300,
+        data: '2026-12-06',
+        observacao: '',
+        status: 'realized',
+        created_at: '2026-12-06T10:00:00Z',
+      },
+    ];
+
+    // Unpaid planned R$ 400 insurance does NOT reduce saldoRealizado or custoDeTerRealizado
+    const plannedSeg: Lancamento = {
+      id: 'plan_ins_1',
+      user_id: 'u1',
+      tipo: 'despesa',
+      categoria_id: 'c-seg',
+      categorias: catSeguro,
+      vehicle_id: 'v1',
+      valor: 400,
+      data: '2026-12-20',
+      observacao: 'Seguro Porto',
+      status: 'planned',
+      planned_source: 'vehicle_insurance',
+      planned_key: 'insurance_ins1_2026-12',
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    const beforePaid = calculatePeriodCostBreakdown({
+      periodLancamentos: [...baseEntries, plannedSeg],
+      vehicles,
+      categorias: allCats,
+    });
+    expect(beforePaid.seguroRealizado).toBe(0);
+    expect(beforePaid.custoDeTerRealizado).toBe(0);
+    expect(beforePaid.saldoRealizado).toBe(1700);
+    expect(beforePaid.resultadoOperacional).toBe(1700);
+    expect(beforePaid.resultadoFinal).toBe(1700);
+
+    // After marking as paid, balance drops R$ 400 ONCE and resultadoFinal drops R$ 400 ONCE
+    const paidSeg: Lancamento = { ...plannedSeg, status: 'realized' };
+    const afterPaid = calculatePeriodCostBreakdown({
+      periodLancamentos: [...baseEntries, paidSeg],
+      vehicles,
+      categorias: allCats,
+    });
+    expect(afterPaid.custoDeRodar).toBe(300); // NOT in custoDeRodar
+    expect(afterPaid.seguroRealizado).toBe(400);
+    expect(afterPaid.custoDeTerRealizado).toBe(400);
+    expect(afterPaid.saldoRealizado).toBe(1300); // 2000 - 300 - 400
+    expect(afterPaid.resultadoOperacional).toBe(1700); // 2000 - 300
+    expect(afterPaid.resultadoFinal).toBe(1300); // 1700 - 400 (NOT discounted twice!)
+  });
+});
+
+
+

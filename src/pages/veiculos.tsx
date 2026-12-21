@@ -28,7 +28,7 @@ import {
 } from '@/lib/vehicleOwnership';
 import { calculateCompoundDepreciationProjection } from '@/lib/vehicleCostBreakdown';
 import { DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
-import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType } from '@/types';
+import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType, VehicleInsurance } from '@/types';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { docToCategoria, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
@@ -37,7 +37,8 @@ import {
   getFuturePlannedLancamentosForVehicle,
   isPlannedLancamento,
 } from '@/lib/plannedTransactions';
-import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap } from 'lucide-react';
+import { getActiveInsuranceForVehicle } from '@/lib/vehicleInsurance';
+import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap, Shield } from 'lucide-react';
 import { format } from 'date-fns';
 import { OnboardingGuide } from '@/components/onboarding-guide';
 import { useFeatures } from '@/contexts/FeatureContext';
@@ -49,6 +50,8 @@ interface VeiculosProps {
   lancamentos: Lancamento[];
   manutencoes: Manutencao[];
   workShifts: WorkShift[];
+  insurances?: VehicleInsurance[];
+  onOpenInsuranceForVehicle?: (vehicleId: string) => void;
   refetch: () => void;
   user: User;
   onBackToConfig?: () => void;
@@ -58,7 +61,7 @@ interface VeiculosProps {
   onForceOpenReset?: () => void;
 }
 
-export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refetch, user, onBackToConfig, onBackToHome, isEmbedded = false, forceOpenAdd = false, onForceOpenReset }: VeiculosProps) {
+export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insurances = [], onOpenInsuranceForVehicle, refetch, user, onBackToConfig, onBackToHome, isEmbedded = false, forceOpenAdd = false, onForceOpenReset }: VeiculosProps) {
   const { preferences } = useFeatures();
   const [name, setName] = useState('');
   const [plate, setPlate] = useState('');
@@ -162,6 +165,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
   const [errorMsg, setErrorMsg] = useState('');
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
+  const [insurancePromptVehicle, setInsurancePromptVehicle] = useState<{ id: string; name: string } | null>(null);
 
   const toggleInfo = (id: string) => {
     setExpandedId(prev => prev === id ? null : id);
@@ -361,11 +365,15 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
           }
         }
 
+        const createdName = name.trim();
         resetForm();
         setIsFormOpen(false);
         refetch();
         if (postSaveWarning) {
           setErrorMsg(postSaveWarning);
+        }
+        if (newVehicleId && status === 'active') {
+          setInsurancePromptVehicle({ id: newVehicleId, name: createdName });
         }
         return;
       }
@@ -1943,6 +1951,29 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
                       </div>
                     </div>
                   </div>
+
+                  {/* Discrete insurance discovery card inside expanded view when vehicle has no active insurance */}
+                  {(v.status === 'active' || !v.status) && !getActiveInsuranceForVehicle(insurances, v.id) && (
+                    <div
+                      data-testid={`vehicle-no-insurance-card-${v.id}`}
+                      className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 dark:border-gray-700 bg-white/80 dark:bg-gray-900/60 px-3 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2 text-gray-600 dark:text-gray-300 min-w-0">
+                        <Shield className="h-4 w-4 text-gray-400 shrink-0" />
+                        <span className="truncate">Sem seguro cadastrado</span>
+                      </div>
+                      {onOpenInsuranceForVehicle && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenInsuranceForVehicle(v.id)}
+                          className="font-semibold text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300 cursor-pointer shrink-0"
+                          data-testid={`vehicle-register-insurance-btn-${v.id}`}
+                        >
+                          Cadastrar
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </CardContent>
               )}
             </Card>
@@ -2081,6 +2112,50 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, refet
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(insurancePromptVehicle)}
+        onClose={() => setInsurancePromptVehicle(null)}
+        title="Tem seguro deste veículo?"
+        className="max-w-sm"
+      >
+        <div className="space-y-4" data-testid="new-vehicle-insurance-prompt">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400">
+              <Shield className="h-5 w-5" />
+            </div>
+            <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+              Se <strong>{insurancePromptVehicle?.name}</strong> tiver seguro, você pode cadastrar agora para gerar o previsto mensal e somar no custo de ter o veículo.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setInsurancePromptVehicle(null)}
+              data-testid="insurance-prompt-later-btn"
+            >
+              Depois
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                const targetId = insurancePromptVehicle?.id;
+                setInsurancePromptVehicle(null);
+                if (targetId && onOpenInsuranceForVehicle) {
+                  onOpenInsuranceForVehicle(targetId);
+                }
+              }}
+              className="bg-[#F59E0B] hover:bg-[#D97706] text-white"
+              data-testid="insurance-prompt-register-btn"
+            >
+              Cadastrar agora
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <PremiumModal

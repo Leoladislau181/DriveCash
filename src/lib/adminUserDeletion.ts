@@ -120,6 +120,7 @@ const USER_OWNED_COLLECTIONS = [
   'lancamentos',
   'work_shifts',
   'manutencoes',
+  'insurances',
   'calculator_goals',
   'vehicles',
   'categorias',

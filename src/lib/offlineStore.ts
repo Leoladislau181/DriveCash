@@ -5,9 +5,11 @@ import {
   Manutencao,
   User,
   Vehicle,
+  VehicleInsurance,
   WorkShift,
 } from '@/types';
 import {
+  docToInsurance,
   docToLancamento,
   docToManutencao,
   docToVehicle,
@@ -24,15 +26,19 @@ export interface OfflineSnapshot {
   lancamentos: Lancamento[];
   workShifts: WorkShift[];
   calculatorGoals: CalculatorGoal[];
+  insurances?: VehicleInsurance[];
 }
 
 export type OfflineQueueKind =
   | 'create_lancamento'
   | 'update_lancamento'
+  | 'delete_lancamento'
   | 'create_work_shift'
   | 'update_work_shift'
   | 'create_manutencao'
-  | 'update_vehicle';
+  | 'update_vehicle'
+  | 'create_insurance'
+  | 'update_insurance';
 
 export type OfflineQueueItemStatus = 'pending' | 'failed';
 
@@ -454,6 +460,7 @@ export async function updateOfflineUserInSnapshot(user: User): Promise<void> {
     lancamentos: [],
     workShifts: [],
     calculatorGoals: [],
+    insurances: [],
   };
   base.user = sanitizeUserForOffline(user);
   base.savedAt = new Date().toISOString();
@@ -635,6 +642,112 @@ export async function upsertOfflineVehicleUpdate(
   });
 }
 
+export async function upsertOfflineInsuranceUpdate(
+  userId: string,
+  insuranceId: string,
+  fields: Record<string, unknown>,
+): Promise<OfflineQueueItem> {
+  const queue = await activeStorageAdapter.getQueue(userId);
+  const existingCreate = queue.find(
+    (item) => item.kind === 'create_insurance' && item.docIds.includes(insuranceId),
+  );
+  if (existingCreate) {
+    const idx = existingCreate.docIds.indexOf(insuranceId);
+    const updatedPayloads = [...existingCreate.payloads];
+    updatedPayloads[idx] = {
+      ...(updatedPayloads[idx] || {}),
+      ...fields,
+    };
+    const updatedItem: OfflineQueueItem = {
+      ...existingCreate,
+      status: 'pending',
+      lastError: undefined,
+      updatedAt: new Date().toISOString(),
+      payloads: updatedPayloads,
+    };
+    await activeStorageAdapter.putQueueItem(updatedItem);
+    notifyOfflineStoreChange();
+    return updatedItem;
+  }
+
+  const existingUpdate = queue.find(
+    (item) => item.kind === 'update_insurance' && item.targetDocId === insuranceId,
+  );
+  if (existingUpdate) {
+    const updatedItem: OfflineQueueItem = {
+      ...existingUpdate,
+      status: 'pending',
+      lastError: undefined,
+      updatedAt: new Date().toISOString(),
+      payloads: [{ ...(existingUpdate.payloads[0] || {}), ...fields }],
+    };
+    await activeStorageAdapter.putQueueItem(updatedItem);
+    notifyOfflineStoreChange();
+    return updatedItem;
+  }
+
+  return enqueueOfflineItem({
+    userId,
+    kind: 'update_insurance',
+    docIds: [insuranceId],
+    targetDocId: insuranceId,
+    payloads: [fields],
+  });
+}
+
+export async function enqueueOfflineLancamentoDeletes(
+  userId: string,
+  lancamentoIds: string[],
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(lancamentoIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  const queue = await activeStorageAdapter.getQueue(userId);
+  const remainingIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    // If the entry was only created offline and never synced, prune it from its create queue item
+    let prunedFromCreate = false;
+    for (const qItem of queue) {
+      if (qItem.kind === 'create_lancamento' && qItem.docIds.includes(id)) {
+        prunedFromCreate = true;
+        const nextDocIds: string[] = [];
+        const nextPayloads: Record<string, unknown>[] = [];
+        qItem.docIds.forEach((docId, idx) => {
+          if (docId !== id) {
+            nextDocIds.push(docId);
+            nextPayloads.push(qItem.payloads[idx]);
+          }
+        });
+        if (nextDocIds.length === 0) {
+          await activeStorageAdapter.deleteQueueItem(qItem.id);
+        } else {
+          await activeStorageAdapter.putQueueItem({
+            ...qItem,
+            docIds: nextDocIds,
+            payloads: nextPayloads,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+    if (!prunedFromCreate) {
+      remainingIds.push(id);
+    }
+  }
+
+  if (remainingIds.length > 0) {
+    await enqueueOfflineItem({
+      userId,
+      kind: 'delete_lancamento',
+      docIds: remainingIds,
+      payloads: remainingIds.map(() => ({})),
+    });
+  } else {
+    notifyOfflineStoreChange();
+  }
+}
+
 export async function updateOfflineQueueItem(item: OfflineQueueItem): Promise<void> {
   await activeStorageAdapter.putQueueItem(item);
   notifyOfflineStoreChange();
@@ -735,6 +848,10 @@ export function mergeLancamentosWithQueue(
       updated.syncError = item.lastError;
       updated.offlineQueueId = item.id;
       byId.set(targetId, updated);
+    } else if (item.kind === 'delete_lancamento') {
+      for (const docId of item.docIds) {
+        byId.delete(docId);
+      }
     }
   }
 
@@ -817,4 +934,47 @@ export function mergeManutencoesWithQueue(
   }
 
   return merged.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export function mergeInsurancesWithQueue(
+  baseInsurances: VehicleInsurance[],
+  queue: OfflineQueueItem[],
+): VehicleInsurance[] {
+  const byId = new Map(baseInsurances.map((ins) => [ins.id, { ...ins }]));
+
+  for (const item of queue) {
+    if (item.kind === 'create_insurance') {
+      item.docIds.forEach((docId, idx) => {
+        if (byId.has(docId)) return;
+        const payload = item.payloads[idx];
+        if (!payload) return;
+        const parsed = docToInsurance(docId, {
+          ...payload,
+          createdAt: item.createdAt,
+        });
+        parsed.syncStatus = item.status;
+        parsed.syncError = item.lastError;
+        parsed.offlineQueueId = item.id;
+        byId.set(docId, parsed);
+      });
+    } else if (item.kind === 'update_insurance') {
+      const targetId = item.targetDocId || item.docIds[0];
+      const payload = item.payloads[0];
+      if (!targetId || !payload) continue;
+      const existing = byId.get(targetId);
+      if (!existing) continue;
+      const mergedRaw: Record<string, unknown> = {
+        ...existing,
+        ...payload,
+        createdAt: existing.created_at,
+      };
+      const updated = docToInsurance(targetId, mergedRaw);
+      updated.syncStatus = item.status;
+      updated.syncError = item.lastError;
+      updated.offlineQueueId = item.id;
+      byId.set(targetId, updated);
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 }

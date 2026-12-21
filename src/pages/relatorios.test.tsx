@@ -675,5 +675,34 @@ describe('Relatorios cost separation (custo de rodar x custo de ter o veículo)'
     expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('750,00');
     expect(screen.queryByTestId('report-depreciation-input')).toBeNull();
   });
+
+  it('shows paid insurance as its own Seg. line inside 3. Custo de ter without double counting', () => {
+    const now = new Date();
+    const d = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-05`;
+    const catSeguro: Categoria = { id: 'c-seg', user_id: 'u1', nome: 'Seguro', tipo: 'despesa', is_deductible: true, created_at: `${d}T00:00:00Z` };
+    render(
+      <FeatureProvider user={premiumUser}>
+        <Relatorios
+          lancamentos={[
+            { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', vehicles: vehicles[0], valor: 2000, data: d, observacao: '', status: 'realized', created_at: `${d}T10:00:00Z` },
+            { id: 'd1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', vehicles: vehicles[0], valor: 300, data: d, observacao: '', status: 'realized', created_at: `${d}T11:00:00Z` },
+            { id: 'd-seg', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-seg', categorias: catSeguro, vehicle_id: 'v1', vehicles: vehicles[0], valor: 400, data: d, observacao: 'Seguro Porto', status: 'realized', planned_source: 'vehicle_insurance', created_at: `${d}T12:00:00Z` },
+          ]}
+          vehicles={vehicles}
+          categorias={[...categorias, catSeguro]}
+          workShifts={[]}
+          user={premiumUser}
+          refetch={() => {}}
+        />
+      </FeatureProvider>,
+    );
+
+    const card = screen.getByTestId('reports-cost-separation');
+    expect(within(card).getByTestId('cost-block-rodar').textContent).toContain('300,00');
+    expect(within(card).getByTestId('cost-block-seguro').textContent).toContain('400,00');
+    expect(within(card).getByTestId('cost-block-ter').textContent).toContain('400,00');
+    expect(within(card).getByTestId('cost-resultado-operacional').textContent).toContain('1.700,00');
+    expect(within(card).getByTestId('cost-resultado-final').textContent).toContain('1.300,00');
+  });
 });
 

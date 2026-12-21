@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Dashboard } from './dashboard';
 import { FeatureProvider } from '@/contexts/FeatureContext';
-import { Categoria, Lancamento, Manutencao, User, Vehicle, WorkShift } from '@/types';
+import { Categoria, Lancamento, Manutencao, User, Vehicle, VehicleInsurance, WorkShift } from '@/types';
 import { setMaintenanceAlertsEnabled } from '@/lib/maintenanceAlerts';
 
 beforeEach(() => {
@@ -1078,4 +1078,95 @@ describe('Dashboard streamlined Saldo atual card', () => {
     expect(extratoFooter.className).not.toContain('absolute');
   });
 });
+
+describe('Dashboard insurance renewal alerts and planned insurance', () => {
+  it('shows compact renewal banner within 7 days of end_date, hides when no end_date, and shows unpaid insurance in A pagar only', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 15, 12, 0, 0));
+    try {
+      const onNavigateToSeguros = vi.fn();
+      const urgentIns: VehicleInsurance = {
+        id: 'ins-urgent',
+        user_id: 'u1',
+        vehicle_id: 'v1',
+        insurer: 'Porto Seguro',
+        billing_type: 'annual_installments',
+        annual_total: 4800,
+        installments_count: 12,
+        due_day: 10,
+        start_date: '2025-12-20',
+        end_date: '2026-12-20', // 5 days remaining
+        status: 'active',
+        created_at: '2025-12-20T00:00:00Z',
+      };
+      const noEndIns: VehicleInsurance = {
+        id: 'ins-no-end',
+        user_id: 'u1',
+        vehicle_id: 'v1',
+        insurer: 'Azul',
+        billing_type: 'monthly_recurring',
+        monthly_amount: 400,
+        due_day: 10,
+        start_date: '2026-01-01',
+        status: 'active',
+        created_at: '2026-01-01T00:00:00Z',
+      };
+      const entries: Lancamento[] = [
+        { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: '2026-12-05', observacao: '', status: 'realized', created_at: '2026-12-05T10:00:00Z' },
+        { id: 'plan_ins_1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 400, data: '2026-12-25', observacao: 'Seguro Porto Seguro', status: 'planned', planned_source: 'vehicle_insurance', planned_key: 'insurance_ins-urgent_2026-12', created_at: '2026-12-01T10:00:00Z' },
+      ];
+
+      const first = render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={entries}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            insurances={[urgentIns]}
+            onNavigateToSeguros={onNavigateToSeguros}
+            refetch={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
+
+      // Banner visible for 5 days left
+      const banner = screen.getByTestId('insurance-renewal-alerts-section');
+      expect(banner.textContent).toContain('Porto Seguro');
+      expect(banner.textContent).toContain('Vence em 5 dias');
+      fireEvent.click(screen.getByTestId('open-seguros-from-alert-btn'));
+      expect(onNavigateToSeguros).toHaveBeenCalledTimes(1);
+
+      // Unpaid insurance appears in A pagar without reducing Saldo atual
+      expect(screen.getByTestId('dashboard-card-saldo').textContent).toContain('1.000,00');
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('400,00');
+      expect(screen.getByTestId('planned-strip-saldo-previsto').textContent).toContain('600,00');
+      first.unmount();
+
+      // Monthly recurring without end_date shows NO banner
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={entries}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            insurances={[noEndIns]}
+            refetch={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
+      expect(screen.queryByTestId('insurance-renewal-alerts-section')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 

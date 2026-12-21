@@ -7,7 +7,11 @@ import {
 } from '@/lib/vehicleOwnership';
 import { isPlannedLancamento } from '@/lib/plannedTransactions';
 
-export type ExpenseCostBucket = 'running' | 'ownership_rental' | 'ownership_installment';
+export type ExpenseCostBucket =
+  | 'running'
+  | 'ownership_rental'
+  | 'ownership_installment'
+  | 'ownership_insurance';
 
 export interface VehicleOwnershipCostDetail {
   vehicleId: string;
@@ -32,6 +36,7 @@ export interface VehicleOwnershipCostDetail {
   // Breakdown in period (realized only)
   runningCostInPeriod: number;
   installmentInPeriod: number;
+  insuranceInPeriod: number;
   ownershipRealizedInPeriod: number;
   ownershipTotalWithEstimate: number;
 }
@@ -41,6 +46,7 @@ export interface PeriodCostBreakdown {
   custoDeRodar: number;
   aluguelRealizado: number;
   parcelaRealizada: number;
+  seguroRealizado: number;
   custoDeTerRealizado: number;
   depreciacaoEstimada: number;
   depreciacaoPercent: number;
@@ -75,9 +81,24 @@ export function classifyExpenseBucket(
   if (lancamento.planned_source === 'vehicle_financing') {
     return 'ownership_installment';
   }
+  if (lancamento.planned_source === 'vehicle_insurance') {
+    return 'ownership_insurance';
+  }
 
   const category = lancamento.categorias ?? (categoriasById ? categoriasById.get(lancamento.categoria_id) : undefined);
   const name = normalizeLabel(category?.nome);
+
+  if (
+    name === 'seguro' ||
+    name === 'seguros' ||
+    name.includes('seguro do veiculo') ||
+    name.includes('seguro veiculo') ||
+    name.includes('seguro auto') ||
+    name.includes('seguro carro') ||
+    name.includes('seguro moto')
+  ) {
+    return 'ownership_insurance';
+  }
 
   if (
     name === 'aluguel' ||
@@ -202,6 +223,7 @@ function buildEmptyVehicleDetail(
     contractKmLimit,
     runningCostInPeriod: 0,
     installmentInPeriod: 0,
+    insuranceInPeriod: 0,
     ownershipRealizedInPeriod: 0,
     ownershipTotalWithEstimate: depreciationPeriod,
   };
@@ -266,6 +288,7 @@ export function calculatePeriodCostBreakdown(params: {
   let custoDeRodar = 0;
   let aluguelRealizado = 0;
   let parcelaRealizada = 0;
+  let seguroRealizado = 0;
 
   for (const item of periodLancamentos) {
     if (isPlannedLancamento(item)) continue;
@@ -314,6 +337,13 @@ export function calculatePeriodCostBreakdown(params: {
         detail.ownershipRealizedInPeriod += val;
         detail.ownershipTotalWithEstimate = detail.ownershipRealizedInPeriod + detail.depreciationPeriod;
       }
+    } else if (bucket === 'ownership_insurance') {
+      seguroRealizado += val;
+      if (detail) {
+        detail.insuranceInPeriod += val;
+        detail.ownershipRealizedInPeriod += val;
+        detail.ownershipTotalWithEstimate = detail.ownershipRealizedInPeriod + detail.depreciationPeriod;
+      }
     } else {
       custoDeRodar += val;
       if (detail) {
@@ -334,7 +364,7 @@ export function calculatePeriodCostBreakdown(params: {
     }
   }
 
-  const custoDeTerRealizado = aluguelRealizado + parcelaRealizada;
+  const custoDeTerRealizado = aluguelRealizado + parcelaRealizada + seguroRealizado;
   const custoDeTerTotal = custoDeTerRealizado + depreciacaoEstimada;
   const totalDespesasRealizadas = custoDeRodar + custoDeTerRealizado;
   const resultadoOperacional = ganhos - custoDeRodar;
@@ -350,6 +380,7 @@ export function calculatePeriodCostBreakdown(params: {
     custoDeRodar,
     aluguelRealizado,
     parcelaRealizada,
+    seguroRealizado,
     custoDeTerRealizado,
     depreciacaoEstimada,
     depreciacaoPercent: safeDepPct,

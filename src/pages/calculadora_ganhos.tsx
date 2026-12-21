@@ -3,7 +3,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/ui/custom-select';
-import { Vehicle, Lancamento, User, CalculatorGoal } from '@/types';
+import { Vehicle, Lancamento, User, CalculatorGoal, VehicleInsurance } from '@/types';
 import { Calculator, ChevronLeft, X, DollarSign, Target, TrendingUp, CheckCircle2, Trash2, Calendar as CalendarIcon, History, ArrowRight, Wallet, Fuel, Car, ChevronDown, ChevronUp, Clock } from 'lucide-react';
 import { formatCurrency, formatCurrencyInput, parseCurrency, getMostUsedVehicleId, cn } from '@/lib/utils';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, where } from 'firebase/firestore';
@@ -29,6 +29,7 @@ import {
   resolveFlexFuelDefaults,
   resolveGoalSnapshotTrackingCosts,
   resolveVehicleCostDefaults,
+  resolveVehicleInsuranceMonthlyCost,
   type CalcMode,
 } from '@/lib/calculatorGoal';
 
@@ -54,6 +55,7 @@ interface CalculadoraGanhosProps {
   user: User;
   vehicles: Vehicle[];
   lancamentos: Lancamento[];
+  insurances?: VehicleInsurance[];
   onBack: () => void;
   onBackToHome: () => void;
   onGoalsChange?: () => void | Promise<void>;
@@ -62,7 +64,8 @@ interface CalculadoraGanhosProps {
 export function CalculadoraGanhos({ 
   user, 
   vehicles, 
-  lancamentos, 
+  lancamentos,
+  insurances = [],
   onBack, 
   onBackToHome,
   onGoalsChange,
@@ -77,6 +80,8 @@ export function CalculadoraGanhos({
   const [calcOtherFixed, setCalcOtherFixed] = useState('');
   const [calcVehicleCost, setCalcVehicleCost] = useState('');
   const [calcVehicleCostManuallyEdited, setCalcVehicleCostManuallyEdited] = useState(false);
+  const [calcInsuranceCost, setCalcInsuranceCost] = useState('');
+  const [calcInsuranceCostManuallyEdited, setCalcInsuranceCostManuallyEdited] = useState(false);
   const [calcDepreciationPercent, setCalcDepreciationPercent] = useState(
     formatPercentInput(DEFAULT_MONTHLY_DEPRECIATION_PERCENT),
   );
@@ -157,6 +162,7 @@ export function CalculadoraGanhos({
     setIsActivating(true);
 
     const parsedVehicleCost = Math.max(0, calculatorResults.vehicleCostPeriod);
+    const parsedInsuranceCost = Math.max(0, calculatorResults.insuranceCostPeriod);
     const parsedMaintenanceReserve = Math.max(0, calculatorResults.maintenanceCostPerKm);
     const parsedBreakEven = Math.max(0, calculatorResults.breakEvenPricePerKm);
     const parsedTarget = Math.max(0, calculatorResults.targetPricePerKm);
@@ -185,6 +191,7 @@ export function CalculadoraGanhos({
       end_date: periodSummary.endDateStr,
       ownership_type_snapshot: vehicleCostDefaults?.ownershipType,
       vehicle_cost_period: parsedVehicleCost,
+      insurance_cost_period: parsedInsuranceCost,
       maintenance_reserve_per_km: parsedMaintenanceReserve,
       break_even_price_per_km: parsedBreakEven,
       createdAt: serverTimestamp(),
@@ -267,6 +274,12 @@ export function CalculadoraGanhos({
     );
   }, [selectedCalcVehicle, calcMode, calcDepreciationPercent]);
 
+  const activeVehicleInsuranceInfo = useMemo(
+    () => resolveVehicleInsuranceMonthlyCost(insurances, calcVehicleId),
+    [insurances, calcVehicleId],
+  );
+  const hasActiveVehicleInsurance = Boolean(activeVehicleInsuranceInfo.insurance);
+
   const calculatorResults = useMemo(() => {
     if (!calcVehicleId || !selectedCalcVehicle) return null;
 
@@ -277,6 +290,7 @@ export function CalculadoraGanhos({
     const consumption = Number(calcConsumption.replace(',', '.')) || 0;
     const otherFixedMonthly = parseCurrency(calcOtherFixed) || 0;
     const vehicleCostPeriod = parseCurrency(calcVehicleCost) || 0;
+    const insuranceCostPeriod = hasActiveVehicleInsurance ? parseCurrency(calcInsuranceCost) || 0 : 0;
     const maintenanceReservePerKm = parseCurrency(calcMaintenanceReserve) || 0;
 
     return calculateSimulationMetrics({
@@ -287,6 +301,7 @@ export function CalculadoraGanhos({
       fuelPrice,
       consumption,
       vehicleCostPeriod,
+      insuranceCostPeriod,
       maintenanceReservePerKm,
       otherFixedMonthly,
     });
@@ -300,6 +315,8 @@ export function CalculadoraGanhos({
     calcConsumption,
     calcOtherFixed,
     calcVehicleCost,
+    calcInsuranceCost,
+    hasActiveVehicleInsurance,
     calcMaintenanceReserve,
     calcMode,
   ]);
@@ -328,6 +345,21 @@ export function CalculadoraGanhos({
         parsePercentInput(calcDepreciationPercent),
       );
       setCalcVehicleCost(formatCurrency(nextDefaults.periodValue));
+    }
+
+    if (hasActiveVehicleInsurance) {
+      if (calcInsuranceCostManuallyEdited) {
+        const currentIns = parseCurrency(calcInsuranceCost) || 0;
+        const convertedIns =
+          calcMode === 'weekly'
+            ? convertWeeklyToPeriodCost(currentIns, 'monthly')
+            : convertMonthlyToPeriodCost(currentIns, 'weekly');
+        setCalcInsuranceCost(formatCurrency(convertedIns));
+      } else {
+        setCalcInsuranceCost(
+          formatCurrency(convertMonthlyToPeriodCost(activeVehicleInsuranceInfo.amount, nextMode)),
+        );
+      }
     }
   };
 
@@ -389,8 +421,14 @@ export function CalculadoraGanhos({
     const depPercentStr = formatPercentInput(depPercentNum);
 
     const defaults = resolveVehicleCostDefaults(vehicle, targetMode, depPercentNum);
+    const insDefaults = resolveVehicleInsuranceMonthlyCost(insurances, calcVehicleId);
     setCalcDepreciationPercent(depPercentStr);
     setCalcVehicleCostManuallyEdited(false);
+    setCalcInsuranceCostManuallyEdited(false);
+    const insPeriodVal = insDefaults.insurance
+      ? convertMonthlyToPeriodCost(insDefaults.amount, targetMode)
+      : 0;
+    setCalcInsuranceCost(insDefaults.insurance ? formatCurrency(insPeriodVal) : '');
 
     // Find fuel/energy entries for this vehicle
     const vLancamentos = lancamentos.filter(l => l.vehicle_id === calcVehicleId);
@@ -481,6 +519,15 @@ export function CalculadoraGanhos({
             : defaults.periodValue,
         ),
       );
+      if (insDefaults.insurance) {
+        setCalcInsuranceCost(
+          formatCurrency(
+            lastActiveGoal.insurance_cost_period !== undefined
+              ? lastActiveGoal.insurance_cost_period
+              : insPeriodVal,
+          ),
+        );
+      }
       setCalcMaintenanceReserve(
         formatCurrency(
           lastActiveGoal.maintenance_reserve_per_km !== undefined
@@ -496,7 +543,7 @@ export function CalculadoraGanhos({
       setCalcVehicleCost(formatCurrency(defaults.periodValue));
       setCalcMaintenanceReserve(formatCurrency(defaults.defaultMaintenanceReservePerKm));
     }
-  }, [calcVehicleId, vehicles, lancamentos, goals]);
+  }, [calcVehicleId, vehicles, lancamentos, goals, insurances]);
 
   return (
     <div className="space-y-6 pb-20">
@@ -803,12 +850,40 @@ export function CalculadoraGanhos({
                 </p>
               </div>
 
+              {hasActiveVehicleInsurance && activeVehicleInsuranceInfo.insurance && (
+                <div className="space-y-1.5 rounded-2xl border border-emerald-200/70 dark:border-emerald-900/40 bg-emerald-50/40 dark:bg-emerald-950/15 p-3">
+                  <label
+                    htmlFor="calc-insurance-cost"
+                    className="text-sm font-medium text-gray-700 dark:text-gray-300"
+                  >
+                    {calcMode === 'weekly' ? 'Seguro (rateio semanal)' : 'Seguro (mensal)'}
+                  </label>
+                  <Input
+                    id="calc-insurance-cost"
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="calc-insurance-cost-input"
+                    value={calcInsuranceCost}
+                    onChange={(e) => {
+                      setCalcInsuranceCost(formatCurrencyInput(e.target.value));
+                      setCalcInsuranceCostManuallyEdited(true);
+                    }}
+                    placeholder="R$ 0,00"
+                  />
+                  <p className="text-[11px] leading-snug text-gray-500 dark:text-gray-400">
+                    Puxado do cadastro ({activeVehicleInsuranceInfo.insurance.insurer}). Editar aqui altera apenas esta simulação.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label
                   htmlFor="calc-other-fixed"
                   className="text-sm font-medium text-gray-700 dark:text-gray-300"
                 >
-                  Outros custos fixos (mensal — seguro, IPVA...)
+                  {hasActiveVehicleInsurance
+                    ? 'Outros custos fixos (mensal — IPVA, licenciamento...)'
+                    : 'Outros custos fixos (mensal — seguro, IPVA...)'}
                 </label>
                 <Input
                   id="calc-other-fixed"
@@ -820,9 +895,13 @@ export function CalculadoraGanhos({
                   placeholder="R$ 0,00"
                 />
                 <p className="text-[11px] leading-snug text-gray-500 dark:text-gray-400">
-                  {calcMode === 'weekly'
-                    ? `Rateio semanal (7/30): ${formatCurrency(calculatorResults?.otherFixedPeriod || 0)}`
-                    : 'Valor mensal integral incluído nos custos fixos do período.'}
+                  {hasActiveVehicleInsurance
+                    ? calcMode === 'weekly'
+                      ? `Seguro já incluído acima. Rateio semanal (7/30): ${formatCurrency(calculatorResults?.otherFixedPeriod || 0)}`
+                      : 'Seguro já incluído acima — não some novamente.'
+                    : calcMode === 'weekly'
+                      ? `Rateio semanal (7/30): ${formatCurrency(calculatorResults?.otherFixedPeriod || 0)}`
+                      : 'Valor mensal integral incluído nos custos fixos do período.'}
                 </p>
               </div>
             </div>
@@ -895,6 +974,16 @@ export function CalculadoraGanhos({
                         <span className="text-gray-500">{vehicleCostDefaults.resultLabel}</span>
                         <span className="font-semibold text-red-500">
                           R$ {calculatorResults.vehicleCostPeriod.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    )}
+                    {hasActiveVehicleInsurance && (
+                      <div className="flex justify-between text-sm" data-testid="calc-insurance-result-row">
+                        <span className="text-gray-500">
+                          {calcMode === 'weekly' ? 'Seguro / Semana' : 'Seguro / Mês'}
+                        </span>
+                        <span className="font-semibold text-red-500">
+                          R$ {calculatorResults.insuranceCostPeriod.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                       </div>
                     )}
@@ -1104,8 +1193,9 @@ export function CalculadoraGanhos({
 
               const realOtherExpenses = periodTransactions.filter(l => {
                 if (l.tipo !== 'despesa') return false;
+                if (l.planned_source === 'vehicle_insurance') return false;
                 const catName = l.categorias?.nome?.toLowerCase() || '';
-                return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
+                return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina') || catName.includes('seguro'));
               }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
               const realTotalCost = realFuelCost + realMaintCost + periodFixedCost + realOtherExpenses;
@@ -1400,8 +1490,9 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
   const trackingCosts = resolveGoalSnapshotTrackingCosts(goal, vehicle);
   const realOtherExpenses = periodTransactions.filter(l => {
     if (l.tipo !== 'despesa') return false;
+    if (l.planned_source === 'vehicle_insurance') return false;
     const catName = l.categorias?.nome?.toLowerCase() || '';
-    return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina'));
+    return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina') || catName.includes('seguro'));
   }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
   const realTotalCost = (realKM * trackingCosts.fuelCostPerKm) + (realKM * trackingCosts.maintenanceReservePerKm) + trackingCosts.periodFixedCost + realOtherExpenses;

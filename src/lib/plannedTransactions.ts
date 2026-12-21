@@ -67,6 +67,8 @@ export function getTodayDateString(now: Date = new Date()): string {
   return format(now, 'yyyy-MM-dd');
 }
 
+export const getLocalTodayStr = getTodayDateString;
+
 function parseDateSafe(dateStr: string | null | undefined): Date | null {
   if (!dateStr || typeof dateStr !== 'string') return null;
   const trimmed = dateStr.trim().slice(0, 10);
@@ -75,14 +77,28 @@ function parseDateSafe(dateStr: string | null | undefined): Date | null {
   return isValid(parsed) ? parsed : null;
 }
 
+export const parseIsoDateOnly = parseDateSafe;
+
 function formatDateSafe(date: Date): string {
   return format(date, 'yyyy-MM-dd');
+}
+
+export function formatYearMonth(year: number, monthIndex0: number): string {
+  return `${year}-${String(monthIndex0 + 1).padStart(2, '0')}`;
 }
 
 function clampDayToMonth(year: number, monthIndex0: number, targetDay: number): Date {
   const maxDay = getDaysInMonth(new Date(year, monthIndex0, 1));
   const safeDay = Math.max(1, Math.min(Math.floor(targetDay), maxDay));
   return new Date(year, monthIndex0, safeDay);
+}
+
+export function resolveClampedDueDate(
+  year: number,
+  monthIndex0: number,
+  targetDay: number,
+): string {
+  return formatDateSafe(clampDayToMonth(year, monthIndex0, targetDay));
 }
 
 /**

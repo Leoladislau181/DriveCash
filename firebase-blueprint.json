@@ -155,6 +155,28 @@
       },
       "required": ["user_id", "vehicle_id", "tipo", "intervalo_km", "ultimo_km_realizado", "aviso_km_antes", "createdAt", "updatedAt"]
     },
+    "Insurance": {
+      "title": "Insurance",
+      "description": "Vehicle insurance policy linked to a user vehicle, treated as an ownership cost.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "vehicle_id": { "type": "string", "maxLength": 128 },
+        "insurer": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "billing_type": { "type": "string", "enum": ["monthly_recurring", "annual_installments"] },
+        "monthly_amount": { "type": "number" },
+        "annual_total": { "type": "number" },
+        "installments_count": { "type": "integer" },
+        "due_day": { "type": "integer" },
+        "start_date": { "type": "string", "maxLength": 20 },
+        "end_date": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "ended_at": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "vehicle_id", "insurer", "billing_type", "due_day", "start_date", "status", "createdAt", "updatedAt"]
+    },
     "WorkShift": {
       "title": "WorkShift",
       "description": "Driver work or personal shift record linked to a vehicle.",
@@ -202,7 +224,7 @@
         "odometro_receita": { "type": "number" },
         "km_rodados": { "type": "number" },
         "status": { "type": "string", "enum": ["realized", "planned"], "description": "Optional status; legacy entries without status are treated as realized." },
-        "planned_source": { "type": "string", "enum": ["manual", "vehicle_rental", "vehicle_financing"], "description": "Origin of planned transaction for lifecycle linking." },
+        "planned_source": { "type": "string", "enum": ["manual", "vehicle_rental", "vehicle_financing", "vehicle_insurance"], "description": "Origin of planned transaction for lifecycle linking." },
         "planned_key": { "type": "string", "maxLength": 128, "description": "Idempotency key for auto-generated planned entries." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -230,6 +252,7 @@
         "end_date": { "type": "string", "maxLength": 20 },
         "ownership_type_snapshot": { "type": "string", "enum": ["paid_off", "financed", "rented"] },
         "vehicle_cost_period": { "type": "number" },
+        "insurance_cost_period": { "type": "number" },
         "depreciation_percent": { "type": "number" },
         "maintenance_reserve_per_km": { "type": "number" },
         "break_even_price_per_km": { "type": "number" },
@@ -372,6 +395,10 @@
     "/manutencoes/{manutencaoId}": {
       "schema": { "$ref": "#/entities/Manutencao" },
       "description": "Preventive maintenance schedules tied to user vehicles."
+    },
+    "/insurances/{insuranceId}": {
+      "schema": { "$ref": "#/entities/Insurance" },
+      "description": "Vehicle insurance policies owned by a user and linked to a vehicle."
     },
     "/work_shifts/{shiftId}": {
       "schema": { "$ref": "#/entities/WorkShift" },

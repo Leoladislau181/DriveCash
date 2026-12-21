@@ -59,6 +59,31 @@ export interface Manutencao {
   ultimo_km_realizado: number;
   aviso_km_antes: number;
   created_at: string;
+  updated_at?: string;
+  syncStatus?: 'pending' | 'failed';
+  syncError?: string;
+  offlineQueueId?: string;
+}
+
+export type InsuranceBillingType = 'monthly_recurring' | 'annual_installments';
+export type InsuranceStatus = 'active' | 'ended';
+
+export interface VehicleInsurance {
+  id: string;
+  user_id: string;
+  vehicle_id: string;
+  insurer: string;
+  billing_type: InsuranceBillingType;
+  monthly_amount?: number;
+  annual_total?: number;
+  installments_count?: number;
+  due_day: number;
+  start_date: string;
+  end_date?: string;
+  status: InsuranceStatus;
+  ended_at?: string;
+  created_at: string;
+  updated_at?: string;
   syncStatus?: 'pending' | 'failed';
   syncError?: string;
   offlineQueueId?: string;
@@ -91,7 +116,7 @@ export type FuelType = 'gasolina' | 'etanol' | 'diesel' | 'flex' | 'gnv' | 'elet
 
 export type LancamentoStatus = 'realized' | 'planned';
 
-export type PlannedTransactionSource = 'manual' | 'vehicle_rental' | 'vehicle_financing';
+export type PlannedTransactionSource = 'manual' | 'vehicle_rental' | 'vehicle_financing' | 'vehicle_insurance';
 
 export interface Lancamento {
   id: string;
@@ -304,6 +329,7 @@ export interface CalculatorGoal {
   created_at: string;
   ownership_type_snapshot?: VehicleOwnershipType;
   vehicle_cost_period?: number;
+  insurance_cost_period?: number;
   depreciation_percent?: number;
   maintenance_reserve_per_km?: number;
   break_even_price_per_km?: number;
