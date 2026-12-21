@@ -15,6 +15,7 @@ import {
   Plus,
   Shield,
   ShieldOff,
+  Trash2,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -23,6 +24,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { db } from '@/lib/firebase';
 import { sanitizeInsuranceInput, sanitizeLancamentoInput } from '@/lib/firestoreHelpers';
 import {
+  enqueueOfflineInsuranceDelete,
   enqueueOfflineItem,
   enqueueOfflineLancamentoDeletes,
   generateOfflineDocId,
@@ -35,6 +37,7 @@ import {
 import { getLocalTodayStr, resolveClampedDueDate } from '@/lib/plannedTransactions';
 import {
   buildInsuranceEntryObservation,
+  countDueDatesInPolicyPeriod,
   findInsuranceCategory,
   formatInsuranceBillingSummary,
   formatInsuranceRenewalText,
@@ -43,6 +46,7 @@ import {
   getInsuranceMonthlyAmount,
   getInsuranceRenewalAlerts,
   INSURANCE_CATEGORY_NAME,
+  MAX_INSURANCE_INSTALLMENTS,
   RENEWAL_TAB_ALERT_DAYS,
   validateInsuranceDraft,
 } from '@/lib/vehicleInsurance';
@@ -54,7 +58,7 @@ import {
   Vehicle,
   VehicleInsurance,
 } from '@/types';
-import { parseLocalDate } from '@/lib/utils';
+import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate } from '@/lib/utils';
 
 const Label: React.FC<React.LabelHTMLAttributes<HTMLLabelElement>> = ({
   className = '',
@@ -94,6 +98,7 @@ interface InsuranceFormState {
   billing_type: InsuranceBillingType;
   monthly_amount: string;
   annual_total: string;
+  installment_value: string;
   installments_count: string;
   due_day: string;
   start_date: string;
@@ -109,6 +114,7 @@ function buildEmptyForm(defaultVehicleId: string = ''): InsuranceFormState {
     billing_type: 'monthly_recurring',
     monthly_amount: '',
     annual_total: '',
+    installment_value: '',
     installments_count: '12',
     due_day: String(dueDay),
     start_date: today,
@@ -117,22 +123,25 @@ function buildEmptyForm(defaultVehicleId: string = ''): InsuranceFormState {
 }
 
 function buildEditForm(insurance: VehicleInsurance): InsuranceFormState {
+  const isInstallments = insurance.billing_type === 'annual_installments';
+  const count =
+    isInstallments && insurance.installments_count
+      ? Math.min(MAX_INSURANCE_INSTALLMENTS, Math.max(1, Math.trunc(insurance.installments_count)))
+      : 12;
+  const totalValue = isInstallments ? Number(insurance.annual_total) || 0 : 0;
+  const perInstallment = isInstallments && totalValue > 0 ? getInsuranceMonthlyAmount(insurance) : 0;
+
   return {
     vehicle_id: insurance.vehicle_id,
     insurer: insurance.insurer,
     billing_type: insurance.billing_type,
     monthly_amount:
-      insurance.billing_type === 'monthly_recurring' && insurance.monthly_amount
-        ? String(insurance.monthly_amount)
+      !isInstallments && insurance.monthly_amount && insurance.monthly_amount > 0
+        ? formatCurrency(insurance.monthly_amount)
         : '',
-    annual_total:
-      insurance.billing_type === 'annual_installments' && insurance.annual_total
-        ? String(insurance.annual_total)
-        : '',
-    installments_count:
-      insurance.billing_type === 'annual_installments' && insurance.installments_count
-        ? String(insurance.installments_count)
-        : '12',
+    annual_total: totalValue > 0 ? formatCurrency(totalValue) : '',
+    installment_value: perInstallment > 0 ? formatCurrency(perInstallment) : '',
+    installments_count: String(count),
     due_day: String(insurance.due_day || 10),
     start_date: (insurance.start_date || getLocalTodayStr()).slice(0, 10),
     end_date: (insurance.end_date || '').slice(0, 10),
@@ -210,6 +219,8 @@ export function SegurosPage({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [endingTarget, setEndingTarget] = useState<VehicleInsurance | null>(null);
   const [isEnding, setIsEnding] = useState(false);
+  const [deletingTarget, setDeletingTarget] = useState<VehicleInsurance | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const activeInsurances = useMemo(
     () => insurances.filter((i) => i.status === 'active'),
@@ -267,13 +278,89 @@ export function SegurosPage({
     setFormError(null);
   };
 
-  const previewAnnualMonthly = useMemo(() => {
+  const parsedInstallmentsCount = useMemo(() => {
+    const raw = Math.trunc(parseLocaleNumber(form.installments_count));
+    if (!Number.isFinite(raw) || raw < 1) return null;
+    return Math.min(MAX_INSURANCE_INSTALLMENTS, raw);
+  }, [form.installments_count]);
+
+  const previewInstallmentAmount = useMemo(() => {
     if (form.billing_type !== 'annual_installments') return null;
-    const total = parseLocaleNumber(form.annual_total);
-    const count = Math.trunc(parseLocaleNumber(form.installments_count));
-    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(count) || count < 1) return null;
-    return Math.round((total / Math.min(24, count)) * 100) / 100;
-  }, [form.billing_type, form.annual_total, form.installments_count]);
+    const total = parseCurrency(form.annual_total);
+    if (total <= 0 || !parsedInstallmentsCount) return null;
+    return Math.round((total / parsedInstallmentsCount) * 100) / 100;
+  }, [form.billing_type, form.annual_total, parsedInstallmentsCount]);
+
+  const previewMonthlyPeriodTotal = useMemo(() => {
+    if (form.billing_type !== 'monthly_recurring') return null;
+    const monthly = parseCurrency(form.monthly_amount);
+    if (monthly <= 0) return null;
+    const dueDay = Math.trunc(parseLocaleNumber(form.due_day)) || 10;
+    const count = countDueDatesInPolicyPeriod(form.start_date, form.end_date, dueDay);
+    if (!count || count <= 0) return null;
+    return {
+      count,
+      total: Math.round(monthly * count * 100) / 100,
+    };
+  }, [form.billing_type, form.monthly_amount, form.start_date, form.end_date, form.due_day]);
+
+  const handleTotalChange = (raw: string) => {
+    const maskedTotal = formatCurrencyInput(raw);
+    const totalNum = parseCurrency(maskedTotal);
+    setForm((f) => {
+      const count = Math.trunc(parseLocaleNumber(f.installments_count));
+      const nextInstallment =
+        totalNum > 0 && Number.isFinite(count) && count >= 1
+          ? formatCurrency(Math.round((totalNum / Math.min(MAX_INSURANCE_INSTALLMENTS, count)) * 100) / 100)
+          : '';
+      return {
+        ...f,
+        annual_total: maskedTotal,
+        installment_value: nextInstallment,
+      };
+    });
+  };
+
+  const handleInstallmentCountChange = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '').slice(0, 3);
+    setForm((f) => {
+      const count = Math.trunc(Number(digitsOnly));
+      const totalNum = parseCurrency(f.annual_total);
+      const installmentNum = parseCurrency(f.installment_value);
+      let nextInstallment = f.installment_value;
+      let nextTotal = f.annual_total;
+      if (Number.isFinite(count) && count >= 1 && count <= MAX_INSURANCE_INSTALLMENTS) {
+        if (totalNum > 0) {
+          nextInstallment = formatCurrency(Math.round((totalNum / count) * 100) / 100);
+        } else if (installmentNum > 0) {
+          nextTotal = formatCurrency(Math.round(installmentNum * count * 100) / 100);
+        }
+      }
+      return {
+        ...f,
+        installments_count: digitsOnly,
+        installment_value: nextInstallment,
+        annual_total: nextTotal,
+      };
+    });
+  };
+
+  const handleInstallmentValueChange = (raw: string) => {
+    const maskedInstallment = formatCurrencyInput(raw);
+    const installmentNum = parseCurrency(maskedInstallment);
+    setForm((f) => {
+      const count = Math.trunc(parseLocaleNumber(f.installments_count));
+      const nextTotal =
+        installmentNum > 0 && Number.isFinite(count) && count >= 1
+          ? formatCurrency(Math.round(installmentNum * Math.min(MAX_INSURANCE_INSTALLMENTS, count) * 100) / 100)
+          : '';
+      return {
+        ...f,
+        installment_value: maskedInstallment,
+        annual_total: nextTotal,
+      };
+    });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -285,9 +372,9 @@ export function SegurosPage({
       insurer: form.insurer.trim(),
       billing_type: form.billing_type,
       monthly_amount:
-        form.billing_type === 'monthly_recurring' ? parseLocaleNumber(form.monthly_amount) : undefined,
+        form.billing_type === 'monthly_recurring' ? parseCurrency(form.monthly_amount) : undefined,
       annual_total:
-        form.billing_type === 'annual_installments' ? parseLocaleNumber(form.annual_total) : undefined,
+        form.billing_type === 'annual_installments' ? parseCurrency(form.annual_total) : undefined,
       installments_count:
         form.billing_type === 'annual_installments'
           ? Math.trunc(parseLocaleNumber(form.installments_count))
@@ -611,6 +698,60 @@ export function SegurosPage({
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deletingTarget || deletingTarget.status !== 'ended') return;
+    setIsDeleting(true);
+    setFeedback(null);
+
+    try {
+      const futurePlanned = getFuturePlannedLancamentosForInsurance(
+        lancamentos,
+        deletingTarget.id,
+        todayStr,
+      );
+      const futureIds = futurePlanned.map((l) => l.id);
+
+      const persistOfflineDelete = async () => {
+        await enqueueOfflineInsuranceDelete(user.id, deletingTarget.id);
+        if (futureIds.length > 0) {
+          await enqueueOfflineLancamentoDeletes(user.id, futureIds);
+        }
+      };
+
+      if (!isNetworkOnline()) {
+        await persistOfflineDelete();
+      } else {
+        try {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, 'insurances', deletingTarget.id));
+          // Delete ONLY future unpaid planned entries — keep realized history intact
+          for (const id of futureIds) {
+            batch.delete(doc(db, 'lancamentos', id));
+          }
+          await batch.commit();
+        } catch (err) {
+          if (isOfflineNetworkError(err)) {
+            await persistOfflineDelete();
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      setDeletingTarget(null);
+      setFeedback({
+        type: 'success',
+        message: 'Seguro excluído. Previsões futuras foram removidas e os lançamentos já realizados foram mantidos.',
+      });
+      refetch();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao excluir seguro.';
+      setFeedback({ type: 'error', message: msg });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-4" data-testid="seguros-tab-content">
       {/* Header row */}
@@ -835,9 +976,21 @@ export function SegurosPage({
                           {formatInsuranceBillingSummary(ins)}
                         </p>
                       </div>
-                      <span className="inline-flex items-center rounded-full bg-gray-200/80 dark:bg-gray-700 px-2 py-0.5 text-[10px] font-semibold text-gray-600 dark:text-gray-300">
-                        Encerrado{ins.ended_at ? ` em ${formatDate(ins.ended_at)}` : ''}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="inline-flex items-center rounded-full bg-gray-200/80 dark:bg-gray-700 px-2 py-0.5 text-[10px] font-semibold text-gray-600 dark:text-gray-300">
+                          Encerrado{ins.ended_at ? ` em ${formatDate(ins.ended_at)}` : ''}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setDeletingTarget(ins)}
+                          className="h-8 px-2 text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
+                          data-testid={`delete-insurance-btn-${ins.id}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 mr-1" />
+                          Excluir
+                        </Button>
+                      </div>
                     </div>
                   );
                 })}
@@ -909,6 +1062,38 @@ export function SegurosPage({
                 </select>
               </div>
 
+              {/* Vigência livre — separada da forma de cobrança */}
+              <div className="rounded-xl border border-gray-200/80 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/30 p-2.5 space-y-2">
+                <Label className="text-xs font-semibold">Vigência (datas livres)</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="insurance-start" className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Início
+                    </Label>
+                    <Input
+                      id="insurance-start"
+                      type="date"
+                      value={form.start_date}
+                      onChange={(e) => setForm((f) => ({ ...f, start_date: e.target.value }))}
+                      required
+                      data-testid="insurance-start-input"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="insurance-end" className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Fim / Renovação (opc.)
+                    </Label>
+                    <Input
+                      id="insurance-end"
+                      type="date"
+                      value={form.end_date}
+                      onChange={(e) => setForm((f) => ({ ...f, end_date: e.target.value }))}
+                      data-testid="insurance-end-input"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <Label className="text-xs">Forma de cobrança</Label>
                 <div className="grid grid-cols-2 gap-2">
@@ -934,39 +1119,49 @@ export function SegurosPage({
                     }`}
                     data-testid="insurance-billing-annual"
                   >
-                    Anual parcelado
+                    Parcelado
                   </button>
                 </div>
               </div>
 
               {form.billing_type === 'monthly_recurring' ? (
-                <div className="space-y-1">
-                  <Label htmlFor="insurance-monthly" className="text-xs">Valor mensal (R$)</Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="insurance-monthly" className="text-xs">Valor mensal</Label>
                   <Input
                     id="insurance-monthly"
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    placeholder="Ex.: 400.00"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="R$ 0,00"
                     value={form.monthly_amount}
-                    onChange={(e) => setForm((f) => ({ ...f, monthly_amount: e.target.value }))}
+                    onChange={(e) => setForm((f) => ({ ...f, monthly_amount: formatCurrencyInput(e.target.value) }))}
                     required
                     data-testid="insurance-monthly-input"
                   />
+                  {previewMonthlyPeriodTotal && (
+                    <p
+                      className="text-[11px] text-gray-500 dark:text-gray-400"
+                      data-testid="insurance-period-total-preview"
+                    >
+                      Total no período ({previewMonthlyPeriodTotal.count}{' '}
+                      {previewMonthlyPeriodTotal.count === 1 ? 'mês' : 'meses'}):{' '}
+                      <strong className="text-gray-800 dark:text-gray-200">
+                        {formatCurrency(previewMonthlyPeriodTotal.total)}
+                      </strong>
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2">
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <Label htmlFor="insurance-annual-total" className="text-xs">Valor total anual (R$)</Label>
+                      <Label htmlFor="insurance-annual-total" className="text-xs">Valor total</Label>
                       <Input
                         id="insurance-annual-total"
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        placeholder="Ex.: 4800.00"
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="R$ 0,00"
                         value={form.annual_total}
-                        onChange={(e) => setForm((f) => ({ ...f, annual_total: e.target.value }))}
+                        onChange={(e) => handleTotalChange(e.target.value)}
                         required
                         data-testid="insurance-annual-input"
                       />
@@ -977,65 +1172,56 @@ export function SegurosPage({
                         id="insurance-installments"
                         type="number"
                         min="1"
-                        max="24"
+                        max={String(MAX_INSURANCE_INSTALLMENTS)}
                         step="1"
                         value={form.installments_count}
-                        onChange={(e) => setForm((f) => ({ ...f, installments_count: e.target.value }))}
+                        onChange={(e) => handleInstallmentCountChange(e.target.value)}
                         required
                         data-testid="insurance-installments-input"
                       />
                     </div>
                   </div>
-                  {previewAnnualMonthly !== null && (
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      Valor mensal estimado:{' '}
+                  <div className="space-y-1">
+                    <Label htmlFor="insurance-installment-value" className="text-xs">Valor da parcela</Label>
+                    <Input
+                      id="insurance-installment-value"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="R$ 0,00"
+                      value={form.installment_value}
+                      onChange={(e) => handleInstallmentValueChange(e.target.value)}
+                      data-testid="insurance-installment-value-input"
+                    />
+                  </div>
+                  {previewInstallmentAmount !== null && parsedInstallmentsCount && (
+                    <p
+                      className="text-[11px] text-gray-500 dark:text-gray-400"
+                      data-testid="insurance-installment-preview"
+                    >
+                      {parsedInstallmentsCount}x de{' '}
                       <strong className="text-gray-800 dark:text-gray-200">
-                        {previewAnnualMonthly.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                      </strong>
+                        {formatCurrency(previewInstallmentAmount)}
+                      </strong>{' '}
+                      (total {formatCurrency(parseCurrency(form.annual_total))})
                     </p>
                   )}
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-2">
-                <div className="space-y-1">
-                  <Label htmlFor="insurance-due-day" className="text-xs">Vencimento</Label>
-                  <Input
-                    id="insurance-due-day"
-                    type="number"
-                    min="1"
-                    max="31"
-                    step="1"
-                    placeholder="Dia"
-                    value={form.due_day}
-                    onChange={(e) => setForm((f) => ({ ...f, due_day: e.target.value }))}
-                    required
-                    data-testid="insurance-due-day-input"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="insurance-start" className="text-xs">Início</Label>
-                  <Input
-                    id="insurance-start"
-                    type="date"
-                    value={form.start_date}
-                    onChange={(e) => setForm((f) => ({ ...f, start_date: e.target.value }))}
-                    required
-                    data-testid="insurance-start-input"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="insurance-end" className="text-xs">
-                    Fim {form.billing_type === 'monthly_recurring' ? '(opc.)' : ''}
-                  </Label>
-                  <Input
-                    id="insurance-end"
-                    type="date"
-                    value={form.end_date}
-                    onChange={(e) => setForm((f) => ({ ...f, end_date: e.target.value }))}
-                    data-testid="insurance-end-input"
-                  />
-                </div>
+              <div className="space-y-1">
+                <Label htmlFor="insurance-due-day" className="text-xs">Dia de vencimento mensal (1 a 31)</Label>
+                <Input
+                  id="insurance-due-day"
+                  type="number"
+                  min="1"
+                  max="31"
+                  step="1"
+                  placeholder="Ex.: 10"
+                  value={form.due_day}
+                  onChange={(e) => setForm((f) => ({ ...f, due_day: e.target.value }))}
+                  required
+                  data-testid="insurance-due-day-input"
+                />
               </div>
 
               {editingInsurance && (
@@ -1105,6 +1291,53 @@ export function SegurosPage({
                 data-testid="confirm-end-insurance-btn"
               >
                 {isEnding ? 'Encerrando...' : 'Encerrar seguro'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Delete Ended Insurance Confirmation Modal */}
+      {deletingTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          data-testid="delete-insurance-modal"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                  Excluir seguro encerrado?
+                </h3>
+                <p className="text-xs text-gray-600 dark:text-gray-400">
+                  O registro de <strong>{deletingTarget.insurer}</strong> e quaisquer lançamentos previstos
+                  futuros não pagos serão excluídos permanentemente. Lançamentos já realizados serão mantidos.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDeletingTarget(null)}
+                disabled={isDeleting}
+              >
+                Voltar
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className="bg-red-600 hover:bg-red-700 text-white"
+                data-testid="confirm-delete-insurance-btn"
+              >
+                {isDeleting ? 'Excluindo...' : 'Excluir seguro'}
               </Button>
             </div>
           </div>

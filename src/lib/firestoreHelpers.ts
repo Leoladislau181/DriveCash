@@ -384,7 +384,7 @@ export function sanitizeInsuranceInput(
     payload.monthly_amount = Math.max(0, Number(input.monthly_amount) || 0);
   } else {
     const annualTotal = Math.max(0, Number(input.annual_total) || 0);
-    const installmentsCount = Math.min(24, Math.max(1, Math.trunc(Number(input.installments_count) || 1)));
+    const installmentsCount = Math.min(120, Math.max(1, Math.trunc(Number(input.installments_count) || 1)));
     payload.annual_total = annualTotal;
     payload.installments_count = installmentsCount;
     payload.monthly_amount = Math.round((annualTotal / installmentsCount) * 100) / 100;

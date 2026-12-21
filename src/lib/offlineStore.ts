@@ -38,7 +38,8 @@ export type OfflineQueueKind =
   | 'create_manutencao'
   | 'update_vehicle'
   | 'create_insurance'
-  | 'update_insurance';
+  | 'update_insurance'
+  | 'delete_insurance';
 
 export type OfflineQueueItemStatus = 'pending' | 'failed';
 
@@ -695,6 +696,41 @@ export async function upsertOfflineInsuranceUpdate(
   });
 }
 
+export async function enqueueOfflineInsuranceDelete(
+  userId: string,
+  insuranceId: string,
+): Promise<void> {
+  if (!insuranceId) return;
+
+  const queue = await activeStorageAdapter.getQueue(userId);
+  let prunedUnsyncedCreate = false;
+
+  for (const qItem of queue) {
+    if (qItem.kind === 'create_insurance' && qItem.docIds.includes(insuranceId)) {
+      prunedUnsyncedCreate = true;
+      await activeStorageAdapter.deleteQueueItem(qItem.id);
+    } else if (
+      qItem.kind === 'update_insurance' &&
+      (qItem.targetDocId === insuranceId || qItem.docIds.includes(insuranceId))
+    ) {
+      await activeStorageAdapter.deleteQueueItem(qItem.id);
+    }
+  }
+
+  if (prunedUnsyncedCreate) {
+    notifyOfflineStoreChange();
+    return;
+  }
+
+  await enqueueOfflineItem({
+    userId,
+    kind: 'delete_insurance',
+    docIds: [insuranceId],
+    targetDocId: insuranceId,
+    payloads: [],
+  });
+}
+
 export async function enqueueOfflineLancamentoDeletes(
   userId: string,
   lancamentoIds: string[],
@@ -973,6 +1009,10 @@ export function mergeInsurancesWithQueue(
       updated.syncError = item.lastError;
       updated.offlineQueueId = item.id;
       byId.set(targetId, updated);
+    } else if (item.kind === 'delete_insurance') {
+      for (const docId of item.docIds) {
+        byId.delete(docId);
+      }
     }
   }
 

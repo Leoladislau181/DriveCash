@@ -2126,7 +2126,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
               <Shield className="h-5 w-5" />
             </div>
             <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-              Se <strong>{insurancePromptVehicle?.name}</strong> tiver seguro, você pode cadastrar agora para gerar o previsto mensal e somar no custo de ter o veículo.
+              Veículo salvo! Se <strong>{insurancePromptVehicle?.name}</strong> tiver seguro, você pode cadastrar agora (opcional) para gerar o previsto mensal e somar no custo de ter o veículo.
             </p>
           </div>
           <div className="flex justify-end gap-2">

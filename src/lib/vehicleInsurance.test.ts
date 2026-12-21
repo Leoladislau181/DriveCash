@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import {
   buildInsurancePlannedDocId,
   buildInsurancePlannedKey,
+  countDueDatesInPolicyPeriod,
   generateMissingPlannedInsuranceEntries,
   getFuturePlannedLancamentosForInsurance,
   getInsuranceMonthlyAmount,
@@ -10,6 +11,7 @@ import {
 } from './vehicleInsurance';
 import {
   createMemoryOfflineStorage,
+  enqueueOfflineInsuranceDelete,
   enqueueOfflineItem,
   enqueueOfflineLancamentoDeletes,
   loadOfflineQueue,
@@ -258,6 +260,84 @@ describe('vehicleInsurance domain helpers', () => {
     const homeAlerts = getInsuranceRenewalAlerts([ins30, ins7, insNoEnd, insEnded], vehicles, '2026-12-15', 7);
     expect(homeAlerts.map((a) => a.insuranceId)).toEqual(['ins-7']);
   });
+
+  it('supports a 2-year policy in 24 installments without crossing end_date and allows >24 installments', () => {
+    // 36 installments must pass validation (not locked to 12 or 24)
+    expect(
+      validateInsuranceDraft({
+        vehicle_id: 'v1',
+        insurer: 'Tokio Marine',
+        billing_type: 'annual_installments',
+        annual_total: 7200,
+        installments_count: 36,
+        due_day: 10,
+        start_date: '2026-12-21',
+        end_date: '2029-12-21',
+      }),
+    ).toBeNull();
+
+    // Case A: due_day 21 equals start_date day
+    const policy2ySameDay: VehicleInsurance = {
+      id: 'ins-2y-a',
+      user_id: 'u1',
+      vehicle_id: 'v1',
+      insurer: 'Porto Seguro',
+      billing_type: 'annual_installments',
+      annual_total: 4800,
+      installments_count: 24,
+      due_day: 21,
+      start_date: '2026-12-21',
+      end_date: '2028-12-21',
+      status: 'active',
+      created_at: '2026-12-21T00:00:00Z',
+    };
+    const entriesA = generateMissingPlannedInsuranceEntries({
+      userId: 'u1',
+      insurances: [policy2ySameDay],
+      vehicles,
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-21',
+      monthsAhead: 36,
+    });
+    expect(entriesA).toHaveLength(24);
+    expect(entriesA[0].payload.valor).toBe(200);
+    expect(entriesA[0].payload.data).toBe('2026-12-21');
+    expect(entriesA[0].payload.observacao).toContain('parcela 1/24');
+    expect(entriesA[23].payload.data).toBe('2028-11-21');
+    expect(entriesA[23].payload.observacao).toContain('parcela 24/24');
+    expect(entriesA.every((e) => e.payload.data >= '2026-12-21' && e.payload.data <= '2028-12-21')).toBe(true);
+
+    // Renewal alert triggers strictly from the real end_date (2028-12-21)
+    expect(getInsuranceRenewalAlerts([policy2ySameDay], vehicles, '2028-11-01', 30)).toHaveLength(0);
+    const alert30 = getInsuranceRenewalAlerts([policy2ySameDay], vehicles, '2028-12-01', 30);
+    expect(alert30).toHaveLength(1);
+    expect(alert30[0].daysRemaining).toBe(20);
+    expect(alert30[0].status).toBe('warning');
+    const alert7 = getInsuranceRenewalAlerts([policy2ySameDay], vehicles, '2028-12-16', 7);
+    expect(alert7).toHaveLength(1);
+    expect(alert7[0].daysRemaining).toBe(5);
+    expect(alert7[0].status).toBe('urgent');
+
+    // Case B: due_day 10 < start_date day 21 skips 2026-12-10 and ends on 2028-12-10
+    const policy2yEarlyDue: VehicleInsurance = { ...policy2ySameDay, id: 'ins-2y-b', due_day: 10 };
+    const entriesB = generateMissingPlannedInsuranceEntries({
+      userId: 'u1',
+      insurances: [policy2yEarlyDue],
+      vehicles,
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-21',
+      monthsAhead: 36,
+    });
+    expect(entriesB).toHaveLength(24);
+    expect(entriesB[0].payload.data).toBe('2027-01-10');
+    expect(entriesB[23].payload.data).toBe('2028-12-10');
+    expect(entriesB.every((e) => e.payload.data >= '2026-12-21' && e.payload.data <= '2028-12-21')).toBe(true);
+
+    // Monthly period counter matches 24 installments over 2 years
+    expect(countDueDatesInPolicyPeriod('2026-12-21', '2028-12-21', 10)).toBe(24);
+  });
 });
 
 describe('vehicleInsurance offline queue & sync', () => {
@@ -339,5 +419,43 @@ describe('vehicleInsurance offline queue & sync', () => {
     expect(res.remainingCount).toBe(0);
     expect(store.get('insurances/off_ins_1')?.monthly_amount).toBe(450);
     expect(store.has('lancamentos/plan_ins_off_ins_1_2027-01')).toBe(false);
+  });
+
+  it('deletes an ended synced insurance offline and syncs deletion cleanly', async () => {
+    const endedIns: VehicleInsurance = {
+      ...monthlyInsurance,
+      id: 'ins-ended-sync',
+      status: 'ended',
+      ended_at: '2026-12-20',
+    };
+    await enqueueOfflineInsuranceDelete('u1', endedIns.id);
+    const queue = await loadOfflineQueue('u1');
+    expect(mergeInsurancesWithQueue([endedIns], queue)).toHaveLength(0);
+
+    const store = new Map<string, Record<string, unknown>>([
+      ['insurances/ins-ended-sync', { user_id: 'u1' }],
+    ]);
+    const adapter: OfflineSyncFirestoreAdapter = {
+      async docExists(col, id) {
+        return store.has(`${col}/${id}`);
+      },
+      async setDocCreate(col, id, payload) {
+        store.set(`${col}/${id}`, payload);
+      },
+      async setDocsBatchCreate(col, entries) {
+        entries.forEach((e) => store.set(`${col}/${e.docId}`, e.payload));
+      },
+      async updateDocFields(col, id, payload) {
+        store.set(`${col}/${id}`, { ...(store.get(`${col}/${id}`) || {}), ...payload });
+      },
+      async deleteDocById(col, id) {
+        store.delete(`${col}/${id}`);
+      },
+    };
+
+    const res = await syncOfflineQueue('u1', { adapter, isOnlineFn: () => true });
+    expect(res.syncedCount).toBe(1);
+    expect(res.remainingCount).toBe(0);
+    expect(store.has('insurances/ins-ended-sync')).toBe(false);
   });
 });

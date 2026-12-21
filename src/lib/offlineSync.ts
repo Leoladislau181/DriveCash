@@ -118,6 +118,7 @@ function getCollectionForKind(kind: OfflineQueueKind): string {
       return 'vehicles';
     case 'create_insurance':
     case 'update_insurance':
+    case 'delete_insurance':
       return 'insurances';
   }
 }
@@ -247,7 +248,7 @@ async function processSingleQueueItem(
 
   const col = getCollectionForKind(item.kind);
 
-  if (item.kind === 'delete_lancamento') {
+  if (item.kind === 'delete_lancamento' || item.kind === 'delete_insurance') {
     for (const docId of item.docIds) {
       if (!docId) continue;
       const exists = await adapter.docExists(col, docId);

@@ -10,6 +10,7 @@ import {
 export const INSURANCE_CATEGORY_NAME = 'Seguro';
 export const RENEWAL_TAB_ALERT_DAYS = 30;
 export const RENEWAL_HOME_ALERT_DAYS = 7;
+export const MAX_INSURANCE_INSTALLMENTS = 120;
 
 export interface InsuranceDraft {
   vehicle_id: string;
@@ -51,7 +52,10 @@ export function getInsuranceMonthlyAmount(
 ): number {
   if (insurance.billing_type === 'annual_installments') {
     const total = Math.max(0, Number(insurance.annual_total) || 0);
-    const count = Math.min(24, Math.max(1, Math.trunc(Number(insurance.installments_count) || 1)));
+    const count = Math.min(
+      MAX_INSURANCE_INSTALLMENTS,
+      Math.max(1, Math.trunc(Number(insurance.installments_count) || 1)),
+    );
     return roundCurrency(total / count);
   }
   return roundCurrency(Math.max(0, Number(insurance.monthly_amount) || 0));
@@ -87,10 +91,10 @@ export function validateInsuranceDraft(draft: InsuranceDraft): string | null {
     const annual = Number(draft.annual_total);
     const installments = Math.trunc(Number(draft.installments_count));
     if (!Number.isFinite(annual) || annual <= 0) {
-      return 'Informe o valor total anual maior que zero.';
+      return 'Informe o valor total maior que zero.';
     }
-    if (!Number.isFinite(installments) || installments < 1 || installments > 24) {
-      return 'Informe um número de parcelas entre 1 e 24.';
+    if (!Number.isFinite(installments) || installments < 1 || installments > MAX_INSURANCE_INSTALLMENTS) {
+      return `Informe um número de parcelas entre 1 e ${MAX_INSURANCE_INSTALLMENTS}.`;
     }
   }
   const dueDay = Math.trunc(Number(draft.due_day));
@@ -142,6 +146,38 @@ function getMonthIndex(year: number, monthIndex0: number): number {
   return year * 12 + monthIndex0;
 }
 
+/**
+ * Counts how many monthly due dates fall strictly within [start_date, end_date]
+ * for a given due_day. Returns null when start_date or end_date is missing/invalid.
+ */
+export function countDueDatesInPolicyPeriod(
+  startDateStr: string | undefined,
+  endDateStr: string | undefined,
+  dueDay: number,
+): number | null {
+  if (!startDateStr || !endDateStr) return null;
+  const startDate = parseIsoDateOnly(startDateStr);
+  const endDate = parseIsoDateOnly(endDateStr);
+  if (!startDate || !endDate || endDate < startDate) return null;
+
+  const cleanStart = startDateStr.slice(0, 10);
+  const cleanEnd = endDateStr.slice(0, 10);
+  const startMonthIdx = getMonthIndex(startDate.getFullYear(), startDate.getMonth());
+  const endMonthIdx = getMonthIndex(endDate.getFullYear(), endDate.getMonth());
+  const safeDueDay = Math.min(31, Math.max(1, Math.trunc(Number(dueDay) || 1)));
+
+  let count = 0;
+  for (let mIdx = startMonthIdx; mIdx <= endMonthIdx && count < 600; mIdx += 1) {
+    const year = Math.floor(mIdx / 12);
+    const month0 = mIdx % 12;
+    const dueStr = resolveClampedDueDate(year, month0, safeDueDay);
+    if (dueStr >= cleanStart && dueStr <= cleanEnd) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function buildInsuranceEntryObservation(
   insurance: Pick<VehicleInsurance, 'insurer' | 'billing_type' | 'installments_count'>,
   vehicleName: string | undefined,
@@ -150,7 +186,10 @@ export function buildInsuranceEntryObservation(
   const insurer = insurance.insurer.trim();
   const vehSuffix = vehicleName ? ` (${vehicleName})` : '';
   if (insurance.billing_type === 'annual_installments' && installmentNumber) {
-    const total = Math.min(24, Math.max(1, Math.trunc(Number(insurance.installments_count) || 1)));
+    const total = Math.min(
+      MAX_INSURANCE_INSTALLMENTS,
+      Math.max(1, Math.trunc(Number(insurance.installments_count) || 1)),
+    );
     return `Seguro ${insurer}${vehSuffix} — parcela ${installmentNumber}/${total}`.slice(0, 500);
   }
   return `Seguro ${insurer}${vehSuffix}`.slice(0, 500);
@@ -199,12 +238,24 @@ export function generateMissingPlannedInsuranceEntries(params: {
 
     const startDate = parseIsoDateOnly(ins.start_date);
     if (!startDate) continue;
+    const startDateStr = ins.start_date.slice(0, 10);
     const endDate = ins.end_date ? parseIsoDateOnly(ins.end_date) : null;
+    const endDateStr = endDate ? ins.end_date!.slice(0, 10) : null;
     const vehicle = vehiclesById.get(ins.vehicle_id);
     const startMonthIdx = getMonthIndex(startDate.getFullYear(), startDate.getMonth());
+    const startMonthDueStr = resolveClampedDueDate(
+      startDate.getFullYear(),
+      startDate.getMonth(),
+      ins.due_day,
+    );
+    const firstBillableMonthIdx =
+      startMonthDueStr < startDateStr ? startMonthIdx + 1 : startMonthIdx;
     const maxInstallments =
       ins.billing_type === 'annual_installments'
-        ? Math.min(24, Math.max(1, Math.trunc(Number(ins.installments_count) || 1)))
+        ? Math.min(
+            MAX_INSURANCE_INSTALLMENTS,
+            Math.max(1, Math.trunc(Number(ins.installments_count) || 1)),
+          )
         : null;
 
     for (let offset = 0; offset < monthsAhead; offset += 1) {
@@ -214,15 +265,13 @@ export function generateMissingPlannedInsuranceEntries(params: {
       const monthIndex0 = ((targetMonth0 % 12) + 12) % 12;
       const targetMonthIdx = getMonthIndex(year, monthIndex0);
 
-      if (targetMonthIdx < startMonthIdx) continue;
-      const installmentNumber = targetMonthIdx - startMonthIdx + 1;
+      if (targetMonthIdx < firstBillableMonthIdx) continue;
+      const installmentNumber = targetMonthIdx - firstBillableMonthIdx + 1;
       if (maxInstallments !== null && installmentNumber > maxInstallments) continue;
 
       const dueDateStr = resolveClampedDueDate(year, monthIndex0, ins.due_day);
-      if (endDate) {
-        const endDateStr = ins.end_date!.slice(0, 10);
-        if (dueDateStr > endDateStr) continue;
-      }
+      if (dueDateStr < startDateStr) continue;
+      if (endDateStr && dueDateStr > endDateStr) continue;
 
       const yearMonth = formatYearMonth(year, monthIndex0);
       const plannedKey = buildInsurancePlannedKey(ins.id, yearMonth);
@@ -327,12 +376,15 @@ export function formatInsuranceBillingSummary(
   const monthly = getInsuranceMonthlyAmount(insurance);
   const formattedMonthly = monthly.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   if (insurance.billing_type === 'annual_installments') {
-    const count = Math.min(24, Math.max(1, Math.trunc(Number(insurance.installments_count) || 1)));
+    const count = Math.min(
+      MAX_INSURANCE_INSTALLMENTS,
+      Math.max(1, Math.trunc(Number(insurance.installments_count) || 1)),
+    );
     const total = Math.max(0, Number(insurance.annual_total) || 0).toLocaleString('pt-BR', {
       style: 'currency',
       currency: 'BRL',
     });
-    return `Anual ${count}x de ${formattedMonthly} (total ${total})`;
+    return `Parcelado ${count}x de ${formattedMonthly} (total ${total})`;
   }
   return `Mensal recorrente — ${formattedMonthly}/mês`;
 }

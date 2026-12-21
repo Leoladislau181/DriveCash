@@ -260,7 +260,7 @@ service cloud.firestore {
         && data.billing_type in ['monthly_recurring', 'annual_installments']
         && (!('monthly_amount' in data) || data.monthly_amount == null || (data.monthly_amount is number && data.monthly_amount >= 0))
         && (!('annual_total' in data) || data.annual_total == null || (data.annual_total is number && data.annual_total >= 0))
-        && isOptionalInt(data, 'installments_count', 1, 24)
+        && isOptionalInt(data, 'installments_count', 1, 120)
         && data.due_day is int && data.due_day >= 1 && data.due_day <= 31
         && data.start_date is string && data.start_date.size() >= 8 && data.start_date.size() <= 20
         && isOptionalString(data, 'end_date', 20)
