@@ -709,44 +709,143 @@ describe('Dashboard planned vs realized balances and upcoming alert', () => {
     }
   });
 
-  it('shows compact upcoming alert when a planned entry is due within 7 days', () => {
-    const today = new Date();
-    const inThreeDays = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3);
-    const dueStr = `${inThreeDays.getFullYear()}-${String(inThreeDays.getMonth() + 1).padStart(2, '0')}-${String(inThreeDays.getDate()).padStart(2, '0')}`;
+  it('does not show the separate 7-day planned banner when a planned entry is due within 7 days — only the unified A pagar strip appears', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const onNavigate = vi.fn();
+      const entries: Lancamento[] = [
+        {
+          id: 'r-realized',
+          user_id: 'u1',
+          tipo: 'receita',
+          categoria_id: 'c1',
+          categorias: categorias[0],
+          valor: 1000,
+          data: '2026-12-05',
+          observacao: 'Corridas',
+          status: 'realized',
+          created_at: '2026-12-05T10:00:00Z',
+        },
+        {
+          id: 'p-soon',
+          user_id: 'u1',
+          tipo: 'despesa',
+          categoria_id: 'c2',
+          valor: 350,
+          data: '2026-12-13', // 3 days from Dec 10 (within 7 days)
+          observacao: 'Aluguel semanal Kwid',
+          status: 'planned',
+          created_at: '2026-12-01T10:00:00Z',
+        },
+      ];
 
-    const entries: Lancamento[] = [
-      {
-        id: 'p-soon',
-        user_id: 'u1',
-        tipo: 'despesa',
-        categoria_id: 'c2',
-        valor: 350,
-        data: dueStr,
-        observacao: 'Aluguel semanal Kwid',
-        status: 'planned',
-        created_at: `${dueStr}T10:00:00Z`,
-      },
-    ];
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={entries}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+            onNavigate={onNavigate}
+          />
+        </FeatureProvider>,
+      );
 
-    render(
-      <FeatureProvider user={baseUser}>
-        <Dashboard
-          user={baseUser}
-          vehicles={vehicles}
-          categorias={categorias}
-          lancamentos={entries}
-          manutencoes={[]}
-          workShifts={workShifts}
-          calculatorGoals={[]}
-          refetch={vi.fn()}
-        />
-      </FeatureProvider>,
-    );
+      // No separate top 7-day banner
+      expect(screen.queryByTestId('dashboard-upcoming-planned')).toBeNull();
+      expect(screen.queryByText(/nos próximos 7 dias/i)).toBeNull();
 
-    const alert = screen.getByTestId('dashboard-upcoming-planned');
-    expect(alert.textContent).toContain('1 lançamento previsto nos próximos 7 dias');
-    expect(alert.textContent).toContain('Aluguel semanal Kwid');
-    expect(alert.textContent).toContain('350,00');
+      // Only the unified A pagar strip below the summary cards
+      expect(screen.getByTestId('dashboard-planned-strip')).toBeTruthy();
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('350,00');
+      expect(screen.getByTestId('planned-strip-saldo-previsto').textContent).toContain('650,00');
+      expect(screen.getByTestId('planned-strip-help-button')).toBeTruthy();
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens the dedicated (?) modal of the A pagar strip listing expenses and incomes separately with matching totals and closes without navigating', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const onNavigate = vi.fn();
+      const entries: Lancamento[] = [
+        { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: '2026-12-05', observacao: '', status: 'realized', created_at: '2026-12-05T10:00:00Z' },
+        { id: 'p-exp-1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 350, data: '2026-12-13', observacao: 'Aluguel Kwid', status: 'planned', created_at: '2026-12-06T10:00:00Z' },
+        { id: 'p-exp-2', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 150, data: '2026-12-20', observacao: 'Seguro Onix', status: 'planned', created_at: '2026-12-06T11:00:00Z' },
+        { id: 'p-inc-1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 200, data: '2026-12-18', observacao: 'Bônus app', status: 'planned', created_at: '2026-12-06T12:00:00Z' },
+      ];
+
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={entries}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+            onNavigate={onNavigate}
+          />
+        </FeatureProvider>,
+      );
+
+      // Strip totals: A pagar = 500, A receber = 200, Saldo previsto = 1000 + 200 - 500 = 700
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('500,00');
+      expect(screen.getByTestId('planned-strip-a-receber').textContent).toContain('200,00');
+      expect(screen.getByTestId('planned-strip-saldo-previsto').textContent).toContain('700,00');
+
+      // Open strip's own ? modal — distinct from saldo-help-dialog
+      expect(screen.queryByTestId('planned-help-dialog')).toBeNull();
+      fireEvent.click(screen.getByTestId('planned-strip-help-button'));
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('saldo-help-dialog')).toBeNull();
+
+      const dialog = screen.getByTestId('planned-help-dialog');
+      expect(screen.getByTestId('planned-help-despesas-section')).toBeTruthy();
+      expect(screen.getByTestId('planned-help-receitas-section')).toBeTruthy();
+
+      expect(screen.getByTestId('planned-help-item-p-exp-1').textContent).toContain('Aluguel Kwid');
+      expect(screen.getByTestId('planned-help-item-p-exp-1').textContent).toContain('13/12/2026');
+      expect(screen.getByTestId('planned-help-item-p-exp-1').textContent).toContain('350,00');
+
+      expect(screen.getByTestId('planned-help-item-p-exp-2').textContent).toContain('Seguro Onix');
+      expect(screen.getByTestId('planned-help-item-p-exp-2').textContent).toContain('20/12/2026');
+      expect(screen.getByTestId('planned-help-item-p-exp-2').textContent).toContain('150,00');
+
+      expect(screen.getByTestId('planned-help-item-p-inc-1').textContent).toContain('Bônus app');
+      expect(screen.getByTestId('planned-help-item-p-inc-1').textContent).toContain('18/12/2026');
+      expect(screen.getByTestId('planned-help-item-p-inc-1').textContent).toContain('200,00');
+
+      expect(screen.getByTestId('planned-help-total-a-pagar').textContent).toContain('500,00');
+      expect(screen.getByTestId('planned-help-total-a-receber').textContent).toContain('200,00');
+      expect(screen.getByTestId('planned-help-saldo-previsto').textContent).toContain('700,00');
+      expect(dialog.textContent).toContain('Despesas previstas');
+      expect(dialog.textContent).toContain('Receitas previstas');
+
+      // Close returns to Início without navigating
+      fireEvent.click(screen.getByTestId('planned-help-close-button'));
+      expect(screen.queryByTestId('planned-help-dialog')).toBeNull();
+      expect(onNavigate).not.toHaveBeenCalled();
+
+      // Saldo atual ? remains separate and unchanged
+      fireEvent.click(screen.getByTestId('saldo-help-button'));
+      expect(screen.getByTestId('saldo-help-dialog')).toBeTruthy();
+      expect(screen.queryByTestId('planned-help-dialog')).toBeNull();
+      expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('1.000,00');
+      expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('700,00');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

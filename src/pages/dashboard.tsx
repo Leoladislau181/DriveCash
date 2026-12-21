@@ -139,6 +139,7 @@ export function Dashboard({
 
   const [monthsFilter, setMonthsFilter] = useState<number>(6);
   const [saldoHelpOpen, setSaldoHelpOpen] = useState(false);
+  const [plannedHelpOpen, setPlannedHelpOpen] = useState(false);
   const [showFilter, setShowFilter] = useState(false);
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
   const [quickValueStr, setQuickValueStr] = useState('');
@@ -471,13 +472,23 @@ export function Dashboard({
 
   const todayStr = format(now, 'yyyy-MM-dd');
 
-  const upcomingPlanned = useMemo(() => {
-    return getUpcomingPlannedTransactions(lancamentos, todayStr, 7);
-  }, [lancamentos, todayStr]);
-
   const currentMonthPlanned = useMemo(
     () => currentMonthLancamentos.filter(isPlannedLancamento),
     [currentMonthLancamentos],
+  );
+  const sortedPlannedDespesas = useMemo(
+    () =>
+      currentMonthPlanned
+        .filter((item) => item.tipo === 'despesa')
+        .sort((a, b) => (a.data || '').localeCompare(b.data || '')),
+    [currentMonthPlanned],
+  );
+  const sortedPlannedReceitas = useMemo(
+    () =>
+      currentMonthPlanned
+        .filter((item) => item.tipo === 'receita')
+        .sort((a, b) => (a.data || '').localeCompare(b.data || '')),
+    [currentMonthPlanned],
   );
   const currentMonthPlannedIds = useMemo(
     () => currentMonthPlanned.map((item) => item.id).sort(),
@@ -1114,61 +1125,6 @@ export function Dashboard({
         );
       })()}
 
-      {upcomingPlanned.length > 0 && (
-        <div
-          data-testid="dashboard-upcoming-planned"
-          onClick={() => onNavigate && onNavigate('lancamentos')}
-          className="cursor-pointer rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2.5 sm:px-4 sm:py-3 transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/40"
-        >
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-              <Clock className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {upcomingPlanned.length === 1
-                  ? '1 lançamento previsto nos próximos 7 dias'
-                  : `${upcomingPlanned.length} lançamentos previstos nos próximos 7 dias`}
-              </span>
-            </div>
-            <ChevronRight className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-          </div>
-          <div className="space-y-1">
-            {upcomingPlanned.slice(0, 3).map((item) => {
-              const label =
-                item.observacao?.trim() ||
-                item.categorias?.nome ||
-                categorias.find((c) => c.id === item.categoria_id)?.nome ||
-                'Lançamento previsto';
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 text-xs text-amber-900/90 dark:text-amber-100/90"
-                >
-                  <span className="truncate min-w-0">
-                    {format(parseLocalDate(item.data), 'dd/MM')} • {label}
-                  </span>
-                  <span
-                    className={cn(
-                      'font-semibold shrink-0 tabular-nums',
-                      item.tipo === 'receita'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-red-600 dark:text-red-400',
-                    )}
-                  >
-                    {item.tipo === 'receita' ? '+' : '-'}
-                    {formatCurrency(item.valor)}
-                  </span>
-                </div>
-              );
-            })}
-            {upcomingPlanned.length > 3 && (
-              <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
-                +{upcomingPlanned.length - 3} outro(s) no extrato
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Insurance Renewal Alerts (only within 7 days of end_date or overdue; monthly recurring without end_date never alerts) */}
       {(() => {
         const urgentInsuranceAlerts = getInsuranceRenewalAlerts(
@@ -1359,15 +1315,29 @@ export function Dashboard({
                 </strong>
               </span>
             </div>
-            <button
-              type="button"
-              data-testid="dashboard-planned-strip-close"
-              aria-label="Fechar faixa de previstos"
-              onClick={handleDismissPlannedStrip}
-              className="shrink-0 h-9 w-9 rounded-full flex items-center justify-center text-amber-700/80 dark:text-amber-300/80 hover:text-amber-900 dark:hover:text-amber-100 hover:bg-amber-200/50 dark:hover:bg-amber-800/40 transition-colors cursor-pointer"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="shrink-0 flex items-center gap-0.5">
+              <button
+                type="button"
+                data-testid="planned-strip-help-button"
+                aria-label="Ver detalhes dos lançamentos previstos do mês"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPlannedHelpOpen(true);
+                }}
+                className="h-9 w-9 rounded-full flex items-center justify-center text-amber-700/80 dark:text-amber-300/80 hover:text-amber-900 dark:hover:text-amber-100 hover:bg-amber-200/50 dark:hover:bg-amber-800/40 transition-colors cursor-pointer"
+              >
+                <HelpCircle className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-testid="dashboard-planned-strip-close"
+                aria-label="Fechar faixa de previstos"
+                onClick={handleDismissPlannedStrip}
+                className="h-9 w-9 rounded-full flex items-center justify-center text-amber-700/80 dark:text-amber-300/80 hover:text-amber-900 dark:hover:text-amber-100 hover:bg-amber-200/50 dark:hover:bg-amber-800/40 transition-colors cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -2414,6 +2384,158 @@ export function Dashboard({
               className="h-9 px-4 bg-[#F59E0B] hover:bg-[#D97706] text-white text-xs font-semibold"
             >
               Entendi
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={plannedHelpOpen}
+        onClose={() => setPlannedHelpOpen(false)}
+        title="Previstos do mês"
+      >
+        <div data-testid="planned-help-dialog" className="space-y-3 text-sm text-gray-600 dark:text-gray-300">
+          <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+            Lançamentos previstos ainda não realizados neste mês que compõem a faixa abaixo dos cards.
+          </p>
+
+          <div className="space-y-3 max-h-64 overflow-y-auto pr-0.5">
+            {sortedPlannedDespesas.length > 0 && (
+              <div
+                data-testid="planned-help-despesas-section"
+                className="space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-gray-100 dark:border-gray-800">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-gray-700 dark:text-gray-200">
+                    Despesas previstas
+                  </p>
+                  <strong
+                    data-testid="planned-help-total-a-pagar"
+                    className="tabular-nums text-xs font-semibold text-[#EF4444] dark:text-[#F87171]"
+                  >
+                    {formatCurrency(stats.despesasPrevistasMes)}
+                  </strong>
+                </div>
+                <div className="space-y-1.5">
+                  {sortedPlannedDespesas.map((item) => {
+                    const label =
+                      item.observacao?.trim() ||
+                      item.categorias?.nome ||
+                      categorias.find((c) => c.id === item.categoria_id)?.nome ||
+                      'Despesa prevista';
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`planned-help-item-${item.id}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-gray-800/60 px-2.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-gray-900 dark:text-gray-100 truncate">
+                            {label}
+                          </p>
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400 tabular-nums">
+                            Vence em {format(parseLocalDate(item.data), 'dd/MM/yyyy')}
+                          </p>
+                        </div>
+                        <span className="font-semibold text-[#EF4444] dark:text-[#F87171] shrink-0 tabular-nums">
+                          {formatCurrency(item.valor)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {sortedPlannedReceitas.length > 0 && (
+              <div
+                data-testid="planned-help-receitas-section"
+                className="space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-gray-100 dark:border-gray-800">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-gray-700 dark:text-gray-200">
+                    Receitas previstas
+                  </p>
+                  <strong
+                    data-testid="planned-help-total-a-receber"
+                    className="tabular-nums text-xs font-semibold text-[#059568] dark:text-[#10B981]"
+                  >
+                    {formatCurrency(stats.receitasPrevistasMes)}
+                  </strong>
+                </div>
+                <div className="space-y-1.5">
+                  {sortedPlannedReceitas.map((item) => {
+                    const label =
+                      item.observacao?.trim() ||
+                      item.categorias?.nome ||
+                      categorias.find((c) => c.id === item.categoria_id)?.nome ||
+                      'Receita prevista';
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`planned-help-item-${item.id}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-gray-800/60 px-2.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-gray-900 dark:text-gray-100 truncate">
+                            {label}
+                          </p>
+                          <p className="text-[11px] text-gray-500 dark:text-gray-400 tabular-nums">
+                            Previsto em {format(parseLocalDate(item.data), 'dd/MM/yyyy')}
+                          </p>
+                        </div>
+                        <span className="font-semibold text-[#059568] dark:text-[#10B981] shrink-0 tabular-nums">
+                          {formatCurrency(item.valor)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2 border-t border-gray-100 dark:border-gray-800 space-y-1">
+            {(stats.despesasPrevistasMes > 0 || stats.receitasPrevistasMes === 0) && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-gray-600 dark:text-gray-400">Total a pagar</span>
+                <strong className="tabular-nums text-[#EF4444] dark:text-[#F87171]">
+                  {formatCurrency(stats.despesasPrevistasMes)}
+                </strong>
+              </div>
+            )}
+            {stats.receitasPrevistasMes > 0 && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-gray-600 dark:text-gray-400">Total a receber</span>
+                <strong className="tabular-nums text-[#059568] dark:text-[#10B981]">
+                  {formatCurrency(stats.receitasPrevistasMes)}
+                </strong>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 text-xs pt-1">
+              <span className="font-semibold text-gray-900 dark:text-gray-100">Saldo previsto</span>
+              <strong
+                data-testid="planned-help-saldo-previsto"
+                className={cn(
+                  'tabular-nums font-semibold',
+                  stats.saldoPrevistoMes >= 0
+                    ? 'text-[#059568] dark:text-[#10B981]'
+                    : 'text-[#EF4444] dark:text-[#F87171]',
+                )}
+              >
+                {formatCurrency(stats.saldoPrevistoMes)}
+              </strong>
+            </div>
+          </div>
+
+          <div className="pt-1 flex justify-end">
+            <Button
+              type="button"
+              onClick={() => setPlannedHelpOpen(false)}
+              className="h-9 px-4 bg-[#F59E0B] hover:bg-[#D97706] text-white text-xs font-semibold"
+              data-testid="planned-help-close-button"
+            >
+              Fechar
             </Button>
           </div>
         </div>
