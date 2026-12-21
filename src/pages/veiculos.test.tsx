@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FeatureProvider } from '@/contexts/FeatureContext';
 import { Veiculos } from './veiculos';
-import type { Lancamento, User, Vehicle } from '@/types';
+import { calculatePeriodCostBreakdown } from '@/lib/vehicleCostBreakdown';
+import { resolveVehicleCostDefaults } from '@/lib/calculatorGoal';
+import type { Categoria, Lancamento, User, Vehicle } from '@/types';
 
 const mockAddDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => ({ id: 'new-vehicle-id' }));
 const mockUpdateDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => {});
@@ -555,7 +557,166 @@ describe('Veiculos patrimônio estimado card', () => {
     expect(screen.getByTestId('vehicle-patrimonio-summary-v-paid-100k').textContent).toContain('(0%/mês)');
   });
 
-  it('does not render patrimônio summary or card for paid_off vehicle without estimated value, financed, or rented vehicles', () => {
+  it('shows patrimônio líquido, depreciation, and 12m projection inside expanded financed card only, without duplicating Falta pagar', () => {
+    localStorage.clear();
+    const financed: Vehicle = {
+      id: 'v-fin-80k',
+      user_id: 'u1',
+      name: 'Creta Financiado',
+      plate: 'FIN-8000',
+      type: 'own',
+      ownership_type: 'financed',
+      vehicle_category: 'car',
+      status: 'active',
+      initial_odometer: 10000,
+      estimated_value: 80000,
+      installment_value: 1200,
+      installments_total: 48,
+      installments_paid: 12, // 36 remaining * 1200 = 43200
+      payment_due_day: 10,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    const { container } = renderVeiculos([financed], []);
+
+    // Collapsed: unchanged header with remaining installments & Falta pagar, NO patrimônio summary or card
+    expect(screen.getByText('36 parcelas restantes')).toBeTruthy();
+    expect(container.textContent).toContain('43.200,00');
+    expect(screen.queryByTestId('vehicle-patrimonio-summary-v-fin-80k')).toBeNull();
+    expect(screen.queryByTestId('vehicle-patrimonio-card-v-fin-80k')).toBeNull();
+
+    // Expand card
+    fireEvent.click(screen.getByText('Creta Financiado'));
+
+    const card = screen.getByTestId('vehicle-patrimonio-card-v-fin-80k');
+    expect(screen.getByTestId('vehicle-patrimonio-atual-v-fin-80k').textContent).toContain('80.000,00');
+    expect(screen.getByTestId('vehicle-patrimonio-divida-v-fin-80k').textContent).toContain('43.200,00');
+    const liquido = screen.getByTestId('vehicle-patrimonio-liquido-v-fin-80k');
+    expect(liquido.textContent).toContain('36.800,00');
+    expect(liquido.className).toContain('text-[#059568]');
+    expect(screen.getByTestId('vehicle-patrimonio-mes-v-fin-80k').textContent).toContain('800,00');
+    expect(screen.getByTestId('vehicle-patrimonio-12m-v-fin-80k').textContent).toContain('70.910,79');
+    expect(card.textContent).toMatch(/não é lançamento/i);
+    expect(card.textContent).toMatch(/não altera o saldo/i);
+    expect(card.textContent).toMatch(/Relatórios/i);
+    expect(card.textContent).toMatch(/Calculadora/i);
+
+    // No duplicate Falta pagar / Total Restante or Valor estimado in the expanded card
+    expect((container.textContent || '').match(/43\.200,00/g) || []).toHaveLength(1);
+    expect((container.textContent || '').match(/80\.000,00/g) || []).toHaveLength(1);
+    expect(screen.queryByText('Total Restante')).toBeNull();
+
+    // Editable % and Zerar update month and 12m projection
+    fireEvent.change(screen.getByTestId('vehicle-depreciation-input-v-fin-80k'), { target: { value: '2' } });
+    expect(screen.getByTestId('vehicle-patrimonio-mes-v-fin-80k').textContent).toContain('1.600,00');
+    fireEvent.click(screen.getByTestId('vehicle-depreciation-zero-v-fin-80k'));
+    expect((screen.getByTestId('vehicle-depreciation-input-v-fin-80k') as HTMLInputElement).value).toBe('0');
+    expect(screen.getByTestId('vehicle-patrimonio-mes-v-fin-80k').textContent).toContain('0,00');
+    expect(screen.getByTestId('vehicle-patrimonio-12m-v-fin-80k').textContent).toContain('80.000,00');
+
+    // Equity remains untouched by depreciation %
+    expect(screen.getByTestId('vehicle-patrimonio-liquido-v-fin-80k').textContent).toContain('36.800,00');
+  });
+
+  it('displays negative patrimônio líquido in red when remaining financing exceeds estimated value', () => {
+    localStorage.clear();
+    const upsideDown: Vehicle = {
+      id: 'v-fin-neg',
+      user_id: 'u1',
+      name: 'Polo Novo',
+      plate: 'NEG-0001',
+      type: 'own',
+      ownership_type: 'financed',
+      vehicle_category: 'car',
+      status: 'active',
+      initial_odometer: 1000,
+      estimated_value: 50000,
+      installment_value: 1500,
+      installments_total: 48,
+      installments_paid: 8, // 40 remaining * 1500 = 60000 -> equity = -10000
+      payment_due_day: 15,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+
+    renderVeiculos([upsideDown], []);
+    fireEvent.click(screen.getByText('Polo Novo'));
+
+    const liquido = screen.getByTestId('vehicle-patrimonio-liquido-v-fin-neg');
+    expect(liquido.textContent).toMatch(/-.*10\.000,00/);
+    expect(liquido.className).toContain('text-[#EF4444]');
+  });
+
+  it('preserves optional estimated value when switching between paid_off and financed, and hides it on rented form', () => {
+    renderVeiculos([]);
+
+    fireEvent.click(screen.getByText('Adicionar Veículo'));
+    fireEvent.change(screen.getByLabelText(/Valor estimado do veículo/i), { target: { value: '8000000' } });
+
+    // Switch paid_off -> financed: field exists and preserves value
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+    const financedInput = screen.getByLabelText(/Valor estimado do veículo/i) as HTMLInputElement;
+    expect(financedInput.value).toContain('80.000,00');
+
+    // Switch financed -> rented: field MUST NOT exist
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Alugado' }));
+    expect(screen.queryByLabelText(/Valor estimado do veículo/i)).toBeNull();
+
+    // Switch rented -> paid_off: value still preserved
+    fireEvent.click(screen.getByRole('button', { name: 'Alugado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+    expect((screen.getByLabelText(/Valor estimado do veículo/i) as HTMLInputElement).value).toContain('80.000,00');
+  });
+
+  it('keeps financed estimated_value completely out of Relatórios, Saldo, and Calculadora cost calculations', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-iso',
+      user_id: 'u1',
+      name: 'HB20 Fin',
+      plate: 'ISO-1000',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 5000,
+      estimated_value: 80000,
+      installment_value: 1200,
+      installments_total: 48,
+      installments_paid: 12,
+      payment_due_day: 10,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const cats: Categoria[] = [
+      { id: 'c1', user_id: 'u1', nome: 'Uber', tipo: 'receita', is_deductible: false, created_at: '2026-01-01T00:00:00Z' },
+      { id: 'c-parc', user_id: 'u1', nome: 'Parcela do veículo', tipo: 'despesa', is_deductible: false, created_at: '2026-01-01T00:00:00Z' },
+    ];
+    const entries: Lancamento[] = [
+      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: cats[0], vehicle_id: 'v-fin-iso', valor: 4000, data: '2026-12-05', observacao: '', created_at: '2026-12-05T10:00:00Z' },
+      { id: 'd1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c-parc', categorias: cats[1], vehicle_id: 'v-fin-iso', valor: 1200, data: '2026-12-10', observacao: 'Parcela', status: 'realized', planned_source: 'vehicle_financing', created_at: '2026-12-10T10:00:00Z' },
+    ];
+
+    const breakdown = calculatePeriodCostBreakdown({
+      periodLancamentos: entries,
+      allLancamentos: entries,
+      vehicles: [financed],
+      categorias: cats,
+      periodMonths: 1,
+      depreciationPercent: 1,
+      todayStr: '2026-12-21',
+    });
+    expect(breakdown.depreciacaoEstimada).toBe(0);
+    expect(breakdown.parcelaRealizada).toBe(1200);
+    expect(breakdown.custoDeTerTotal).toBe(1200);
+    expect(breakdown.saldoRealizado).toBe(2800);
+    expect(breakdown.resultadoFinal).toBe(2800);
+
+    const calcDefaults = resolveVehicleCostDefaults(financed, 'monthly', 1);
+    expect(calcDefaults.isEstimatedDepreciation).toBe(false);
+    expect(calcDefaults.estimatedValue).toBe(0);
+    expect(calcDefaults.periodValue).toBe(1200);
+  });
+
+  it('does not render patrimônio summary or card for paid_off or financed vehicles without estimated value, or for rented vehicles', () => {
     const mixedVehicles: Vehicle[] = [
       ...vehicles, // paid_off without estimated_value
       {
@@ -568,7 +729,6 @@ describe('Veiculos patrimônio estimado card', () => {
         vehicle_category: 'car',
         status: 'active',
         initial_odometer: 5000,
-        estimated_value: 80000,
         installment_value: 1200,
         installments_total: 48,
         installments_paid: 10,
