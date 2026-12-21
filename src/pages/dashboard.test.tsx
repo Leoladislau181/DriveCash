@@ -696,9 +696,14 @@ describe('Dashboard planned vs realized balances and upcoming alert', () => {
       const saldoCard = screen.getByTestId('dashboard-card-saldo');
       expect(saldoCard.textContent).toContain('Saldo atual');
       expect(saldoCard.textContent).toContain('1.000,00');
-      expect(saldoCard.textContent).toContain('Previsto do mês:');
-      expect(saldoCard.textContent).toContain('600,00');
+      expect(saldoCard.textContent).not.toContain('Previsto');
+      expect(saldoCard.textContent).not.toContain('600,00');
       expect(screen.queryByTestId('dashboard-upcoming-planned')).toBeNull();
+
+      const strip = screen.getByTestId('dashboard-planned-strip');
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('400,00');
+      expect(screen.getByTestId('planned-strip-saldo-previsto').textContent).toContain('600,00');
+      expect(strip.textContent).not.toContain('A receber');
     } finally {
       vi.useRealTimers();
     }
@@ -772,8 +777,10 @@ describe('Dashboard streamlined Saldo atual card', () => {
     const saldoCard = screen.getByTestId('dashboard-card-saldo');
     expect(saldoCard.textContent).toContain('Saldo atual');
     expect(saldoCard.textContent).toContain('700,00');
+    expect(screen.queryByTestId('dashboard-planned-strip')).toBeNull();
     expect(screen.queryByTestId('dashboard-projected-balance')).toBeNull();
-    expect(saldoCard.textContent).not.toContain('Previsto do mês');
+    expect(saldoCard.textContent).not.toContain('Previsto');
+    expect(saldoCard.textContent).not.toContain('A pagar');
     expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
     expect(saldoCard.textContent).not.toContain('Operacional');
     expect(saldoCard.textContent).not.toContain('Final:');
@@ -784,37 +791,138 @@ describe('Dashboard streamlined Saldo atual card', () => {
     expect(extratoFooter.className).not.toContain('absolute');
   });
 
-  it('shows Previsto do mês line when projected differs from Saldo atual, without ownership badge when there is no custo de ter', () => {
-    const now = new Date();
-    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const entries: Lancamento[] = [
-      { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
-      { id: 'p1', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 250, data: `${ym}-25`, observacao: 'Previsto', status: 'planned', created_at: `${ym}-06T10:00:00Z` },
-    ];
+  it('shows planned expenses and incomes in a separate compact strip below summary cards without putting them inside Saldo atual', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const ym = '2026-12';
+      const onNavigate = vi.fn();
+      const entries: Lancamento[] = [
+        { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+        { id: 'p-exp', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 250, data: `${ym}-25`, observacao: 'Previsto', status: 'planned', created_at: `${ym}-06T10:00:00Z` },
+        { id: 'p-inc', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 400, data: `${ym}-26`, observacao: 'Repasse', status: 'planned', created_at: `${ym}-06T11:00:00Z` },
+      ];
 
-    render(
-      <FeatureProvider user={baseUser}>
-        <Dashboard
-          user={baseUser}
-          vehicles={vehicles}
-          categorias={categorias}
-          lancamentos={entries}
-          manutencoes={[]}
-          workShifts={workShifts}
-          calculatorGoals={[]}
-          refetch={vi.fn()}
-        />
-      </FeatureProvider>,
-    );
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={entries}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+            onNavigate={onNavigate}
+          />
+        </FeatureProvider>,
+      );
 
-    const saldoCard = screen.getByTestId('dashboard-card-saldo');
-    expect(saldoCard.textContent).toContain('1.000,00');
-    const projected = screen.getByTestId('dashboard-projected-balance');
-    expect(projected.textContent).toContain('Previsto do mês:');
-    expect(projected.textContent).toContain('750,00');
-    expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
-    expect(saldoCard.textContent).not.toContain('Operacional');
-    expect(saldoCard.textContent).not.toContain('Final:');
+      const saldoCard = screen.getByTestId('dashboard-card-saldo');
+      expect(saldoCard.textContent).toContain('1.000,00');
+      expect(saldoCard.textContent).not.toContain('Previsto');
+      expect(saldoCard.textContent).not.toContain('A pagar');
+      expect(saldoCard.textContent).not.toContain('A receber');
+      expect(saldoCard.textContent).not.toContain('Operacional');
+      expect(saldoCard.textContent).not.toContain('Final:');
+      expect(screen.queryByTestId('dashboard-projected-balance')).toBeNull();
+      expect(screen.queryByTestId('dashboard-ownership-result')).toBeNull();
+
+      // Strip renders outside and after dashboard-summary-grid
+      const grid = screen.getByTestId('dashboard-summary-grid');
+      const strip = screen.getByTestId('dashboard-planned-strip');
+      expect(grid.contains(strip)).toBe(false);
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('250,00');
+      expect(screen.getByTestId('planned-strip-a-receber').textContent).toContain('400,00');
+      // Saldo previsto = 1000 + 400 - 250 = 1150
+      expect(screen.getByTestId('planned-strip-saldo-previsto').textContent).toContain('1.150,00');
+
+      // Help modal shows all aligned values including A pagar, A receber, and Saldo previsto
+      fireEvent.click(screen.getByTestId('saldo-help-button'));
+      expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('1.000,00');
+      expect(screen.getByTestId('saldo-help-a-pagar').textContent).toContain('250,00');
+      expect(screen.getByTestId('saldo-help-a-receber').textContent).toContain('400,00');
+      expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('1.150,00');
+      expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('0,00');
+      expect(screen.getByTestId('saldo-help-operacional').textContent).toContain('1.000,00');
+      expect(screen.getByTestId('saldo-help-final').textContent).toContain('1.000,00');
+      expect(screen.getByTestId('saldo-help-dialog').textContent).not.toMatch(/deprecia/i);
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('dismisses the planned strip for the current day and reappears next day, on new planned entry, or when one is due within 3 days', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0, 0));
+    try {
+      const onNavigate = vi.fn();
+      const ym = '2026-12';
+      const initialEntries: Lancamento[] = [
+        { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+        { id: 'p-far', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 300, data: `${ym}-25`, observacao: 'Conta longe', status: 'planned', created_at: `${ym}-05T11:00:00Z` },
+      ];
+
+      const renderDashboard = (entries: Lancamento[]) =>
+        render(
+          <FeatureProvider user={baseUser}>
+            <Dashboard
+              user={baseUser}
+              vehicles={vehicles}
+              categorias={categorias}
+              lancamentos={entries}
+              manutencoes={[]}
+              workShifts={workShifts}
+              calculatorGoals={[]}
+              refetch={vi.fn()}
+              onNavigate={onNavigate}
+            />
+          </FeatureProvider>,
+        );
+
+      // Dismiss on Dec 10
+      const first = renderDashboard(initialEntries);
+      expect(screen.getByTestId('dashboard-planned-strip')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('dashboard-planned-strip-close'));
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('dashboard-planned-strip')).toBeNull();
+      first.unmount();
+
+      // Remount same day with same entries -> stays hidden
+      const sameDay = renderDashboard(initialEntries);
+      expect(screen.queryByTestId('dashboard-planned-strip')).toBeNull();
+      sameDay.unmount();
+
+      // Same day, a NEW planned entry appears -> reappears
+      const withNewEntry: Lancamento[] = [
+        ...initialEntries,
+        { id: 'p-new', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 150, data: `${ym}-28`, observacao: 'Nova conta', status: 'planned', created_at: `${ym}-10T12:00:00Z` },
+      ];
+      const newEntryRender = renderDashboard(withNewEntry);
+      expect(screen.getByTestId('dashboard-planned-strip')).toBeTruthy();
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('450,00');
+      expect(screen.getByTestId('planned-strip-saldo-previsto').textContent).toContain('550,00');
+      newEntryRender.unmount();
+
+      // Same day, dismissed again, then a planned entry is due within 3 days (Dec 12) -> reappears even though closed today
+      const withUrgentEntry: Lancamento[] = [
+        { id: 'r1', user_id: 'u1', tipo: 'receita', categoria_id: 'c1', categorias: categorias[0], vehicle_id: 'v1', valor: 1000, data: `${ym}-05`, observacao: '', created_at: `${ym}-05T10:00:00Z` },
+        { id: 'p-far', user_id: 'u1', tipo: 'despesa', categoria_id: 'c2', categorias: categorias[1], vehicle_id: 'v1', valor: 300, data: `${ym}-12`, observacao: 'Vence logo', status: 'planned', created_at: `${ym}-05T11:00:00Z` },
+      ];
+      const urgentRender = renderDashboard(withUrgentEntry);
+      expect(screen.getByTestId('dashboard-planned-strip')).toBeTruthy();
+      urgentRender.unmount();
+
+      // Next day (Dec 11) with non-urgent entry -> reappears
+      vi.setSystemTime(new Date(2026, 11, 11, 9, 0, 0));
+      const nextDay = renderDashboard(initialEntries);
+      expect(screen.getByTestId('dashboard-planned-strip')).toBeTruthy();
+      nextDay.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ignores estimated depreciation on Dashboard: paid-off vehicle with estimated value shows no Final badge and no depreciation inside help modal', () => {
@@ -869,10 +977,13 @@ describe('Dashboard streamlined Saldo atual card', () => {
 
     const helpDialog = screen.getByTestId('saldo-help-dialog');
     expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-a-pagar').textContent).toContain('0,00');
     expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('2.000,00');
     expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('0,00');
     expect(screen.getByTestId('saldo-help-operacional').textContent).toContain('2.000,00');
     expect(screen.getByTestId('saldo-help-final').textContent).toContain('2.000,00');
+    expect(helpDialog.textContent).toContain('A pagar no mês');
+    expect(helpDialog.textContent).toContain('Saldo previsto');
     expect(helpDialog.textContent).toContain('Custo de ter o veículo');
     expect(helpDialog.textContent).toContain('Resultado operacional');
     expect(helpDialog.textContent).toContain('Resultado final');
@@ -933,6 +1044,7 @@ describe('Dashboard streamlined Saldo atual card', () => {
     // Help modal still shows every number cleanly
     fireEvent.click(screen.getByTestId('saldo-help-button'));
     expect(screen.getByTestId('saldo-help-saldo-atual').textContent).toContain('2.000,00');
+    expect(screen.getByTestId('saldo-help-a-pagar').textContent).toContain('0,00');
     expect(screen.getByTestId('saldo-help-previsto').textContent).toContain('2.000,00');
     expect(screen.getByTestId('saldo-help-custo-ter').textContent).toContain('1.200,00');
     expect(screen.getByTestId('saldo-help-operacional').textContent).toContain('3.200,00');

@@ -66,6 +66,42 @@ interface DashboardProps {
 }
 
 const EMPTY_WORK_SHIFTS: WorkShift[] = [];
+const PLANNED_STRIP_DISMISS_STORAGE_PREFIX = 'drivecash:planned-strip-dismiss:';
+const PLANNED_STRIP_URGENT_DAYS = 3;
+
+interface PlannedStripDismissState {
+  date: string;
+  plannedIds: string[];
+}
+
+function getPlannedStripDismissKey(userId: string): string {
+  return `${PLANNED_STRIP_DISMISS_STORAGE_PREFIX}${userId}`;
+}
+
+function readPlannedStripDismissState(userId: string): PlannedStripDismissState | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    const raw = window.localStorage.getItem(getPlannedStripDismissKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlannedStripDismissState>;
+    if (typeof parsed.date !== 'string' || !Array.isArray(parsed.plannedIds)) return null;
+    return {
+      date: parsed.date,
+      plannedIds: parsed.plannedIds.filter((id): id is string => typeof id === 'string'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePlannedStripDismissState(userId: string, state: PlannedStripDismissState): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.localStorage.setItem(getPlannedStripDismissKey(userId), JSON.stringify(state));
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
 
 export function Dashboard({ 
   lancamentos, 
@@ -421,10 +457,70 @@ export function Dashboard({
     [currentMonthLancamentos, lancamentos, vehicles, categorias, now],
   );
 
+  const todayStr = format(now, 'yyyy-MM-dd');
+
   const upcomingPlanned = useMemo(() => {
-    const todayStr = format(now, 'yyyy-MM-dd');
     return getUpcomingPlannedTransactions(lancamentos, todayStr, 7);
-  }, [lancamentos, now]);
+  }, [lancamentos, todayStr]);
+
+  const currentMonthPlanned = useMemo(
+    () => currentMonthLancamentos.filter(isPlannedLancamento),
+    [currentMonthLancamentos],
+  );
+  const currentMonthPlannedIds = useMemo(
+    () => currentMonthPlanned.map((item) => item.id).sort(),
+    [currentMonthPlanned],
+  );
+  const currentMonthPlannedSignature = useMemo(
+    () =>
+      currentMonthPlanned
+        .map((item) => `${item.id}:${(item.data || '').slice(0, 10)}`)
+        .sort()
+        .join('|'),
+    [currentMonthPlanned],
+  );
+  const hasUrgentPlannedInMonth = useMemo(
+    () => getUpcomingPlannedTransactions(currentMonthPlanned, todayStr, PLANNED_STRIP_URGENT_DAYS).length > 0,
+    [currentMonthPlanned, todayStr],
+  );
+
+  const [plannedStripDismiss, setPlannedStripDismiss] = useState<PlannedStripDismissState | null>(() =>
+    readPlannedStripDismissState(user.id),
+  );
+  const [plannedStripSessionDismissSig, setPlannedStripSessionDismissSig] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPlannedStripDismiss(readPlannedStripDismissState(user.id));
+  }, [user.id]);
+
+  const isPlannedStripVisible = useMemo(() => {
+    if (currentMonthPlanned.length === 0) return false;
+    const currentSigKey = `${todayStr}::${currentMonthPlannedSignature}`;
+    if (plannedStripSessionDismissSig === currentSigKey) return false;
+    if (!plannedStripDismiss || plannedStripDismiss.date !== todayStr) return true;
+    if (hasUrgentPlannedInMonth) return true;
+    const dismissedIds = new Set(plannedStripDismiss.plannedIds);
+    return currentMonthPlannedIds.some((id) => !dismissedIds.has(id));
+  }, [
+    currentMonthPlanned.length,
+    currentMonthPlannedIds,
+    currentMonthPlannedSignature,
+    hasUrgentPlannedInMonth,
+    plannedStripDismiss,
+    plannedStripSessionDismissSig,
+    todayStr,
+  ]);
+
+  const handleDismissPlannedStrip = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const nextState: PlannedStripDismissState = {
+      date: todayStr,
+      plannedIds: currentMonthPlannedIds,
+    };
+    setPlannedStripDismiss(nextState);
+    writePlannedStripDismissState(user.id, nextState);
+    setPlannedStripSessionDismissSig(`${todayStr}::${currentMonthPlannedSignature}`);
+  };
 
   const handleQuickEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1061,101 +1157,56 @@ export function Dashboard({
         </div>
       )}
 
-      <div
-        data-testid="dashboard-summary-grid"
-        className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4 items-stretch"
-      >
-        {(() => {
-          const hasDifferentProjected =
-            Math.round(stats.saldoPrevistoMes * 100) !== Math.round(stats.lucroLiquido * 100);
-          const hasOwnershipCost =
-            monthCostBreakdown.hasOwnershipCost && monthCostBreakdown.custoDeTerTotal > 0;
-          const showFinalBadge =
-            hasOwnershipCost &&
-            Math.round(monthCostBreakdown.resultadoFinal * 100) !== Math.round(stats.lucroLiquido * 100);
-          return (
-            <Card
-              data-testid="dashboard-card-saldo"
-              onClick={() => onNavigate && onNavigate('lancamentos')}
-              className="col-span-2 lg:col-span-1 order-1 lg:order-1 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 relative cursor-pointer active:scale-[0.98] group overflow-hidden flex flex-col justify-between"
+      <div className="space-y-3">
+        <div
+          data-testid="dashboard-summary-grid"
+          className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4 items-stretch"
+        >
+          <Card
+            data-testid="dashboard-card-saldo"
+            onClick={() => onNavigate && onNavigate('lancamentos')}
+            className="col-span-2 lg:col-span-1 order-1 lg:order-1 border-none shadow-sm bg-white dark:bg-gray-900 hover:shadow-md transition-all duration-200 relative cursor-pointer active:scale-[0.98] group overflow-hidden flex flex-col justify-between"
+          >
+            <button
+              type="button"
+              data-testid="saldo-help-button"
+              aria-label="Explicação do saldo e resultados"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSaldoHelpOpen(true);
+              }}
+              className="absolute top-1 right-1 z-10 h-8 w-8 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
             >
-              <button
-                type="button"
-                data-testid="saldo-help-button"
-                aria-label="Explicação do saldo e resultados"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSaldoHelpOpen(true);
-                }}
-                className="absolute top-1 right-1 z-10 h-8 w-8 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-              >
-                <HelpCircle className="h-4 w-4" aria-hidden="true" />
-              </button>
+              <HelpCircle className="h-4 w-4" aria-hidden="true" />
+            </button>
 
-              <div className="flex-1 flex flex-col justify-center px-4 pt-3 pb-2 text-left sm:text-center">
-                <CardHeader className="flex flex-row items-center justify-start sm:justify-center gap-1.5 space-y-0 p-0 pb-0.5 pr-8 sm:pr-0">
-                  <DollarSign className={`h-4 w-4 sm:h-5 sm:w-5 shrink-0 ${stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'}`} />
-                  <CardTitle className="text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400">Saldo atual</CardTitle>
-                </CardHeader>
-                <CardContent className="p-0 space-y-1">
-                  <div
-                    className={`text-2xl sm:text-3xl font-bold leading-tight break-words tabular-nums ${
-                      stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'
-                    }`}
-                  >
-                    {formatCurrency(stats.lucroLiquido)}
-                  </div>
-                  {hasDifferentProjected && (
-                    <div
-                      data-testid="dashboard-projected-balance"
-                      className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 tabular-nums"
-                    >
-                      Previsto do mês:{' '}
-                      <span
-                        className={
-                          stats.saldoPrevistoMes >= 0
-                            ? 'text-[#059568] dark:text-[#10B981] font-semibold'
-                            : 'text-[#EF4444] dark:text-[#F87171] font-semibold'
-                        }
-                      >
-                        {formatCurrency(stats.saldoPrevistoMes)}
-                      </span>
-                    </div>
-                  )}
-                  {showFinalBadge && (
-                    <div
-                      data-testid="dashboard-ownership-result"
-                      className="flex flex-wrap items-center justify-start sm:justify-center pt-0.5 tabular-nums"
-                    >
-                      <span
-                        className={cn(
-                          'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border',
-                          monthCostBreakdown.resultadoFinal >= 0
-                            ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200/70 dark:border-emerald-800/50 text-[#059568] dark:text-[#10B981]'
-                            : 'bg-red-50/80 dark:bg-red-950/30 border-red-200/70 dark:border-red-800/50 text-[#EF4444] dark:text-[#F87171]',
-                        )}
-                      >
-                        <span className="text-gray-600 dark:text-gray-300 font-normal">Final:</span>
-                        <strong className="font-semibold">{formatCurrency(monthCostBreakdown.resultadoFinal)}</strong>
-                      </span>
-                    </div>
-                  )}
-                </CardContent>
-              </div>
+            <div className="flex-1 flex flex-col justify-center px-4 pt-3 pb-2 text-left sm:text-center">
+              <CardHeader className="flex flex-row items-center justify-start sm:justify-center gap-1.5 space-y-0 p-0 pb-0.5 pr-8 sm:pr-0">
+                <DollarSign className={`h-4 w-4 sm:h-5 sm:w-5 shrink-0 ${stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'}`} />
+                <CardTitle className="text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400">Saldo atual</CardTitle>
+              </CardHeader>
+              <CardContent className="p-0">
+                <div
+                  className={`text-2xl sm:text-3xl font-bold leading-tight break-words tabular-nums ${
+                    stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]'
+                  }`}
+                >
+                  {formatCurrency(stats.lucroLiquido)}
+                </div>
+              </CardContent>
+            </div>
 
-              {/* Dedicated footer row so EXTRATO never overlaps text */}
-              <div
-                data-testid="saldo-extrato-footer"
-                className="w-full px-4 py-1.5 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-1"
-              >
-                <span className="text-[10px] text-[#F59E0B] font-bold uppercase tracking-wide underline decoration-2 underline-offset-2 group-hover:opacity-80 transition-opacity">
-                  Extrato
-                </span>
-                <ChevronRight className="h-3.5 w-3.5 text-[#F59E0B] shrink-0" aria-hidden="true" />
-              </div>
-            </Card>
-          );
-        })()}
+            {/* Dedicated footer row so EXTRATO never overlaps text */}
+            <div
+              data-testid="saldo-extrato-footer"
+              className="w-full px-4 py-1.5 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-1"
+            >
+              <span className="text-[10px] text-[#F59E0B] font-bold uppercase tracking-wide underline decoration-2 underline-offset-2 group-hover:opacity-80 transition-opacity">
+                Extrato
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-[#F59E0B] shrink-0" aria-hidden="true" />
+            </div>
+          </Card>
 
         {preferences.modulo_turnos && (
           <div
@@ -1204,6 +1255,65 @@ export function Dashboard({
             </div>
           </CardContent>
         </Card>
+        </div>
+
+        {isPlannedStripVisible && (
+          <div
+            data-testid="dashboard-planned-strip"
+            onClick={() => onNavigate && onNavigate('lancamentos')}
+            className="cursor-pointer rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 pl-3 pr-1 py-2 sm:pl-4 sm:pr-2 flex items-center justify-between gap-2 transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/40"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0 flex-1 text-xs sm:text-sm tabular-nums">
+              {(stats.despesasPrevistasMes > 0 || stats.receitasPrevistasMes === 0) && (
+                <span
+                  data-testid="planned-strip-a-pagar"
+                  className="text-gray-700 dark:text-gray-200 whitespace-nowrap"
+                >
+                  A pagar:{' '}
+                  <strong className="font-semibold text-[#EF4444] dark:text-[#F87171]">
+                    {formatCurrency(stats.despesasPrevistasMes)}
+                  </strong>
+                </span>
+              )}
+              {stats.receitasPrevistasMes > 0 && (
+                <span
+                  data-testid="planned-strip-a-receber"
+                  className="text-gray-700 dark:text-gray-200 whitespace-nowrap"
+                >
+                  A receber:{' '}
+                  <strong className="font-semibold text-[#059568] dark:text-[#10B981]">
+                    {formatCurrency(stats.receitasPrevistasMes)}
+                  </strong>
+                </span>
+              )}
+              <span
+                data-testid="planned-strip-saldo-previsto"
+                className="text-gray-700 dark:text-gray-200 whitespace-nowrap"
+              >
+                Saldo previsto:{' '}
+                <strong
+                  className={cn(
+                    'font-semibold',
+                    stats.saldoPrevistoMes >= 0
+                      ? 'text-[#059568] dark:text-[#10B981]'
+                      : 'text-[#EF4444] dark:text-[#F87171]',
+                  )}
+                >
+                  {formatCurrency(stats.saldoPrevistoMes)}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="dashboard-planned-strip-close"
+              aria-label="Fechar faixa de previstos"
+              onClick={handleDismissPlannedStrip}
+              className="shrink-0 h-9 w-9 rounded-full flex items-center justify-center text-amber-700/80 dark:text-amber-300/80 hover:text-amber-900 dark:hover:text-amber-100 hover:bg-amber-200/50 dark:hover:bg-amber-800/40 transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
 
       <Card className="col-span-3 border-none shadow-sm bg-white dark:bg-gray-900">
@@ -2119,14 +2229,14 @@ export function Dashboard({
         onClose={() => setSaldoHelpOpen(false)}
         title="Entenda seu saldo"
       >
-        <div data-testid="saldo-help-dialog" className="space-y-3 text-sm text-gray-600 dark:text-gray-300">
-          <div className="space-y-1">
+        <div data-testid="saldo-help-dialog" className="space-y-2.5 text-sm text-gray-600 dark:text-gray-300">
+          <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between gap-2">
               <p className="font-semibold text-gray-900 dark:text-gray-100">Saldo atual</p>
               <strong
                 data-testid="saldo-help-saldo-atual"
                 className={cn(
-                  'tabular-nums text-xs sm:text-sm',
+                  'tabular-nums text-xs sm:text-sm shrink-0',
                   stats.lucroLiquido >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]',
                 )}
               >
@@ -2137,13 +2247,48 @@ export function Dashboard({
               Considera apenas lançamentos <strong>já realizados</strong> no mês. Não inclui previstos.
             </p>
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between gap-2">
-              <p className="font-semibold text-gray-900 dark:text-gray-100">Previsto do mês</p>
+              <p className="font-semibold text-gray-900 dark:text-gray-100">A pagar no mês</p>
+              <strong
+                data-testid="saldo-help-a-pagar"
+                className={cn(
+                  'tabular-nums text-xs sm:text-sm shrink-0',
+                  stats.despesasPrevistasMes > 0
+                    ? 'text-[#EF4444] dark:text-[#F87171]'
+                    : 'text-gray-900 dark:text-gray-100',
+                )}
+              >
+                {formatCurrency(stats.despesasPrevistasMes)}
+              </strong>
+            </div>
+            <p className="text-xs leading-relaxed">
+              Soma das despesas <strong>previstas</strong> ainda não realizadas neste mês.
+            </p>
+          </div>
+          {stats.receitasPrevistasMes > 0 && (
+            <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-gray-900 dark:text-gray-100">A receber no mês</p>
+                <strong
+                  data-testid="saldo-help-a-receber"
+                  className="tabular-nums text-xs sm:text-sm shrink-0 text-[#059568] dark:text-[#10B981]"
+                >
+                  {formatCurrency(stats.receitasPrevistasMes)}
+                </strong>
+              </div>
+              <p className="text-xs leading-relaxed">
+                Soma das receitas <strong>previstas</strong> ainda não realizadas neste mês.
+              </p>
+            </div>
+          )}
+          <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-gray-900 dark:text-gray-100">Saldo previsto</p>
               <strong
                 data-testid="saldo-help-previsto"
                 className={cn(
-                  'tabular-nums text-xs sm:text-sm',
+                  'tabular-nums text-xs sm:text-sm shrink-0',
                   stats.saldoPrevistoMes >= 0 ? 'text-[#059568] dark:text-[#10B981]' : 'text-[#EF4444] dark:text-[#F87171]',
                 )}
               >
@@ -2151,15 +2296,15 @@ export function Dashboard({
               </strong>
             </div>
             <p className="text-xs leading-relaxed">
-              Soma os lançamentos <strong>previstos</strong> do mês ao saldo já realizado, ajudando a antecipar quanto vai sobrar.
+              Saldo atual somado aos lançamentos <strong>previstos</strong> do mês (a receber menos a pagar).
             </p>
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between gap-2">
               <p className="font-semibold text-gray-900 dark:text-gray-100">Custo de ter o veículo</p>
               <strong
                 data-testid="saldo-help-custo-ter"
-                className="tabular-nums text-xs sm:text-sm text-gray-900 dark:text-gray-100"
+                className="tabular-nums text-xs sm:text-sm shrink-0 text-gray-900 dark:text-gray-100"
               >
                 {formatCurrency(monthCostBreakdown.custoDeTerTotal)}
               </strong>
@@ -2168,13 +2313,13 @@ export function Dashboard({
               Reúne aluguel e parcela de financiamento lançados no mês.
             </p>
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1 pb-2 border-b border-gray-100 dark:border-gray-800">
             <div className="flex items-center justify-between gap-2">
               <p className="font-semibold text-gray-900 dark:text-gray-100">Resultado operacional</p>
               <strong
                 data-testid="saldo-help-operacional"
                 className={cn(
-                  'tabular-nums text-xs sm:text-sm',
+                  'tabular-nums text-xs sm:text-sm shrink-0',
                   monthCostBreakdown.resultadoOperacional >= 0
                     ? 'text-[#059568] dark:text-[#10B981]'
                     : 'text-[#EF4444] dark:text-[#F87171]',
@@ -2193,7 +2338,7 @@ export function Dashboard({
               <strong
                 data-testid="saldo-help-final"
                 className={cn(
-                  'tabular-nums text-xs sm:text-sm',
+                  'tabular-nums text-xs sm:text-sm shrink-0',
                   monthCostBreakdown.resultadoFinal >= 0
                     ? 'text-[#059568] dark:text-[#10B981]'
                     : 'text-[#EF4444] dark:text-[#F87171]',
