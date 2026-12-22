@@ -11,6 +11,10 @@ import { tsToIso, truncateString } from '@/lib/firestoreHelpers';
 
 export const APP_SETTINGS_DOC_ID = 'global';
 export const BANNER_DISMISS_STORAGE_KEY = 'drivecash_dismissed_banner_version';
+export const BANNER_MAX_IMAGE_URL_LENGTH = 350000;
+export const BANNER_MAX_EXTERNAL_URL_LENGTH = 2000;
+export const BANNER_MAX_LINK_URL_LENGTH = 2000;
+export const BANNER_UPLOAD_TARGET_LENGTH = 320000;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   monthly_price: 9.99,
@@ -21,6 +25,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   banner_enabled: false,
   banner_title: '',
   banner_message: '',
+  banner_image_url: '',
+  banner_link_url: '',
   banner_audience: 'all',
   banner_tone: 'info',
   banner_updated_at: '',
@@ -90,6 +96,14 @@ export function docToAppSettings(data: Record<string, unknown> | undefined | nul
     banner_enabled: Boolean(data.banner_enabled),
     banner_title: typeof data.banner_title === 'string' ? data.banner_title : '',
     banner_message: typeof data.banner_message === 'string' ? data.banner_message : '',
+    banner_image_url:
+      typeof data.banner_image_url === 'string' && isSafeBannerImageUrl(data.banner_image_url)
+        ? data.banner_image_url.trim()
+        : '',
+    banner_link_url:
+      typeof data.banner_link_url === 'string' && isSafeBannerLinkUrl(data.banner_link_url)
+        ? data.banner_link_url.trim()
+        : '',
     banner_audience: audience,
     banner_tone: tone,
     banner_updated_at: typeof data.banner_updated_at === 'string' ? data.banner_updated_at : '',
@@ -114,9 +128,106 @@ export function docToAdminAuditLog(id: string, data: Record<string, unknown>): A
   };
 }
 
-export function getBannerVersionKey(settings: Pick<AppSettings, 'banner_updated_at' | 'banner_title' | 'banner_message' | 'banner_audience' | 'banner_tone'>): string {
-  if (settings.banner_updated_at) return settings.banner_updated_at;
-  return `${settings.banner_audience}:${settings.banner_tone}:${settings.banner_title || ''}:${settings.banner_message || ''}`;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i;
+
+function isHttpOrHttpsUrl(raw: string, maxLength: number): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLength) return false;
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeBannerLinkUrl(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  return isHttpOrHttpsUrl(raw, BANNER_MAX_LINK_URL_LENGTH);
+}
+
+export function isSafeBannerImageUrl(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:')) {
+    return trimmed.length <= BANNER_MAX_IMAGE_URL_LENGTH && SAFE_DATA_IMAGE_RE.test(trimmed);
+  }
+  return isHttpOrHttpsUrl(trimmed, BANNER_MAX_EXTERNAL_URL_LENGTH);
+}
+
+export function validateBannerLinkUrl(
+  raw: string | undefined | null,
+): { valid: true; normalized: string } | { valid: false; error: string } {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return { valid: true, normalized: '' };
+  if (!isSafeBannerLinkUrl(trimmed)) {
+    return {
+      valid: false,
+      error: 'O link do banner deve começar com http:// ou https:// e ser um endereço válido.',
+    };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
+export function validateBannerImageUrl(
+  raw: string | undefined | null,
+): { valid: true; normalized: string } | { valid: false; error: string } {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return { valid: true, normalized: '' };
+  if (trimmed.startsWith('data:') && trimmed.length > BANNER_MAX_IMAGE_URL_LENGTH) {
+    return {
+      valid: false,
+      error: 'A imagem enviada é muito grande mesmo após compactação. Escolha uma imagem menor.',
+    };
+  }
+  if (!isSafeBannerImageUrl(trimmed)) {
+    return {
+      valid: false,
+      error: 'A imagem deve ser uma URL válida (http:// ou https://) ou um arquivo enviado (JPG, PNG, WebP ou GIF).',
+    };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
+function hashBannerContent(input: string): string {
+  // Fast deterministic 32-bit FNV-1a hashes (two passes for low collision risk, tiny localStorage key)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
+
+export function getBannerVersionKey(
+  settings: Pick<
+    AppSettings,
+    | 'banner_updated_at'
+    | 'banner_title'
+    | 'banner_message'
+    | 'banner_image_url'
+    | 'banner_link_url'
+    | 'banner_audience'
+    | 'banner_tone'
+  >,
+): string {
+  const contentHash = hashBannerContent(
+    [
+      settings.banner_audience,
+      settings.banner_tone,
+      settings.banner_title?.trim() || '',
+      settings.banner_message?.trim() || '',
+      settings.banner_image_url?.trim() || '',
+      settings.banner_link_url?.trim() || '',
+    ].join('\u0001'),
+  );
+  return settings.banner_updated_at ? `${settings.banner_updated_at}|${contentHash}` : contentHash;
 }
 
 export function shouldShowBannerToUser(
@@ -126,7 +237,9 @@ export function shouldShowBannerToUser(
 ): boolean {
   if (!settings.banner_enabled) return false;
   const hasContent =
-    Boolean(settings.banner_title?.trim()) || Boolean(settings.banner_message?.trim());
+    Boolean(settings.banner_title?.trim()) ||
+    Boolean(settings.banner_message?.trim()) ||
+    isSafeBannerImageUrl(settings.banner_image_url);
   if (!hasContent) return false;
 
   if (settings.banner_audience === 'free' && userIsPremium) return false;
@@ -164,6 +277,8 @@ export function validateAppSettingsInput(
     | 'banner_enabled'
     | 'banner_title'
     | 'banner_message'
+    | 'banner_image_url'
+    | 'banner_link_url'
     | 'banner_audience'
     | 'banner_tone'
   >,
@@ -190,8 +305,22 @@ export function validateAppSettingsInput(
 
   const bannerTitle = truncateString(input.banner_title ?? '', 120);
   const bannerMessage = truncateString(input.banner_message ?? '', 500);
-  if (input.banner_enabled && !bannerTitle && !bannerMessage) {
-    return { valid: false, error: 'Escreva um título ou mensagem antes de ativar o banner de aviso.' };
+
+  const imageResult = validateBannerImageUrl(input.banner_image_url);
+  if ('error' in imageResult) {
+    return { valid: false, error: imageResult.error };
+  }
+
+  const linkResult = validateBannerLinkUrl(input.banner_link_url);
+  if ('error' in linkResult) {
+    return { valid: false, error: linkResult.error };
+  }
+
+  if (input.banner_enabled && !bannerTitle && !bannerMessage && !imageResult.normalized) {
+    return {
+      valid: false,
+      error: 'Escreva um título, mensagem ou adicione uma imagem antes de ativar o banner de aviso.',
+    };
   }
 
   return {
@@ -205,6 +334,8 @@ export function validateAppSettingsInput(
       banner_enabled: Boolean(input.banner_enabled),
       banner_title: bannerTitle,
       banner_message: bannerMessage,
+      banner_image_url: imageResult.normalized,
+      banner_link_url: linkResult.normalized,
       banner_audience: input.banner_audience,
       banner_tone: input.banner_tone,
     },

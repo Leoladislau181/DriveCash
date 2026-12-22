@@ -525,6 +525,8 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
         <AnnouncementBanner
           title={appSettings.banner_title}
           message={appSettings.banner_message}
+          imageUrl={appSettings.banner_image_url}
+          linkUrl={appSettings.banner_link_url}
           tone={appSettings.banner_tone}
           onDismiss={handleDismissBanner}
           className="mb-4"

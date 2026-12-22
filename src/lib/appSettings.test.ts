@@ -9,6 +9,8 @@ import {
   getYearlySavingsSummary,
   shouldShowBannerToUser,
   validateAppSettingsInput,
+  validateBannerImageUrl,
+  validateBannerLinkUrl,
 } from './appSettings';
 
 describe('appSettings', () => {
@@ -113,5 +115,115 @@ describe('appSettings', () => {
 
     expect(filterAuditLogs(logs, 'payment_approved', '').map((l) => l.id)).toEqual(['1']);
     expect(filterAuditLogs(logs, 'all', 'abuso').map((l) => l.id)).toEqual(['2']);
+  });
+
+  it('validates banner link and image URLs strictly', () => {
+    expect(validateBannerLinkUrl('').valid).toBe(true);
+    expect(validateBannerLinkUrl('https://drivecash.app/promo').valid).toBe(true);
+    expect(validateBannerLinkUrl('http://example.com').valid).toBe(true);
+    expect(validateBannerLinkUrl('www.example.com').valid).toBe(false);
+    expect(validateBannerLinkUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateBannerLinkUrl('data:text/html,<script>alert(1)</script>').valid).toBe(false);
+    expect(validateBannerLinkUrl('ftp://files.example.com').valid).toBe(false);
+
+    const invalidLinkResult = validateBannerLinkUrl('ftp://example.com');
+    expect(invalidLinkResult.valid).toBe(false);
+    if ('error' in invalidLinkResult) {
+      expect(invalidLinkResult.error).toContain('http:// ou https://');
+    }
+
+    expect(validateBannerImageUrl('').valid).toBe(true);
+    expect(validateBannerImageUrl('https://cdn.example.com/banner.jpg').valid).toBe(true);
+    expect(validateBannerImageUrl('http://cdn.example.com/banner.png').valid).toBe(true);
+    expect(validateBannerImageUrl('data:image/jpeg;base64,iVBORw0KGgo=').valid).toBe(true);
+    expect(validateBannerImageUrl('data:image/svg+xml;base64,PHN2Zz4=').valid).toBe(false);
+    expect(validateBannerImageUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateBannerImageUrl('sem-protocolo.com/img.png').valid).toBe(false);
+
+    // Enabling banner with invalid link must fail
+    const badSettings = validateAppSettingsInput({
+      ...DEFAULT_APP_SETTINGS,
+      banner_enabled: true,
+      banner_title: 'Aviso',
+      banner_link_url: 'www.sem-protocolo.com',
+    });
+    expect(badSettings.valid).toBe(false);
+
+    // Enabling banner with only a valid image must succeed
+    const imageOnly = validateAppSettingsInput({
+      ...DEFAULT_APP_SETTINGS,
+      banner_enabled: true,
+      banner_title: '',
+      banner_message: '',
+      banner_image_url: 'https://cdn.example.com/banner.webp',
+      banner_link_url: 'https://drivecash.app',
+    });
+    expect(imageOnly.valid).toBe(true);
+    if (imageOnly.valid) {
+      expect(imageOnly.normalized.banner_image_url).toBe('https://cdn.example.com/banner.webp');
+      expect(imageOnly.normalized.banner_link_url).toBe('https://drivecash.app');
+    }
+  });
+
+  it('reappears after dismiss when text, image, or link changes even with same timestamp', () => {
+    const base = {
+      ...DEFAULT_APP_SETTINGS,
+      banner_enabled: true,
+      banner_title: 'Oferta',
+      banner_message: 'Desconto especial',
+      banner_image_url: 'https://cdn.example.com/a.jpg',
+      banner_link_url: 'https://drivecash.app/a',
+      banner_updated_at: '2026-06-15T10:00:00.000Z',
+    };
+
+    const dismissedKey = getBannerVersionKey(base);
+    expect(shouldShowBannerToUser(base, false, dismissedKey)).toBe(false);
+
+    // Changing text makes it reappear
+    expect(
+      shouldShowBannerToUser({ ...base, banner_message: 'Desconto novo!' }, false, dismissedKey),
+    ).toBe(true);
+
+    // Changing image makes it reappear
+    expect(
+      shouldShowBannerToUser(
+        { ...base, banner_image_url: 'https://cdn.example.com/b.jpg' },
+        false,
+        dismissedKey,
+      ),
+    ).toBe(true);
+
+    // Changing link makes it reappear
+    expect(
+      shouldShowBannerToUser(
+        { ...base, banner_link_url: 'https://drivecash.app/b' },
+        false,
+        dismissedKey,
+      ),
+    ).toBe(true);
+
+    // Image-only banner without title or message still shows
+    const imageOnly = {
+      ...base,
+      banner_title: '',
+      banner_message: '',
+    };
+    expect(shouldShowBannerToUser(imageOnly, false, null)).toBe(true);
+  });
+
+  it('strips unsafe banner image/link URLs when reading from Firestore document', () => {
+    const sanitized = docToAppSettings({
+      monthly_price: 9.99,
+      yearly_price: 59.99,
+      pix_key: 'pix@drivecash.app',
+      referral_bonus_days: 30,
+      banner_enabled: true,
+      banner_audience: 'all',
+      banner_tone: 'info',
+      banner_image_url: 'javascript:alert(1)',
+      banner_link_url: 'javascript:alert(2)',
+    });
+    expect(sanitized.banner_image_url).toBe('');
+    expect(sanitized.banner_link_url).toBe('');
   });
 });

@@ -207,6 +207,8 @@ export interface AppSettings {
   banner_enabled: boolean;
   banner_title?: string;
   banner_message?: string;
+  banner_image_url?: string;
+  banner_link_url?: string;
   banner_audience: BannerAudience;
   banner_tone: BannerTone;
   banner_updated_at?: string;

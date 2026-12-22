@@ -1,12 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import {
   FileText,
   History,
+  Image as ImageIcon,
+  Link2,
   Megaphone,
   Save,
   Search,
   Settings2,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   AdminAuditAction,
@@ -24,9 +28,14 @@ import { AnnouncementBanner } from '@/components/announcement-banner';
 import {
   AUDIT_ACTION_META,
   AuditActionFilter,
+  BANNER_MAX_IMAGE_URL_LENGTH,
+  BANNER_UPLOAD_TARGET_LENGTH,
   filterAuditLogs,
   getYearlySavingsSummary,
+  isSafeBannerImageUrl,
   validateAppSettingsInput,
+  validateBannerImageUrl,
+  validateBannerLinkUrl,
 } from '@/lib/appSettings';
 import {
   DEFAULT_LEGAL_SETTINGS,
@@ -70,6 +79,67 @@ function formatAuditDate(iso: string): string {
   return format(parsed, "dd/MM/yyyy 'às' HH:mm");
 }
 
+async function compressBannerImageFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Escolha um arquivo de imagem válido (JPG, PNG, WebP ou GIF).');
+  }
+  const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+  if (!allowedTypes.includes(file.type.toLowerCase())) {
+    throw new Error('Formato não suportado. Envie uma imagem JPG, PNG, WebP ou GIF.');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+      el.src = objectUrl;
+    });
+
+    const maxWidth = 1200;
+    const maxHeight = 600;
+    let scale = Math.min(1, maxWidth / Math.max(1, img.naturalWidth), maxHeight / Math.max(1, img.naturalHeight));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Não foi possível processar a imagem neste navegador.');
+    }
+
+    const render = (currentScale: number, quality: number): string => {
+      const w = Math.max(1, Math.round(img.naturalWidth * currentScale));
+      const h = Math.max(1, Math.round(img.naturalHeight * currentScale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', quality);
+    };
+
+    let dataUrl = render(scale, 0.82);
+    let quality = 0.72;
+    while (dataUrl.length > BANNER_UPLOAD_TARGET_LENGTH && quality >= 0.32) {
+      dataUrl = render(scale, quality);
+      quality -= 0.1;
+    }
+
+    while (dataUrl.length > BANNER_UPLOAD_TARGET_LENGTH && scale > 0.35) {
+      scale *= 0.75;
+      dataUrl = render(scale, 0.6);
+    }
+
+    if (dataUrl.length > BANNER_MAX_IMAGE_URL_LENGTH) {
+      throw new Error('A imagem é muito grande mesmo após compactação. Escolha uma imagem menor.');
+    }
+
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function AdminSettingsTab({
   settings,
   auditLogs,
@@ -82,8 +152,13 @@ export function AdminSettingsTab({
   const [bannerEnabled, setBannerEnabled] = useState(settings.banner_enabled);
   const [bannerTitle, setBannerTitle] = useState(settings.banner_title || '');
   const [bannerMessage, setBannerMessage] = useState(settings.banner_message || '');
+  const [bannerImageUrl, setBannerImageUrl] = useState(settings.banner_image_url || '');
+  const [bannerLinkUrl, setBannerLinkUrl] = useState(settings.banner_link_url || '');
   const [bannerAudience, setBannerAudience] = useState<BannerAudience>(settings.banner_audience);
   const [bannerTone, setBannerTone] = useState<BannerTone>(settings.banner_tone);
+  const [bannerUploadLoading, setBannerUploadLoading] = useState(false);
+  const [bannerImageError, setBannerImageError] = useState('');
+  const bannerFileInputRef = useRef<HTMLInputElement>(null);
 
   const [monthlyPrice, setMonthlyPrice] = useState(String(settings.monthly_price));
   const [yearlyPrice, setYearlyPrice] = useState(String(settings.yearly_price));
@@ -102,6 +177,9 @@ export function AdminSettingsTab({
     setBannerEnabled(settings.banner_enabled);
     setBannerTitle(settings.banner_title || '');
     setBannerMessage(settings.banner_message || '');
+    setBannerImageUrl(settings.banner_image_url || '');
+    setBannerLinkUrl(settings.banner_link_url || '');
+    setBannerImageError('');
     setBannerAudience(settings.banner_audience);
     setBannerTone(settings.banner_tone);
     setMonthlyPrice(String(settings.monthly_price));
@@ -125,6 +203,41 @@ export function AdminSettingsTab({
     [auditLogs, actionFilter, auditSearch],
   );
 
+  const bannerLinkValidation = useMemo(
+    () => validateBannerLinkUrl(bannerLinkUrl),
+    [bannerLinkUrl],
+  );
+  const bannerImageValidation = useMemo(
+    () => validateBannerImageUrl(bannerImageUrl),
+    [bannerImageUrl],
+  );
+  const isUploadedBannerImage = bannerImageUrl.startsWith('data:image/');
+
+  const handleBannerImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBannerImageError('');
+    setFormError('');
+    setBannerUploadLoading(true);
+    try {
+      const dataUrl = await compressBannerImageFile(file);
+      setBannerImageUrl(dataUrl);
+    } catch (err) {
+      setBannerImageError(err instanceof Error ? err.message : 'Erro ao processar a imagem.');
+    } finally {
+      setBannerUploadLoading(false);
+    }
+  };
+
+  const handleRemoveBannerImage = () => {
+    setBannerImageUrl('');
+    setBannerImageError('');
+    if (bannerFileInputRef.current) {
+      bannerFileInputRef.current.value = '';
+    }
+  };
+
   const handleSubmit = async (kind: 'banner' | 'pricing') => {
     setFormError('');
     const result = validateAppSettingsInput({
@@ -136,6 +249,8 @@ export function AdminSettingsTab({
       banner_enabled: bannerEnabled,
       banner_title: bannerTitle,
       banner_message: bannerMessage,
+      banner_image_url: bannerImageUrl,
+      banner_link_url: bannerLinkUrl,
       banner_audience: bannerAudience,
       banner_tone: bannerTone,
     });
@@ -282,7 +397,103 @@ export function AdminSettingsTab({
               />
             </div>
 
-            {(bannerTitle.trim() || bannerMessage.trim()) && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="admin-banner-image-url"
+                  className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
+                  Imagem do banner (opcional)
+                </label>
+                {bannerImageUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveBannerImage}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Remover imagem
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Input
+                  id="admin-banner-image-url"
+                  type="text"
+                  value={isUploadedBannerImage ? '' : bannerImageUrl}
+                  onChange={(e) => {
+                    setBannerImageError('');
+                    setBannerImageUrl(e.target.value);
+                  }}
+                  placeholder={
+                    isUploadedBannerImage
+                      ? 'Imagem enviada do aparelho'
+                      : 'https://exemplo.com/banner.jpg'
+                  }
+                  disabled={isUploadedBannerImage}
+                  className="flex-1"
+                />
+                <input
+                  ref={bannerFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  onChange={handleBannerImageFileChange}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={bannerUploadLoading}
+                  onClick={() => bannerFileInputRef.current?.click()}
+                  className="shrink-0 gap-1.5"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {bannerUploadLoading ? 'Enviando...' : 'Enviar imagem'}
+                </Button>
+              </div>
+              {bannerImageError ? (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                  {bannerImageError}
+                </p>
+              ) : !isUploadedBannerImage && 'error' in bannerImageValidation ? (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                  {bannerImageValidation.error}
+                </p>
+              ) : (
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Envie uma imagem do aparelho (compactada automaticamente) ou cole uma URL com http:// ou https://.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="admin-banner-link-url"
+                className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5"
+              >
+                <Link2 className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" />
+                Link ao clicar (opcional)
+              </label>
+              <Input
+                id="admin-banner-link-url"
+                type="url"
+                value={bannerLinkUrl}
+                onChange={(e) => setBannerLinkUrl(e.target.value)}
+                placeholder="https://exemplo.com/promocao"
+              />
+              {'error' in bannerLinkValidation ? (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                  {bannerLinkValidation.error}
+                </p>
+              ) : (
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Se preenchido, clicar no banner abre o endereço em nova aba. Se vazio, não navega.
+                </p>
+              )}
+            </div>
+
+            {(bannerTitle.trim() || bannerMessage.trim() || isSafeBannerImageUrl(bannerImageUrl)) && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
                   Pré-visualização
@@ -290,6 +501,8 @@ export function AdminSettingsTab({
                 <AnnouncementBanner
                   title={bannerTitle}
                   message={bannerMessage}
+                  imageUrl={bannerImageUrl}
+                  linkUrl={bannerLinkUrl}
                   tone={bannerTone}
                 />
               </div>
@@ -297,7 +510,7 @@ export function AdminSettingsTab({
 
             <Button
               type="button"
-              disabled={saving}
+              disabled={saving || bannerUploadLoading}
               onClick={() => handleSubmit('banner')}
               className="w-full bg-blue-600 hover:bg-blue-700 text-white gap-2"
             >

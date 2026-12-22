@@ -405,8 +405,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'monthly_price', 'yearly_price', 'pix_key', 'pix_key_label', 'referral_bonus_days',
-          'banner_enabled', 'banner_title', 'banner_message', 'banner_audience',
-          'banner_tone', 'banner_updated_at', 'updated_by', 'updatedAt'
+          'banner_enabled', 'banner_title', 'banner_message', 'banner_image_url',
+          'banner_link_url', 'banner_audience', 'banner_tone', 'banner_updated_at',
+          'updated_by', 'updatedAt'
         ])
         && data.monthly_price is number && data.monthly_price >= 0 && data.monthly_price <= 10000
         && data.yearly_price is number && data.yearly_price >= 0 && data.yearly_price <= 100000
@@ -416,6 +417,29 @@ service cloud.firestore {
         && data.banner_enabled is bool
         && isOptionalString(data, 'banner_title', 120)
         && isOptionalString(data, 'banner_message', 500)
+        && (
+          !('banner_image_url' in data)
+          || data.banner_image_url == null
+          || data.banner_image_url == ''
+          || (
+            data.banner_image_url is string
+            && data.banner_image_url.size() <= 350000
+            && (
+              data.banner_image_url.matches('^https?://.*')
+              || data.banner_image_url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,.*')
+            )
+          )
+        )
+        && (
+          !('banner_link_url' in data)
+          || data.banner_link_url == null
+          || data.banner_link_url == ''
+          || (
+            data.banner_link_url is string
+            && data.banner_link_url.size() <= 2000
+            && data.banner_link_url.matches('^https?://.*')
+          )
+        )
         && data.banner_audience in ['all', 'free', 'premium']
         && data.banner_tone in ['info', 'promo', 'warning']
         && isOptionalString(data, 'banner_updated_at', 40)

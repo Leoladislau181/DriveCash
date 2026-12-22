@@ -1,10 +1,13 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Megaphone, Sparkles, X } from 'lucide-react';
 import { BannerTone } from '@/types';
+import { isSafeBannerImageUrl, isSafeBannerLinkUrl } from '@/lib/appSettings';
 
 interface AnnouncementBannerProps {
   title?: string;
   message?: string;
+  imageUrl?: string;
+  linkUrl?: string;
   tone: BannerTone;
   onDismiss?: () => void;
   className?: string;
@@ -50,37 +53,128 @@ const TONE_STYLES: Record<
 export function AnnouncementBanner({
   title,
   message,
+  imageUrl,
+  linkUrl,
   tone,
   onDismiss,
   className = '',
 }: AnnouncementBannerProps) {
   const style = TONE_STYLES[tone] || TONE_STYLES.info;
   const Icon = style.Icon;
+  const [imgFailed, setImgFailed] = useState(false);
 
-  if (!title?.trim() && !message?.trim()) return null;
+  const trimmedTitle = title?.trim() || '';
+  const trimmedMessage = message?.trim() || '';
+  const trimmedImage = imageUrl?.trim() || '';
+  const safeImageUrl = !imgFailed && isSafeBannerImageUrl(trimmedImage) ? trimmedImage : '';
+  const safeLinkUrl = isSafeBannerLinkUrl(linkUrl) ? (linkUrl ?? '').trim() : '';
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [trimmedImage]);
+
+  if (!trimmedTitle && !trimmedMessage && !safeImageUrl) return null;
+
+  const handleDismissClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onDismiss?.();
+  };
+
+  if (safeImageUrl) {
+    const content = (
+      <>
+        <img
+          src={safeImageUrl}
+          alt={trimmedTitle || trimmedMessage || 'Aviso do aplicativo'}
+          onError={() => setImgFailed(true)}
+          className="w-full max-h-36 sm:max-h-48 object-cover block"
+        />
+        {(trimmedTitle || trimmedMessage) && (
+          <div className="px-3.5 py-2.5 text-sm leading-snug pr-10">
+            {trimmedTitle && <p className={`font-bold ${style.title}`}>{title}</p>}
+            {trimmedMessage && (
+              <p
+                className={`${trimmedTitle ? 'mt-0.5 text-xs sm:text-sm' : ''} whitespace-pre-line ${style.message}`}
+              >
+                {message}
+              </p>
+            )}
+          </div>
+        )}
+      </>
+    );
+
+    return (
+      <div
+        role="status"
+        className={`relative rounded-2xl border overflow-hidden shadow-xs ${style.wrapper} ${className}`}
+      >
+        {safeLinkUrl ? (
+          <a
+            href={safeLinkUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block cursor-pointer transition-opacity hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+          >
+            {content}
+          </a>
+        ) : (
+          <div>{content}</div>
+        )}
+        {onDismiss && (
+          <button
+            type="button"
+            onClick={handleDismissClick}
+            aria-label="Fechar aviso"
+            className="absolute top-2 right-2 z-10 p-1.5 rounded-full bg-black/55 hover:bg-black/75 text-white transition-colors cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const textStripContent = (
+    <>
+      <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${style.iconBox}`}>
+        <Icon className="h-4 w-4" />
+      </div>
+      <div className="flex-1 min-w-0 text-sm leading-snug">
+        {trimmedTitle && <p className={`font-bold ${style.title}`}>{title}</p>}
+        {trimmedMessage && (
+          <p className={`${trimmedTitle ? 'mt-0.5 text-xs sm:text-sm' : ''} whitespace-pre-line ${style.message}`}>
+            {message}
+          </p>
+        )}
+      </div>
+    </>
+  );
 
   return (
     <div
       role="status"
       className={`rounded-2xl border px-4 py-3 flex items-start gap-3 shadow-xs ${style.wrapper} ${className}`}
     >
-      <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${style.iconBox}`}>
-        <Icon className="h-4 w-4" />
-      </div>
-      <div className="flex-1 min-w-0 text-sm leading-snug">
-        {title?.trim() && <p className={`font-bold ${style.title}`}>{title}</p>}
-        {message?.trim() && (
-          <p className={`${title?.trim() ? 'mt-0.5 text-xs sm:text-sm' : ''} whitespace-pre-line ${style.message}`}>
-            {message}
-          </p>
-        )}
-      </div>
+      {safeLinkUrl ? (
+        <a
+          href={safeLinkUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex flex-1 min-w-0 items-start gap-3 cursor-pointer hover:opacity-90 transition-opacity focus:outline-none focus-visible:underline"
+        >
+          {textStripContent}
+        </a>
+      ) : (
+        <div className="flex flex-1 min-w-0 items-start gap-3">{textStripContent}</div>
+      )}
       {onDismiss && (
         <button
           type="button"
-          onClick={onDismiss}
+          onClick={handleDismissClick}
           aria-label="Fechar aviso"
-          className={`p-1.5 rounded-lg shrink-0 transition-colors ${style.close}`}
+          className={`p-1.5 rounded-lg shrink-0 transition-colors cursor-pointer ${style.close}`}
         >
           <X className="h-4 w-4" />
         </button>
