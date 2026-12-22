@@ -33,6 +33,7 @@ import {
   type CalcMode,
 } from '@/lib/calculatorGoal';
 import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
+import { isPlannedLancamento } from '@/lib/plannedTransactions';
 
 type SimulatedFlexFuel = 'gasolina' | 'etanol';
 
@@ -1184,8 +1185,9 @@ export function CalculadoraGanhos({
 
               if (isNaN(goalStart.getTime()) || isNaN(goalEnd.getTime())) return null;
 
-              // Filter transactions for this vehicle in the specific goal period
+              // Filter realized transactions for this vehicle in the specific goal period
               const periodTransactions = lancamentos.filter(l => {
+                if (isPlannedLancamento(l)) return false;
                 if (!l.data) return false;
                 try {
                   const lDate = new Date(l.data + 'T12:00:00');
@@ -1218,9 +1220,22 @@ export function CalculadoraGanhos({
 
               const realOtherExpenses = periodTransactions.filter(l => {
                 if (l.tipo !== 'despesa') return false;
-                if (l.planned_source === 'vehicle_insurance') return false;
+                if (
+                  l.planned_source === 'vehicle_insurance' ||
+                  l.planned_source === 'vehicle_financing' ||
+                  l.planned_source === 'vehicle_rental'
+                ) return false;
                 const catName = l.categorias?.nome?.toLowerCase() || '';
-                return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina') || catName.includes('seguro'));
+                return !(
+                  isEnergyExpenseCategoryName(l.categorias?.nome) ||
+                  catName.includes('alug') ||
+                  catName.includes('rent') ||
+                  catName.includes('parcela') ||
+                  catName.includes('financiamento') ||
+                  catName.includes('manuten') ||
+                  catName.includes('oficina') ||
+                  catName.includes('seguro')
+                );
               }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
               const realTotalCost = realFuelCost + realMaintCost + periodFixedCost + realOtherExpenses;
@@ -1497,6 +1512,7 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
   if (isNaN(goalStart.getTime()) || isNaN(goalEnd.getTime())) return null;
 
   const periodTransactions = lancamentos.filter(l => {
+    if (isPlannedLancamento(l)) return false;
     if (!l.data) return false;
     try {
       const lDate = new Date(l.data + 'T12:00:00');
@@ -1515,9 +1531,22 @@ function GoalComparativeCard({ goal, lancamentos, onDelete, isExpanded, onToggle
   const trackingCosts = resolveGoalSnapshotTrackingCosts(goal, vehicle);
   const realOtherExpenses = periodTransactions.filter(l => {
     if (l.tipo !== 'despesa') return false;
-    if (l.planned_source === 'vehicle_insurance') return false;
+    if (
+      l.planned_source === 'vehicle_insurance' ||
+      l.planned_source === 'vehicle_financing' ||
+      l.planned_source === 'vehicle_rental'
+    ) return false;
     const catName = l.categorias?.nome?.toLowerCase() || '';
-    return !(isEnergyExpenseCategoryName(l.categorias?.nome) || catName.includes('alug') || catName.includes('rent') || catName.includes('manuten') || catName.includes('oficina') || catName.includes('seguro'));
+    return !(
+      isEnergyExpenseCategoryName(l.categorias?.nome) ||
+      catName.includes('alug') ||
+      catName.includes('rent') ||
+      catName.includes('parcela') ||
+      catName.includes('financiamento') ||
+      catName.includes('manuten') ||
+      catName.includes('oficina') ||
+      catName.includes('seguro')
+    );
   }).reduce((acc, l) => acc + Number(l.valor || 0), 0);
 
   const realTotalCost = (realKM * trackingCosts.fuelCostPerKm) + (realKM * trackingCosts.maintenanceReservePerKm) + trackingCosts.periodFixedCost + realOtherExpenses;

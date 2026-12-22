@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Categoria, Lancamento, Vehicle } from '@/types';
 import {
+  buildVehiclePlannedSyncPlan,
   calculateBalanceBreakdown,
   generateMissingPlannedVehicleEntries,
   getFinancingInstallmentAdjustment,
@@ -14,6 +15,7 @@ import {
   shouldIncrementPaidInstallmentOnConfirm,
   suggestStatusForDate,
 } from './plannedTransactions';
+import { calculatePeriodCostBreakdown } from './vehicleCostBreakdown';
 
 const categorias: Categoria[] = [
   {
@@ -305,5 +307,385 @@ describe('plannedTransactions', () => {
         [vehicleAt13],
       ),
     ).toBeNull();
+  });
+
+  it('generates next remaining installment after confirming one without skipping or duplicating', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-next',
+      user_id: 'u1',
+      name: 'Onix Financiado',
+      plate: 'ONX-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 1000,
+      installment_value: 1500,
+      installments_total: 12,
+      installments_paid: 10,
+      payment_due_day: 25,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const existingConfirmed: Lancamento[] = [
+      {
+        id: 'plan_fin_v-fin-next_2026-12-25',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-next',
+        valor: 1500,
+        data: '2026-12-25',
+        observacao: 'Parcela 11/12 - Onix Financiado',
+        status: 'realized',
+        planned_source: 'vehicle_financing',
+        planned_key: 'financing_v-fin-next_2026-12-25',
+        created_at: '2026-12-19T00:00:00Z',
+      },
+    ];
+
+    const updatedVehicle: Vehicle = { ...financed, installments_paid: 11 };
+    const nextDrafts = generateMissingPlannedVehicleEntries({
+      userId: 'u1',
+      vehicles: [updatedVehicle],
+      categorias,
+      existingLancamentos: existingConfirmed,
+      todayStr: '2026-12-19',
+      monthsAhead: 3,
+    });
+
+    expect(nextDrafts).toHaveLength(1);
+    expect(nextDrafts[0].payload.data).toBe('2027-01-25');
+    expect(nextDrafts[0].payload.observacao).toContain('Parcela 12/12');
+  });
+
+  it('prevents duplicating monthly financing or rental entries when a manual or imported entry exists in the same month on another day', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-dedup',
+      user_id: 'u1',
+      name: 'Polo',
+      plate: 'POL-1111',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 1000,
+      installment_value: 1100,
+      installments_total: 24,
+      installments_paid: 5,
+      payment_due_day: 25,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const rentedMonthly: Vehicle = {
+      id: 'v-rent-dedup',
+      user_id: 'u1',
+      name: 'Argo Alugado',
+      plate: 'ARG-2222',
+      type: 'rented',
+      ownership_type: 'rented',
+      status: 'active',
+      initial_odometer: 5000,
+      contract_value: 2400,
+      rental_billing_period: 'monthly',
+      rental_due_day: 20,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const manualAndImported: Lancamento[] = [
+      {
+        id: 'manual-dec-fin',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-dedup',
+        valor: 1100,
+        data: '2026-12-08',
+        observacao: 'Importado banco',
+        status: 'realized',
+        planned_source: 'manual',
+        created_at: '2026-12-08T10:00:00Z',
+      },
+      {
+        id: 'manual-dec-rent',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-aluguel',
+        vehicle_id: 'v-rent-dedup',
+        valor: 2400,
+        data: '2026-12-05',
+        observacao: 'Pago adiantado',
+        status: 'realized',
+        planned_source: 'manual',
+        created_at: '2026-12-05T10:00:00Z',
+      },
+    ];
+
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: 'u1',
+      vehicles: [financed, rentedMonthly],
+      categorias,
+      existingLancamentos: manualAndImported,
+      todayStr: '2026-12-01',
+      monthsAhead: 3,
+    });
+
+    const finDrafts = drafts.filter((d) => d.payload.planned_source === 'vehicle_financing');
+    const rentDrafts = drafts.filter((d) => d.payload.planned_source === 'vehicle_rental');
+
+    expect(finDrafts.some((d) => d.payload.data.startsWith('2026-12'))).toBe(false);
+    expect(finDrafts.map((d) => d.payload.data)).toEqual(['2027-01-25', '2027-02-25']);
+
+    expect(rentDrafts.some((d) => d.payload.data.startsWith('2026-12'))).toBe(false);
+    expect(rentDrafts.map((d) => d.payload.data)).toEqual(['2027-01-20', '2027-02-20']);
+  });
+
+  it('respects rented contract_start_date and contract_end_date and generates nothing when expired or deactivated', () => {
+    const activeInWindow: Vehicle = {
+      id: 'v-rent-window',
+      user_id: 'u1',
+      name: 'Mobi',
+      plate: 'MOB-3333',
+      type: 'rented',
+      ownership_type: 'rented',
+      status: 'active',
+      initial_odometer: 0,
+      contract_value: 2000,
+      rental_billing_period: 'monthly',
+      rental_due_day: 10,
+      contract_start_date: '2027-01-01',
+      contract_end_date: '2027-02-15',
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const expired: Vehicle = {
+      ...activeInWindow,
+      id: 'v-rent-expired',
+      contract_start_date: '2026-01-01',
+      contract_end_date: '2026-11-30',
+    };
+    const deactivated: Vehicle = {
+      ...activeInWindow,
+      id: 'v-rent-off',
+      status: 'deactivated',
+    };
+
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: 'u1',
+      vehicles: [activeInWindow, expired, deactivated],
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-19',
+      monthsAhead: 3,
+    });
+
+    expect(drafts.map((d) => d.payload.data)).toEqual(['2027-01-10', '2027-02-10']);
+    expect(drafts.every((d) => d.payload.vehicle_id === 'v-rent-window')).toBe(true);
+  });
+
+  it('updates future planned entries in place on edit, keeps realized untouched, removes extras when deactivated or paid off, and is idempotent', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-edit',
+      user_id: 'u1',
+      name: 'HB20',
+      plate: 'FIN-5555',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 5000,
+      installment_value: 1200,
+      installments_total: 12,
+      installments_paid: 9,
+      payment_due_day: 25,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const existing: Lancamento[] = [
+      {
+        id: 'real-nov',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-edit',
+        valor: 1200,
+        data: '2026-11-25',
+        observacao: 'Parcela 9/12 - HB20',
+        status: 'realized',
+        planned_source: 'vehicle_financing',
+        planned_key: 'financing_v-fin-edit_2026-11-25',
+        created_at: '2026-11-01T00:00:00Z',
+      },
+      {
+        id: 'plan_fin_v-fin-edit_2026-12-25',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-edit',
+        valor: 1200,
+        data: '2026-12-25',
+        observacao: 'Parcela 10/12 - HB20',
+        status: 'planned',
+        planned_source: 'vehicle_financing',
+        planned_key: 'financing_v-fin-edit_2026-12-25',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'plan_fin_v-fin-edit_2027-01-25',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-edit',
+        valor: 1200,
+        data: '2027-01-25',
+        observacao: 'Parcela 11/12 - HB20',
+        status: 'planned',
+        planned_source: 'vehicle_financing',
+        planned_key: 'financing_v-fin-edit_2027-01-25',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'plan_fin_v-fin-edit_2027-02-25',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-edit',
+        valor: 1200,
+        data: '2027-02-25',
+        observacao: 'Parcela 12/12 - HB20',
+        status: 'planned',
+        planned_source: 'vehicle_financing',
+        planned_key: 'financing_v-fin-edit_2027-02-25',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    // Edit installment value (1200 -> 1350), due day (25 -> 28), and paid count (9 -> 10 -> only 2 remaining)
+    const edited: Vehicle = {
+      ...financed,
+      installment_value: 1350,
+      payment_due_day: 28,
+      installments_paid: 10,
+    };
+
+    const plan = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: edited,
+      categorias,
+      existingLancamentos: existing,
+      todayStr: '2026-12-19',
+      monthsAhead: 3,
+    });
+
+    expect(plan.toCreate).toEqual([]);
+    expect(plan.toUpdate).toHaveLength(2);
+    expect(plan.toUpdate[0]).toEqual({
+      id: 'plan_fin_v-fin-edit_2026-12-25',
+      updates: {
+        valor: 1350,
+        data: '2026-12-28',
+        observacao: 'Parcela 11/12 - HB20',
+        categoria_id: 'cat-parcela',
+      },
+    });
+    expect(plan.toUpdate[1]).toEqual({
+      id: 'plan_fin_v-fin-edit_2027-01-25',
+      updates: {
+        valor: 1350,
+        data: '2027-01-28',
+        observacao: 'Parcela 12/12 - HB20',
+        categoria_id: 'cat-parcela',
+      },
+    });
+    expect(plan.toDeleteIds).toEqual(['plan_fin_v-fin-edit_2027-02-25']);
+
+    // Applying the plan and re-running must be strictly idempotent
+    const afterApply: Lancamento[] = existing
+      .filter((i) => !plan.toDeleteIds.includes(i.id))
+      .map((i) => {
+        const u = plan.toUpdate.find((up) => up.id === i.id);
+        return u ? { ...i, ...u.updates } : i;
+      });
+
+    const secondPlan = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: edited,
+      categorias,
+      existingLancamentos: afterApply,
+      todayStr: '2026-12-19',
+      monthsAhead: 3,
+    });
+    expect(secondPlan).toEqual({ toCreate: [], toUpdate: [], toDeleteIds: [] });
+
+    // Deactivating removes future planned entries only (never realized)
+    const deactivatePlan = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: { ...edited, status: 'deactivated' },
+      categorias,
+      existingLancamentos: afterApply,
+      todayStr: '2026-12-19',
+      monthsAhead: 3,
+    });
+    expect(deactivatePlan.toCreate).toEqual([]);
+    expect(deactivatePlan.toUpdate).toEqual([]);
+    expect(deactivatePlan.toDeleteIds).toEqual([
+      'plan_fin_v-fin-edit_2026-12-25',
+      'plan_fin_v-fin-edit_2027-01-25',
+    ]);
+  });
+
+  it('feeds custo de ter only after planned installment/rental is confirmed realized without double counting', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-cost',
+      user_id: 'u1',
+      name: 'HB20',
+      plate: 'FIN-9999',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 1000,
+      installment_value: 1200,
+      installments_total: 36,
+      installments_paid: 5,
+      payment_due_day: 25,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: 'u1',
+      vehicles: [financed],
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-19',
+      monthsAhead: 3,
+    });
+
+    const entries: Lancamento[] = drafts.map((d) => ({
+      id: d.docId,
+      ...d.payload,
+      categorias: categorias[1],
+      created_at: '2026-12-19T00:00:00Z',
+    }));
+
+    const decEntries = entries.filter((e) => e.data.startsWith('2026-12'));
+    const beforeConfirm = calculatePeriodCostBreakdown({
+      periodLancamentos: decEntries,
+      allLancamentos: entries,
+      vehicles: [financed],
+      categorias,
+      todayStr: '2026-12-19',
+    });
+    expect(beforeConfirm.parcelaRealizada).toBe(0);
+    expect(beforeConfirm.custoDeTerRealizado).toBe(0);
+    expect(beforeConfirm.byVehicle['v-fin-cost'].nextPlannedInstallmentDate).toBe('2026-12-25');
+
+    // Confirming December installment moves it into realized custo de ter
+    const afterEntries = decEntries.map((e) => ({ ...e, status: 'realized' as const }));
+    const afterConfirm = calculatePeriodCostBreakdown({
+      periodLancamentos: afterEntries,
+      allLancamentos: afterEntries,
+      vehicles: [financed],
+      categorias,
+      todayStr: '2026-12-19',
+    });
+    expect(afterConfirm.parcelaRealizada).toBe(1200);
+    expect(afterConfirm.custoDeTerRealizado).toBe(1200);
+    expect(afterConfirm.custoDeRodar).toBe(0);
   });
 });

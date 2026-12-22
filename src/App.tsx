@@ -11,8 +11,15 @@ import {
   updateOfflineUserInSnapshot,
 } from '@/lib/offlineStore';
 import { performSafeSignOut, syncOfflineQueue } from '@/lib/offlineSync';
-import { generateMissingPlannedVehicleEntries } from '@/lib/plannedTransactions';
-import { generateMissingPlannedInsuranceEntries } from '@/lib/vehicleInsurance';
+import {
+  findRentalCategory,
+  findVehicleInstallmentCategory,
+  generateMissingPlannedVehicleEntries,
+} from '@/lib/plannedTransactions';
+import {
+  findInsuranceCategory,
+  generateMissingPlannedInsuranceEntries,
+} from '@/lib/vehicleInsurance';
 import { User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
 import { getLegalPageKindFromPath, LEGAL_NAVIGATE_EVENT, navigateToPath } from '@/lib/legal';
@@ -434,7 +441,8 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       )
       .sort()
       .join('|');
-    const runKey = `${user.id}__${todayStr}__${vehiclesSig}__${insurancesSig}`;
+    const catsSig = `${findRentalCategory(categorias)?.id || ''}:${findVehicleInstallmentCategory(categorias)?.id || ''}:${findInsuranceCategory(categorias)?.id || ''}`;
+    const runKey = `${user.id}__${todayStr}__${catsSig}__${vehiclesSig}__${insurancesSig}`;
     if (plannedGenKeyRef.current === runKey) return;
     plannedGenKeyRef.current = runKey;
 

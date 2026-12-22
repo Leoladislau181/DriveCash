@@ -29,14 +29,18 @@ import {
 } from '@/lib/vehicleOwnership';
 import { calculateCompoundDepreciationProjection } from '@/lib/vehicleCostBreakdown';
 import { DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
-import { Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType, VehicleInsurance } from '@/types';
-import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { Categoria, Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType, VehicleInsurance } from '@/types';
+import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { docToCategoria, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
 import {
-  generateMissingPlannedVehicleEntries,
+  buildVehiclePlannedSyncPlan,
+  findRentalCategory,
+  findVehicleInstallmentCategory,
   getFuturePlannedLancamentosForVehicle,
   isPlannedLancamento,
+  VEHICLE_INSTALLMENT_CATEGORY_NAME,
+  VEHICLE_RENTAL_CATEGORY_NAME,
 } from '@/lib/plannedTransactions';
 import { getActiveInsuranceForVehicle } from '@/lib/vehicleInsurance';
 import { Edit2, Trash2, Car, Bike, Truck, RefreshCw, Plus, ChevronDown, ChevronUp, Wrench, Lock, X, ArrowLeft, Zap, Shield } from 'lucide-react';
@@ -49,6 +53,7 @@ import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface VeiculosProps {
   vehicles: Vehicle[];
+  categorias?: Categoria[];
   lancamentos: Lancamento[];
   manutencoes: Manutencao[];
   workShifts: WorkShift[];
@@ -63,7 +68,7 @@ interface VeiculosProps {
   onForceOpenReset?: () => void;
 }
 
-export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insurances = [], onOpenInsuranceForVehicle, refetch, user, onBackToConfig, onBackToHome, isEmbedded = false, forceOpenAdd = false, onForceOpenReset }: VeiculosProps) {
+export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, workShifts, insurances = [], onOpenInsuranceForVehicle, refetch, user, onBackToConfig, onBackToHome, isEmbedded = false, forceOpenAdd = false, onForceOpenReset }: VeiculosProps) {
   const { preferences } = useFeatures();
   const [name, setName] = useState('');
   const [plate, setPlate] = useState('');
@@ -307,6 +312,186 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
         rental_company: trimmedRentalCompany ? truncateString(trimmedRentalCompany, 100) : null,
       });
 
+      const resolveCatsWithEnsure = async (targetOwnership: VehicleOwnershipType): Promise<{
+        catsForPlan: Categoria[];
+        createdCategory?: Categoria;
+      }> => {
+        let userCats = categorias;
+        if (userCats.length === 0) {
+          const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(200)));
+          userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
+        }
+
+        if (targetOwnership !== 'financed' && targetOwnership !== 'rented') {
+          return { catsForPlan: userCats };
+        }
+
+        const existingTarget =
+          targetOwnership === 'financed'
+            ? findVehicleInstallmentCategory(userCats)
+            : findRentalCategory(userCats);
+        if (existingTarget) {
+          return { catsForPlan: userCats };
+        }
+
+        const slug = targetOwnership === 'financed' ? 'parcela_veiculo' : 'aluguel';
+        const nome =
+          targetOwnership === 'financed'
+            ? VEHICLE_INSTALLMENT_CATEGORY_NAME
+            : VEHICLE_RENTAL_CATEGORY_NAME;
+        const isDeductible = targetOwnership === 'rented';
+        const docId = `${user.id}_default_${slug}`;
+        const nowTs = serverTimestamp();
+        const nowIso = new Date().toISOString();
+
+        // Persist category before batch-creating lancamentos so Firestore Rules get() passes.
+        await setDoc(doc(db, 'categorias', docId), {
+          user_id: user.id,
+          nome,
+          tipo: 'despesa',
+          is_system_default: true,
+          is_deductible: isDeductible,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        });
+
+        const createdCategory: Categoria = {
+          id: docId,
+          user_id: user.id,
+          nome,
+          tipo: 'despesa',
+          is_system_default: true,
+          is_deductible: isDeductible,
+          created_at: nowIso,
+        };
+        return {
+          catsForPlan: [...userCats, createdCategory],
+          createdCategory,
+        };
+      };
+
+      const syncPlannedForVehicle = async (
+        vehicleRecord: Vehicle,
+        mode: 'create' | 'edit',
+      ): Promise<{
+        warning: string;
+        createdCategory?: Categoria;
+        upsertedLancamentos: Lancamento[];
+        deletedLancamentoIds: string[];
+      }> => {
+        const upsertedLancamentos: Lancamento[] = [];
+        let deletedLancamentoIds: string[] = [];
+        let createdCategory: Categoria | undefined;
+        try {
+          const targetOwnership = resolveVehicleOwnershipType(vehicleRecord);
+          const shouldEnsureCategory =
+            (!vehicleRecord.status || vehicleRecord.status === 'active') &&
+            (targetOwnership === 'financed' || targetOwnership === 'rented');
+
+          const catResult = shouldEnsureCategory
+            ? await resolveCatsWithEnsure(targetOwnership)
+            : { catsForPlan: categorias };
+          createdCategory = catResult.createdCategory;
+
+          const todayStr = format(new Date(), 'yyyy-MM-dd');
+          const syncPlan = buildVehiclePlannedSyncPlan({
+            userId: user.id,
+            vehicle: vehicleRecord,
+            categorias: catResult.catsForPlan,
+            existingLancamentos: lancamentos,
+            todayStr,
+            monthsAhead: 3,
+          });
+
+          if (
+            syncPlan.toCreate.length === 0 &&
+            syncPlan.toUpdate.length === 0 &&
+            syncPlan.toDeleteIds.length === 0
+          ) {
+            return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
+          }
+
+          const plannedBatch = writeBatch(db);
+          const nowTs = serverTimestamp();
+          const nowIso = new Date().toISOString();
+          const existingById = new Map(lancamentos.map((l) => [l.id, l]));
+
+          syncPlan.toCreate.forEach(({ docId, payload: draftPayload }) => {
+            const sanitizedDraft = sanitizeLancamentoInput(draftPayload);
+            plannedBatch.set(doc(db, 'lancamentos', docId), {
+              ...sanitizedDraft,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+            });
+            upsertedLancamentos.push({
+              id: docId,
+              ...sanitizedDraft,
+              created_at: nowIso,
+            } as Lancamento);
+          });
+
+          syncPlan.toUpdate.forEach(({ id, updates }) => {
+            plannedBatch.update(doc(db, 'lancamentos', id), {
+              ...updates,
+              updatedAt: nowTs,
+            });
+            const prev = existingById.get(id);
+            if (prev) {
+              upsertedLancamentos.push({
+                ...prev,
+                ...updates,
+              });
+            }
+          });
+
+          syncPlan.toDeleteIds.forEach((id) => {
+            plannedBatch.delete(doc(db, 'lancamentos', id));
+          });
+          deletedLancamentoIds = syncPlan.toDeleteIds;
+
+          await plannedBatch.commit();
+          return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
+        } catch (err) {
+          return {
+            warning:
+              mode === 'create'
+                ? `Veículo salvo, mas não foi possível gerar o lançamento previsto automaticamente: ${extractReadableError(err, 'erro ao gravar lançamento previsto.')}`
+                : `Veículo salvo, mas não foi possível atualizar os lançamentos previstos automaticamente: ${extractReadableError(err, 'erro ao gravar lançamentos previstos.')}`,
+            createdCategory,
+            upsertedLancamentos: [],
+            deletedLancamentoIds: [],
+          };
+        }
+      };
+
+      const dispatchPlannedPatches = (result: {
+        createdCategory?: Categoria;
+        upsertedLancamentos: Lancamento[];
+        deletedLancamentoIds: string[];
+      }) => {
+        if (result.createdCategory) {
+          notifyFinancePatch(user.id, {
+            collection: 'categorias',
+            op: 'upsert',
+            item: result.createdCategory,
+          });
+        }
+        if (result.deletedLancamentoIds.length > 0) {
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'deleteMany',
+            ids: result.deletedLancamentoIds,
+          });
+        }
+        if (result.upsertedLancamentos.length > 0) {
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'upsertMany',
+            items: result.upsertedLancamentos,
+          });
+        }
+      };
+
       if (editingId) {
         try {
           await updateDoc(doc(db, 'vehicles', editingId), {
@@ -317,17 +502,31 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
           handleFirestoreError(err, OperationType.UPDATE, `vehicles/${editingId}`);
         }
         const existingVeh = vehicles.find((v) => v.id === editingId);
+        const updatedVehicleRecord = {
+          ...(existingVeh || ({ id: editingId, user_id: user.id } as Vehicle)),
+          ...vehiclePayload,
+          id: editingId,
+          user_id: user.id,
+          created_at: existingVeh?.created_at || new Date().toISOString(),
+        } as Vehicle;
+
+        const syncResult = await syncPlannedForVehicle(updatedVehicleRecord, 'edit');
+
         notifyFinancePatch(user.id, {
           collection: 'vehicles',
           op: 'upsert',
-          item: {
-            ...(existingVeh || ({ id: editingId, user_id: user.id } as Vehicle)),
-            ...vehiclePayload,
-            id: editingId,
-            user_id: user.id,
-            created_at: existingVeh?.created_at || new Date().toISOString(),
-          } as Vehicle,
+          item: updatedVehicleRecord,
         });
+        dispatchPlannedPatches(syncResult);
+
+        resetForm();
+        setIsFormOpen(false);
+        showAppToast('Veículo atualizado!');
+        refetch();
+        if (syncResult.warning) {
+          setErrorMsg(syncResult.warning);
+        }
+        return;
       } else {
         let newVehicleId = '';
         try {
@@ -352,56 +551,20 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
           : null;
 
         let postSaveWarning = '';
-        const createdPlannedLancamentos: Lancamento[] = [];
-        if ((ownershipType === 'rented' || ownershipType === 'financed') && newVehicleRecord) {
-          try {
-            const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
-            const userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
-            const drafts = generateMissingPlannedVehicleEntries({
-              userId: user.id,
-              vehicles: [newVehicleRecord],
-              categorias: userCats,
-              existingLancamentos: lancamentos,
-              todayStr: format(new Date(), 'yyyy-MM-dd'),
-              onlyVehicleId: newVehicleId,
-              firstOnly: true,
-            });
-            if (drafts.length > 0) {
-              const plannedBatch = writeBatch(db);
-              const nowTs = serverTimestamp();
-              const nowIso = new Date().toISOString();
-              drafts.forEach(({ docId, payload: draftPayload }) => {
-                const sanitizedDraft = sanitizeLancamentoInput(draftPayload);
-                plannedBatch.set(doc(db, 'lancamentos', docId), {
-                  ...sanitizedDraft,
-                  createdAt: nowTs,
-                  updatedAt: nowTs,
-                });
-                createdPlannedLancamentos.push({
-                  id: docId,
-                  ...sanitizedDraft,
-                  created_at: nowIso,
-                } as Lancamento);
-              });
-              await plannedBatch.commit();
-            }
-          } catch (err) {
-            postSaveWarning = `Veículo salvo, mas não foi possível gerar o lançamento previsto automaticamente: ${extractReadableError(err, 'erro ao gravar lançamento previsto.')}`;
-          }
-        }
-
-        if (newVehicleRecord) {
+        if (newVehicleRecord && (ownershipType === 'rented' || ownershipType === 'financed') && status === 'active') {
+          const syncResult = await syncPlannedForVehicle(newVehicleRecord, 'create');
+          postSaveWarning = syncResult.warning;
           notifyFinancePatch(user.id, {
             collection: 'vehicles',
             op: 'upsert',
             item: newVehicleRecord,
           });
-        }
-        if (createdPlannedLancamentos.length > 0) {
+          dispatchPlannedPatches(syncResult);
+        } else if (newVehicleRecord) {
           notifyFinancePatch(user.id, {
-            collection: 'lancamentos',
-            op: 'upsertMany',
-            items: createdPlannedLancamentos,
+            collection: 'vehicles',
+            op: 'upsert',
+            item: newVehicleRecord,
           });
         }
 
@@ -418,11 +581,6 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
         }
         return;
       }
-
-      resetForm();
-      setIsFormOpen(false);
-      showAppToast('Veículo atualizado!');
-      refetch();
     } catch (err) {
       setErrorMsg(extractReadableError(err, 'Erro ao salvar veículo.'));
     } finally {

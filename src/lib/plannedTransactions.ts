@@ -312,11 +312,128 @@ function buildPlannedDocId(
   return truncateId(`${prefix}_${vehicleId}_${dateStr}`, 128);
 }
 
+function isRentalCategoryName(name: string | undefined | null): boolean {
+  const norm = normalizeText(name);
+  return norm === 'aluguel' || norm.includes('aluguel') || norm.includes('locacao') || norm === 'rent';
+}
+
+function isInstallmentCategoryName(name: string | undefined | null): boolean {
+  const norm = normalizeText(name);
+  return (
+    norm.includes('parcela do veiculo') ||
+    norm.includes('parcela veiculo') ||
+    norm.includes('parcela financiamento') ||
+    norm.includes('parcela do carro') ||
+    norm.includes('parcela da moto') ||
+    norm === 'parcela' ||
+    norm === 'parcelas' ||
+    norm === 'financiamento' ||
+    norm.includes('financiamento')
+  );
+}
+
+function isLancamentoMatchingSource(
+  item: Lancamento,
+  source: 'vehicle_rental' | 'vehicle_financing',
+  categoriasById: Map<string, Categoria>,
+  targetCategoryId?: string,
+): boolean {
+  if (item.tipo !== 'despesa') return false;
+  if (item.planned_source === source) return true;
+  if (targetCategoryId && item.categoria_id === targetCategoryId) return true;
+  const catName = item.categorias?.nome ?? categoriasById.get(item.categoria_id)?.nome;
+  return source === 'vehicle_rental'
+    ? isRentalCategoryName(catName)
+    : isInstallmentCategoryName(catName);
+}
+
+export function isAutoPlannedForVehicle(
+  lancamento: Pick<Lancamento, 'id' | 'vehicle_id' | 'status' | 'planned_source' | 'planned_key'>,
+  vehicleId: string,
+  source?: 'vehicle_rental' | 'vehicle_financing',
+): boolean {
+  if (!vehicleId || lancamento.vehicle_id !== vehicleId) return false;
+  if (!isPlannedLancamento(lancamento)) return false;
+
+  const matchesFinancing =
+    lancamento.planned_source === 'vehicle_financing' &&
+    (Boolean(lancamento.planned_key?.startsWith(`financing_${vehicleId}_`)) ||
+      lancamento.id.startsWith(truncateId(`plan_fin_${vehicleId}_`, 128)));
+  const matchesRental =
+    lancamento.planned_source === 'vehicle_rental' &&
+    (Boolean(lancamento.planned_key?.startsWith(`rental_${vehicleId}_`)) ||
+      lancamento.id.startsWith(truncateId(`plan_rent_${vehicleId}_`, 128)));
+
+  if (source === 'vehicle_financing') return matchesFinancing;
+  if (source === 'vehicle_rental') return matchesRental;
+  return matchesFinancing || matchesRental;
+}
+
+function buildInstallmentObservation(
+  vehicleName: string,
+  installmentNumber: number,
+  total: number,
+): string {
+  return total > 0
+    ? `Parcela ${installmentNumber}/${total} - ${vehicleName}`
+    : `Parcela do financiamento - ${vehicleName}`;
+}
+
+function buildRentalObservation(vehicleName: string, isWeekly: boolean): string {
+  return `Aluguel ${isWeekly ? 'semanal' : 'mensal'} previsto - ${vehicleName}`;
+}
+
+function computeRentalDatesForVehicle(
+  vehicle: Vehicle,
+  today: Date,
+  defaultMaxDate: Date,
+  firstOnly: boolean,
+): { dates: string[]; isWeekly: boolean } {
+  const contractStart = parseDateSafe(vehicle.contract_start_date);
+  const contractEnd = parseDateSafe(vehicle.contract_end_date);
+  const effectiveMaxDate =
+    contractEnd && contractEnd < defaultMaxDate ? contractEnd : defaultMaxDate;
+
+  if (effectiveMaxDate < today) {
+    return { dates: [], isWeekly: vehicle.rental_billing_period === 'weekly' };
+  }
+
+  const isWeekly = vehicle.rental_billing_period === 'weekly';
+  let dates: string[] = [];
+
+  if (isWeekly) {
+    const anchor = contractStart || today;
+    const startFloor = contractStart && contractStart > today ? contractStart : today;
+    dates = getWeeklyOccurrences(anchor, startFloor, effectiveMaxDate);
+  } else {
+    const dueDay =
+      vehicle.rental_due_day && vehicle.rental_due_day >= 1 && vehicle.rental_due_day <= 31
+        ? vehicle.rental_due_day
+        : contractStart
+          ? contractStart.getDate()
+          : today.getDate();
+    dates = getMonthlyOccurrences(dueDay, today, effectiveMaxDate, contractStart);
+  }
+
+  if (firstOnly) {
+    if (dates.length === 0) {
+      const fallbackStart = contractStart && contractStart > today ? contractStart : today;
+      if (!contractEnd || fallbackStart <= contractEnd) {
+        dates = [formatDateSafe(fallbackStart)];
+      }
+    } else {
+      dates = [dates[0]];
+    }
+  }
+
+  return { dates, isWeekly };
+}
+
 /**
  * Generates idempotent upcoming planned entries for active rented and financed vehicles.
  * - Never generates entries with dates before todayStr.
  * - Caps horizon to monthsAhead (default: 3 months).
- * - Avoids duplicates against BOTH realized and planned existing entries.
+ * - Avoids duplicates against BOTH realized and planned existing entries (including manual/imported entries in the same month for monthly payments).
  */
 export function generateMissingPlannedVehicleEntries({
   userId,
@@ -336,17 +453,38 @@ export function generateMissingPlannedVehicleEntries({
 
   const rentalCategory = findRentalCategory(categorias);
   const installmentCategory = findVehicleInstallmentCategory(categorias);
+  const categoriasById = new Map<string, Categoria>(categorias.map((c) => [c.id, c]));
 
   const existingKeys = new Set<string>();
   const existingDocIds = new Set<string>();
   const existingVehicleCatDate = new Set<string>();
+  const existingRentalDates = new Set<string>();
+  const existingRentalMonths = new Set<string>();
+  const existingInstallmentRealizedMonths = new Set<string>();
+  const existingInstallmentPlannedMonths = new Set<string>();
 
   for (const item of existingLancamentos) {
     if (item.id) existingDocIds.add(item.id);
     if (item.planned_key) existingKeys.add(item.planned_key);
     const d = (item.data || '').slice(0, 10);
+    const ym = d.slice(0, 7);
     if (item.vehicle_id && item.categoria_id && d) {
       existingVehicleCatDate.add(`${item.vehicle_id}__${item.categoria_id}__${d}`);
+    }
+    if (item.vehicle_id && d) {
+      if (isLancamentoMatchingSource(item, 'vehicle_rental', categoriasById, rentalCategory?.id)) {
+        existingRentalDates.add(`${item.vehicle_id}__${d}`);
+        if (ym.length === 7) existingRentalMonths.add(`${item.vehicle_id}__${ym}`);
+      }
+      if (isLancamentoMatchingSource(item, 'vehicle_financing', categoriasById, installmentCategory?.id)) {
+        if (ym.length === 7) {
+          if (isPlannedLancamento(item)) {
+            existingInstallmentPlannedMonths.add(`${item.vehicle_id}__${ym}`);
+          } else {
+            existingInstallmentRealizedMonths.add(`${item.vehicle_id}__${ym}`);
+          }
+        }
+      }
     }
   }
 
@@ -363,50 +501,28 @@ export function generateMissingPlannedVehicleEntries({
       const value = Number(vehicle.contract_value) || 0;
       if (value <= 0 || !rentalCategory) continue;
 
-      const contractStart = parseDateSafe(vehicle.contract_start_date);
-      const contractEnd = parseDateSafe(vehicle.contract_end_date);
-      const effectiveMaxDate =
-        contractEnd && contractEnd < defaultMaxDate ? contractEnd : defaultMaxDate;
-
-      if (effectiveMaxDate < today) continue;
-
-      const isWeekly = vehicle.rental_billing_period === 'weekly';
-      let dates: string[] = [];
-
-      if (isWeekly) {
-        const anchor = contractStart || today;
-        const startFloor = contractStart && contractStart > today ? contractStart : today;
-        dates = getWeeklyOccurrences(anchor, startFloor, effectiveMaxDate);
-      } else {
-        const dueDay =
-          vehicle.rental_due_day && vehicle.rental_due_day >= 1 && vehicle.rental_due_day <= 31
-            ? vehicle.rental_due_day
-            : contractStart
-              ? contractStart.getDate()
-              : today.getDate();
-        dates = getMonthlyOccurrences(dueDay, today, effectiveMaxDate, contractStart);
-      }
-
-      if (firstOnly) {
-        if (dates.length === 0) {
-          // Ensure a newly created rented vehicle always has its first due date as planned
-          // on or after today if contractEnd allows.
-          dates = [formatDateSafe(contractStart && contractStart > today ? contractStart : today)];
-        } else {
-          dates = [dates[0]];
-        }
-      }
+      const { dates, isWeekly } = computeRentalDatesForVehicle(
+        vehicle,
+        today,
+        defaultMaxDate,
+        firstOnly,
+      );
 
       for (const dateStr of dates) {
         if (dateStr < todayStr) continue;
+        const ym = dateStr.slice(0, 7);
         const plannedKey = buildPlannedKey('vehicle_rental', vehicle.id, dateStr);
         const docId = buildPlannedDocId('vehicle_rental', vehicle.id, dateStr);
         const comboKey = `${vehicle.id}__${rentalCategory.id}__${dateStr}`;
+        const dateKey = `${vehicle.id}__${dateStr}`;
+        const monthKey = `${vehicle.id}__${ym}`;
 
         if (
           existingDocIds.has(docId) ||
           existingKeys.has(plannedKey) ||
-          existingVehicleCatDate.has(comboKey)
+          existingVehicleCatDate.has(comboKey) ||
+          existingRentalDates.has(dateKey) ||
+          (!isWeekly && existingRentalMonths.has(monthKey))
         ) {
           continue;
         }
@@ -414,8 +530,9 @@ export function generateMissingPlannedVehicleEntries({
         existingDocIds.add(docId);
         existingKeys.add(plannedKey);
         existingVehicleCatDate.add(comboKey);
+        existingRentalDates.add(dateKey);
+        if (!isWeekly) existingRentalMonths.add(monthKey);
 
-        const periodLabel = isWeekly ? 'semanal' : 'mensal';
         drafts.push({
           docId,
           payload: {
@@ -425,7 +542,7 @@ export function generateMissingPlannedVehicleEntries({
             vehicle_id: vehicle.id,
             valor: value,
             data: dateStr,
-            observacao: `Aluguel ${periodLabel} previsto - ${vehicle.name}`,
+            observacao: buildRentalObservation(vehicle.name, isWeekly),
             status: 'planned',
             planned_source: 'vehicle_rental',
             planned_key: plannedKey,
@@ -447,34 +564,43 @@ export function generateMissingPlannedVehicleEntries({
       let dates = getMonthlyOccurrences(dueDay, today, defaultMaxDate);
       if (firstOnly) {
         dates = dates.length > 0 ? [dates[0]] : [formatDateSafe(today)];
-      } else {
-        dates = dates.slice(0, remaining);
       }
 
-      let installmentOffset = 0;
+      let scheduledOffset = 0;
       for (const dateStr of dates) {
         if (dateStr < todayStr) continue;
-        if (installmentOffset >= remaining) break;
+        if (scheduledOffset >= remaining) break;
 
+        const ym = dateStr.slice(0, 7);
+        const monthKey = `${vehicle.id}__${ym}`;
         const plannedKey = buildPlannedKey('vehicle_financing', vehicle.id, dateStr);
         const docId = buildPlannedDocId('vehicle_financing', vehicle.id, dateStr);
         const comboKey = `${vehicle.id}__${installmentCategory.id}__${dateStr}`;
 
+        // A realized/manual entry already paid in this month prevents duplicate generation
+        // without consuming one of the remaining unpaid future installments.
+        if (existingInstallmentRealizedMonths.has(monthKey)) {
+          continue;
+        }
+
+        // An existing planned entry for this month occupies one of the remaining slots.
         if (
+          existingInstallmentPlannedMonths.has(monthKey) ||
           existingDocIds.has(docId) ||
           existingKeys.has(plannedKey) ||
           existingVehicleCatDate.has(comboKey)
         ) {
-          installmentOffset += 1;
+          scheduledOffset += 1;
           continue;
         }
 
-        const installmentNumber = paid + installmentOffset + 1;
-        installmentOffset += 1;
+        const installmentNumber = paid + scheduledOffset + 1;
+        scheduledOffset += 1;
 
         existingDocIds.add(docId);
         existingKeys.add(plannedKey);
         existingVehicleCatDate.add(comboKey);
+        existingInstallmentPlannedMonths.add(monthKey);
 
         drafts.push({
           docId,
@@ -485,10 +611,7 @@ export function generateMissingPlannedVehicleEntries({
             vehicle_id: vehicle.id,
             valor: value,
             data: dateStr,
-            observacao:
-              total > 0
-                ? `Parcela ${installmentNumber}/${total} - ${vehicle.name}`
-                : `Parcela do financiamento - ${vehicle.name}`,
+            observacao: buildInstallmentObservation(vehicle.name, installmentNumber, total),
             status: 'planned',
             planned_source: 'vehicle_financing',
             planned_key: plannedKey,
@@ -499,6 +622,150 @@ export function generateMissingPlannedVehicleEntries({
   }
 
   return drafts;
+}
+
+export interface VehiclePlannedSyncPlan {
+  toCreate: PlannedEntryDraft[];
+  toUpdate: Array<{
+    id: string;
+    updates: {
+      valor: number;
+      data: string;
+      observacao: string;
+      categoria_id: string;
+    };
+  }>;
+  toDeleteIds: string[];
+}
+
+/**
+ * Computes an idempotent create/update/delete plan for future auto-generated planned
+ * entries of a single vehicle (used on vehicle creation, edit, ownership change, or deactivation).
+ * Never modifies realized, manual, imported, insurance, or past entries.
+ */
+export function buildVehiclePlannedSyncPlan(params: {
+  userId: string;
+  vehicle: Vehicle;
+  categorias: Categoria[];
+  existingLancamentos: Lancamento[];
+  todayStr?: string;
+  monthsAhead?: number;
+}): VehiclePlannedSyncPlan {
+  const {
+    userId,
+    vehicle,
+    categorias,
+    existingLancamentos,
+    todayStr = getTodayDateString(),
+    monthsAhead = DEFAULT_PLANNED_HORIZON_MONTHS,
+  } = params;
+
+  const today = parseDateSafe(todayStr);
+  if (!userId || !vehicle?.id || !today) {
+    return { toCreate: [], toUpdate: [], toDeleteIds: [] };
+  }
+
+  const autoFutureFinancing = existingLancamentos
+    .filter(
+      (item) =>
+        isAutoPlannedForVehicle(item, vehicle.id, 'vehicle_financing') &&
+        (item.data || '').slice(0, 10) >= todayStr,
+    )
+    .sort((a, b) => (a.data || '').localeCompare(b.data || ''));
+
+  const autoFutureRental = existingLancamentos
+    .filter(
+      (item) =>
+        isAutoPlannedForVehicle(item, vehicle.id, 'vehicle_rental') &&
+        (item.data || '').slice(0, 10) >= todayStr,
+    )
+    .sort((a, b) => (a.data || '').localeCompare(b.data || ''));
+
+  const autoManagedIds = new Set<string>([
+    ...autoFutureFinancing.map((i) => i.id),
+    ...autoFutureRental.map((i) => i.id),
+  ]);
+
+  const nonManagedLancamentos = existingLancamentos.filter((i) => !autoManagedIds.has(i.id));
+
+  const ownership = resolveVehicleOwnershipType(vehicle);
+  const isActive = !vehicle.status || vehicle.status === 'active';
+
+  // Inactive or paid-off vehicles must never keep/generate future auto-planned financing/rental entries.
+  if (!isActive || ownership === 'paid_off') {
+    return {
+      toCreate: [],
+      toUpdate: [],
+      toDeleteIds: [...autoManagedIds],
+    };
+  }
+
+  const desiredDrafts = generateMissingPlannedVehicleEntries({
+    userId,
+    vehicles: [vehicle],
+    categorias,
+    existingLancamentos: nonManagedLancamentos,
+    todayStr,
+    monthsAhead,
+    onlyVehicleId: vehicle.id,
+  });
+
+  const targetSource = ownership === 'rented' ? 'vehicle_rental' : 'vehicle_financing';
+  const sameSourceExisting =
+    ownership === 'rented' ? autoFutureRental : autoFutureFinancing;
+  const otherSourceExisting =
+    ownership === 'rented' ? autoFutureFinancing : autoFutureRental;
+
+  const isWeeklyRental =
+    ownership === 'rented' && vehicle.rental_billing_period === 'weekly';
+
+  const toDeleteIds: string[] = otherSourceExisting.map((item) => item.id);
+  const toUpdate: VehiclePlannedSyncPlan['toUpdate'] = [];
+  const toCreate: PlannedEntryDraft[] = [];
+
+  const matchedExistingIds = new Set<string>();
+
+  for (const draft of desiredDrafts) {
+    const draftDate = draft.payload.data.slice(0, 10);
+    const draftYm = draftDate.slice(0, 7);
+
+    const match = sameSourceExisting.find((item) => {
+      if (matchedExistingIds.has(item.id)) return false;
+      const itemDate = (item.data || '').slice(0, 10);
+      return isWeeklyRental ? itemDate === draftDate : itemDate.slice(0, 7) === draftYm;
+    });
+
+    if (match) {
+      matchedExistingIds.add(match.id);
+      const changed =
+        Math.abs((Number(match.valor) || 0) - (Number(draft.payload.valor) || 0)) > 0.001 ||
+        (match.data || '').slice(0, 10) !== draftDate ||
+        (match.observacao || '') !== (draft.payload.observacao || '') ||
+        match.categoria_id !== draft.payload.categoria_id;
+
+      if (changed) {
+        toUpdate.push({
+          id: match.id,
+          updates: {
+            valor: draft.payload.valor,
+            data: draftDate,
+            observacao: draft.payload.observacao,
+            categoria_id: draft.payload.categoria_id,
+          },
+        });
+      }
+    } else if (draft.payload.planned_source === targetSource) {
+      toCreate.push(draft);
+    }
+  }
+
+  for (const item of sameSourceExisting) {
+    if (!matchedExistingIds.has(item.id)) {
+      toDeleteIds.push(item.id);
+    }
+  }
+
+  return { toCreate, toUpdate, toDeleteIds };
 }
 
 export function shouldIncrementPaidInstallmentOnConfirm(

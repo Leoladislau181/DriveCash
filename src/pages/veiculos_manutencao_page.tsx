@@ -163,6 +163,7 @@ export function VeiculosManutencaoPage({
               <Veiculos
                 user={user}
                 vehicles={vehicles}
+                categorias={categorias}
                 lancamentos={lancamentos}
                 manutencoes={manutencoes}
                 workShifts={workShifts}

@@ -8,9 +8,12 @@ import { resolveVehicleCostDefaults } from '@/lib/calculatorGoal';
 import type { Categoria, Lancamento, User, Vehicle, VehicleInsurance } from '@/types';
 
 const mockAddDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => ({ id: 'new-vehicle-id' }));
+const mockSetDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => {});
 const mockUpdateDoc = vi.fn(async (_ref: unknown, _data: Record<string, unknown>) => {});
 const mockGetDocs = vi.fn(async () => ({ docs: [] as Array<{ id: string; data: () => Record<string, unknown> }> }));
 const mockBatchSet = vi.fn();
+const mockBatchUpdate = vi.fn();
+const mockBatchDelete = vi.fn();
 const mockBatchCommit = vi.fn(async () => {});
 
 vi.mock('@/lib/firebase', () => ({
@@ -33,20 +36,26 @@ vi.mock('firebase/firestore', () => ({
   limit: vi.fn(),
   query: vi.fn(),
   serverTimestamp: vi.fn(() => 'SERVER_TS'),
+  setDoc: (ref: unknown, data: Record<string, unknown>) => mockSetDoc(ref, data),
   updateDoc: (ref: unknown, data: Record<string, unknown>) => mockUpdateDoc(ref, data),
   where: vi.fn(),
   writeBatch: vi.fn(() => ({
     set: mockBatchSet,
+    update: mockBatchUpdate,
+    delete: mockBatchDelete,
     commit: mockBatchCommit,
   })),
 }));
 
 beforeEach(() => {
   mockAddDoc.mockClear();
+  mockSetDoc.mockClear();
   mockUpdateDoc.mockClear();
   mockGetDocs.mockReset();
   mockGetDocs.mockResolvedValue({ docs: [] });
   mockBatchSet.mockClear();
+  mockBatchUpdate.mockClear();
+  mockBatchDelete.mockClear();
   mockBatchCommit.mockReset();
   mockBatchCommit.mockResolvedValue(undefined);
   window.scrollTo = vi.fn();
@@ -468,7 +477,7 @@ describe('Veiculos ownership types', () => {
 
     await waitFor(() => {
       expect(mockAddDoc).toHaveBeenCalledTimes(1);
-      expect(mockBatchSet).toHaveBeenCalledTimes(1);
+      expect(mockBatchSet.mock.calls.length).toBeGreaterThanOrEqual(2);
       expect(mockBatchCommit).toHaveBeenCalledTimes(1);
       expect(mockRefetch).toHaveBeenCalledTimes(1);
     });
@@ -811,6 +820,145 @@ describe('Veiculos patrimônio estimado card', () => {
     expect(screen.getByText(/Tem seguro deste veículo\?/i)).toBeTruthy();
     fireEvent.click(screen.getByTestId('insurance-prompt-later-btn'));
     expect(screen.queryByTestId('new-vehicle-insurance-prompt')).toBeNull();
+  });
+
+  it('auto-creates missing "Parcela do veículo" category before committing rolling planned installments on vehicle create', async () => {
+    const mockRefetch = vi.fn();
+    mockGetDocs.mockResolvedValueOnce({ docs: [] });
+
+    render(
+      <FeatureProvider user={user}>
+        <Veiculos
+          vehicles={[]}
+          categorias={[]}
+          lancamentos={[]}
+          manutencoes={[]}
+          workShifts={[]}
+          refetch={mockRefetch}
+          user={user}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Adicionar Veículo'));
+    fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'Polo Financiado' } });
+    fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'POL-2026' } });
+    fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '1000' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+    fireEvent.change(screen.getByLabelText(/Valor da parcela/i), { target: { value: '120000' } });
+    fireEvent.change(screen.getByLabelText(/Número total de parcelas/i), { target: { value: '12' } });
+    fireEvent.change(screen.getByLabelText(/Parcelas já pagas/i), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Dia de vencimento da parcela/i), { target: { value: '15' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockSetDoc).toHaveBeenCalledTimes(1);
+      expect(mockBatchSet).toHaveBeenCalledTimes(2);
+      expect(mockBatchCommit).toHaveBeenCalledTimes(1);
+    });
+
+    const catCall = mockSetDoc.mock.calls[0];
+    expect((catCall[0] as { id: string }).id).toBe('u1_default_parcela_veiculo');
+    expect((catCall[1] as { nome: string }).nome).toBe('Parcela do veículo');
+    expect(mockSetDoc.mock.invocationCallOrder[0]).toBeLessThan(mockBatchCommit.mock.invocationCallOrder[0]);
+  });
+
+  it('updates future planned entries in place when editing a financed vehicle without touching realized ones', async () => {
+    const today = new Date();
+    const y = today.getFullYear();
+    const m = today.getMonth();
+    const nextMonth = new Date(y, m + 1, 10);
+    const nextMonthStr = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-10`;
+    const prevMonth = new Date(y, m - 1, 10);
+    const prevMonthStr = `${prevMonth.getFullYear()}-${String(prevMonth.getMonth() + 1).padStart(2, '0')}-10`;
+
+    const financed: Vehicle = {
+      id: 'v-fin-edit',
+      user_id: 'u1',
+      name: 'HB20 Financiado',
+      plate: 'FIN-1234',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 1000,
+      installment_value: 1000,
+      installments_total: 12,
+      installments_paid: 10,
+      payment_due_day: 10,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const parcelCat: Categoria = {
+      id: 'cat-parc',
+      user_id: 'u1',
+      nome: 'Parcela do veículo',
+      tipo: 'despesa',
+      is_system_default: true,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const existingLancamentos: Lancamento[] = [
+      {
+        id: 'real-prev',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parc',
+        vehicle_id: 'v-fin-edit',
+        valor: 1000,
+        data: prevMonthStr,
+        observacao: 'Parcela 10/12 - HB20 Financiado',
+        status: 'realized',
+        planned_source: 'vehicle_financing',
+        planned_key: `financing_v-fin-edit_${prevMonthStr}`,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: `plan_fin_v-fin-edit_${nextMonthStr}`,
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parc',
+        vehicle_id: 'v-fin-edit',
+        valor: 1000,
+        data: nextMonthStr,
+        observacao: 'Parcela 11/12 - HB20 Financiado',
+        status: 'planned',
+        planned_source: 'vehicle_financing',
+        planned_key: `financing_v-fin-edit_${nextMonthStr}`,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    render(
+      <FeatureProvider user={user}>
+        <Veiculos
+          vehicles={[financed]}
+          categorias={[parcelCat]}
+          lancamentos={existingLancamentos}
+          manutencoes={[]}
+          workShifts={[]}
+          refetch={vi.fn()}
+          user={user}
+        />
+      </FeatureProvider>,
+    );
+
+    fireEvent.click(screen.getByTitle('Editar'));
+    fireEvent.change(screen.getByLabelText(/Valor da parcela/i), { target: { value: '125000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar Veículo' }));
+
+    await waitFor(() => {
+      expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+      expect(mockBatchUpdate).toHaveBeenCalledTimes(1);
+      expect(mockBatchCommit).toHaveBeenCalledTimes(1);
+    });
+
+    const updateArgs = mockBatchUpdate.mock.calls[0];
+    expect((updateArgs[0] as { id: string }).id).toBe(`plan_fin_v-fin-edit_${nextMonthStr}`);
+    expect((updateArgs[1] as { valor: number }).valor).toBe(1250);
+    expect(mockBatchDelete).not.toHaveBeenCalled();
   });
 });
 

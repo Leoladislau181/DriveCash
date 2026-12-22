@@ -497,4 +497,103 @@ describe('CalculadoraGanhos goals', () => {
     expect(screen.queryByTestId('calc-insurance-cost-input')).toBeNull();
     expect(screen.getByLabelText(/Outros custos fixos \(mensal — seguro, IPVA\.\.\.\)/i)).toBeTruthy();
   });
+
+  it('excludes planned entries and avoids double counting realized vehicle installments in active goal progress', async () => {
+    const today = new Date();
+    const startStr = new Date(today.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const todayStr = today.toISOString().slice(0, 10);
+    const endStr = new Date(today.getTime() + 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    const financedVehicle: Vehicle = {
+      ...vehicle,
+      id: 'v-fin-goal',
+      name: 'HB20 Financiado',
+      type: 'own',
+      ownership_type: 'financed',
+      installment_value: 1500,
+      installments_total: 36,
+      installments_paid: 5,
+      payment_due_day: 10,
+      maintenance_reserve: 0,
+    };
+
+    mockStoredGoals = [
+      {
+        id: 'goal-fin',
+        user_id: 'u1',
+        vehicle_id: 'v-fin-goal',
+        mode: 'weekly',
+        days_per_week: 5,
+        km_per_day: 100,
+        profit_goal: 1000,
+        fuel_price: 6,
+        consumption: 12,
+        other_fixed: 0,
+        vehicle_cost_period: 350,
+        min_price_per_km: 3.2,
+        total_revenue_needed: 1600,
+        daily_gross_target: 320,
+        start_date: startStr,
+        end_date: endStr,
+        created_at: `${startStr}T08:00:00Z`,
+      },
+    ];
+
+    const lancamentos: Lancamento[] = [
+      {
+        id: 'rec-real',
+        user_id: 'u1',
+        tipo: 'receita',
+        categoria_id: 'c-uber',
+        vehicle_id: 'v-fin-goal',
+        valor: 1000,
+        data: todayStr,
+        observacao: 'Corridas',
+        status: 'realized',
+        km_rodados: 0,
+        created_at: `${todayStr}T10:00:00Z`,
+      },
+      {
+        id: 'rec-plan',
+        user_id: 'u1',
+        tipo: 'receita',
+        categoria_id: 'c-uber',
+        vehicle_id: 'v-fin-goal',
+        valor: 5000,
+        data: todayStr,
+        observacao: 'Receita prevista',
+        status: 'planned',
+        km_rodados: 0,
+        created_at: `${todayStr}T10:00:00Z`,
+      },
+      {
+        id: 'parc-real',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c-parc',
+        categorias: { id: 'c-parc', user_id: 'u1', nome: 'Parcela do veículo', tipo: 'despesa', created_at: '' },
+        vehicle_id: 'v-fin-goal',
+        valor: 1500,
+        data: todayStr,
+        observacao: 'Parcela 6/36',
+        status: 'realized',
+        planned_source: 'vehicle_financing',
+        created_at: `${todayStr}T11:00:00Z`,
+      },
+    ];
+
+    render(
+      <CalculadoraGanhos
+        user={user}
+        vehicles={[financedVehicle]}
+        lancamentos={lancamentos}
+        onBack={vi.fn()}
+        onBackToHome={vi.fn()}
+      />,
+    );
+
+    // Profit should be 1000 (realized revenue) - 350 (snapshot fixed cost) = 650 (65% of 1000 goal),
+    // NOT counting the 5000 planned revenue or double-counting the 1500 installment!
+    expect(await screen.findByText('65%')).toBeTruthy();
+  });
 });
