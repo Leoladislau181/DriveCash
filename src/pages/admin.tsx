@@ -1087,12 +1087,14 @@ export function Admin({ user, onBack }: AdminProps) {
     setSuccessMsg('');
     try {
       const bonusDays = Math.trunc(next.referral_bonus_days);
+      const referredBonusDays = Math.trunc(next.referred_bonus_days ?? 15);
       const payload = {
         monthly_price: next.monthly_price,
         yearly_price: next.yearly_price,
         pix_key: next.pix_key,
         pix_key_label: next.pix_key_label ? next.pix_key_label : null,
         referral_bonus_days: bonusDays,
+        referred_bonus_days: referredBonusDays,
         banner_enabled: Boolean(next.banner_enabled),
         banner_title: next.banner_title ? next.banner_title : null,
         banner_message: next.banner_message ? next.banner_message : null,
@@ -1125,7 +1127,7 @@ export function Admin({ user, onBack }: AdminProps) {
             ? next.banner_enabled
               ? `${next.banner_as_modal ? 'Janela modal' : 'Banner'} ativado (${audienceLabel}): ${next.banner_title || next.banner_message || (next.banner_image_url ? 'Banner com imagem' : 'Sem título')}`
               : 'Banner de aviso desativado.'
-            : `Mensal: ${formatCurrencyBRL(next.monthly_price)} | Anual: ${formatCurrencyBRL(next.yearly_price)} | Bônus indicação: ${bonusDays}d | PIX: ${next.pix_key}`,
+            : `Mensal: ${formatCurrencyBRL(next.monthly_price)} | Anual: ${formatCurrencyBRL(next.yearly_price)} | Bônus quem indica: ${bonusDays}d | Bônus indicado: ${referredBonusDays}d | PIX: ${next.pix_key}`,
       });
 
       setSuccessMsg(

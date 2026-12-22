@@ -210,7 +210,9 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                 <div className="absolute top-[-20px] right-[-20px] opacity-10">
                   <Gift className="h-40 w-40 rotate-12" />
                 </div>
-                <h4 className="text-xl font-black mb-2 uppercase tracking-tight">Dê 15, Ganhe {settings.referral_bonus_days}! 🎁</h4>
+                <h4 className="text-xl font-black mb-2 uppercase tracking-tight">
+                  Dê {settings.referred_bonus_days ?? 15}, Ganhe {settings.referral_bonus_days}! 🎁
+                </h4>
                 <p className="text-sm text-white/90 leading-relaxed font-medium">
                   Convide seus amigos para o melhor aliado financeiro dos motoristas. Quando eles se cadastrarem e fizerem os primeiros lançamentos, ambos ganham!
                 </p>
@@ -245,7 +247,7 @@ export function PlanoIndicacoesPage({ user, onBack, onNavigateToPremium }: Plano
                 </div>
 
                 <a
-                  href={buildWhatsAppReferralUrl(window.location.origin, user.referral_code)}
+                  href={buildWhatsAppReferralUrl(window.location.origin, user.referral_code, settings.referred_bonus_days)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full bg-[#25D366] hover:bg-[#128C7E] text-white flex items-center justify-center gap-3 h-14 rounded-2xl transition-all active:scale-[0.98] font-black shadow-lg shadow-emerald-500/20"

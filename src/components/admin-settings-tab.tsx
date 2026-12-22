@@ -167,6 +167,9 @@ export function AdminSettingsTab({
   const [pixKeyLabel, setPixKeyLabel] = useState(settings.pix_key_label || '');
   const [pixKey, setPixKey] = useState(settings.pix_key);
   const [referralBonusDays, setReferralBonusDays] = useState(String(settings.referral_bonus_days));
+  const [referredBonusDays, setReferredBonusDays] = useState(
+    String(settings.referred_bonus_days ?? 15),
+  );
 
   const [privacyText, setPrivacyText] = useState(legalSettings.privacy_text);
   const [termsText, setTermsText] = useState(legalSettings.terms_text);
@@ -190,6 +193,7 @@ export function AdminSettingsTab({
     setPixKeyLabel(settings.pix_key_label || '');
     setPixKey(settings.pix_key);
     setReferralBonusDays(String(settings.referral_bonus_days));
+    setReferredBonusDays(String(settings.referred_bonus_days ?? 15));
   }, [settings]);
 
   useEffect(() => {
@@ -249,6 +253,10 @@ export function AdminSettingsTab({
       pix_key: pixKey,
       pix_key_label: pixKeyLabel,
       referral_bonus_days: Number.parseInt(referralBonusDays, 10),
+      referred_bonus_days:
+        referredBonusDays.trim() === ''
+          ? NaN
+          : Number(referredBonusDays.trim().replace(',', '.')),
       banner_enabled: bannerEnabled,
       banner_title: bannerTitle,
       banner_message: bannerMessage,
@@ -663,23 +671,46 @@ export function AdminSettingsTab({
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label
-                htmlFor="admin-bonus-days"
-                className="text-xs font-semibold text-gray-700 dark:text-gray-300"
-              >
-                Dias de bônus por indicação concluída
-              </label>
-              <Input
-                id="admin-bonus-days"
-                type="number"
-                min={1}
-                max={365}
-                step={1}
-                value={referralBonusDays}
-                onChange={(e) => setReferralBonusDays(e.target.value)}
-                className="tabular-nums"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-bonus-days"
+                  className="text-xs font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Dias de bônus por indicação concluída
+                </label>
+                <Input
+                  id="admin-bonus-days"
+                  type="number"
+                  min={1}
+                  max={365}
+                  step={1}
+                  value={referralBonusDays}
+                  onChange={(e) => setReferralBonusDays(e.target.value)}
+                  className="tabular-nums"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-referred-bonus-days"
+                  className="text-xs font-semibold text-gray-700 dark:text-gray-300"
+                >
+                  Dias de Premium para quem entra por indicação
+                </label>
+                <Input
+                  id="admin-referred-bonus-days"
+                  type="number"
+                  min={1}
+                  max={365}
+                  step={1}
+                  value={referredBonusDays}
+                  onChange={(e) => setReferredBonusDays(e.target.value)}
+                  className="tabular-nums"
+                />
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Vale apenas para novos cadastros. Quem já ganhou Premium antes não muda.
+                </p>
+              </div>
             </div>
 
             {settings.updated_at && (

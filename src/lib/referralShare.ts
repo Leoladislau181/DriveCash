@@ -1,3 +1,5 @@
+import { REFERRAL_WELCOME_DAYS } from '@/lib/utils';
+
 export function buildReferralUrl(origin: string, referralCode?: string): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
   const code = referralCode?.trim();
@@ -7,9 +9,18 @@ export function buildReferralUrl(origin: string, referralCode?: string): string 
   return `${cleanOrigin}/?ref=${encodeURIComponent(code)}`;
 }
 
-export function buildWhatsAppReferralUrl(origin: string, referralCode?: string): string {
+export function buildWhatsAppReferralUrl(
+  origin: string,
+  referralCode?: string,
+  referredBonusDays: number = REFERRAL_WELCOME_DAYS,
+): string {
   const referralUrl = buildReferralUrl(origin, referralCode);
-  const message = `Fala parceiro! Estou usando o DriveCash para controlar meus ganhos e ele é fera! No link abaixo você já ganha 15 dias de Acesso Premium grátis: ${referralUrl}`;
+  const safeDays =
+    Number.isInteger(referredBonusDays) && referredBonusDays >= 1 && referredBonusDays <= 365
+      ? referredBonusDays
+      : REFERRAL_WELCOME_DAYS;
+  const dayLabel = safeDays === 1 ? '1 dia' : `${safeDays} dias`;
+  const message = `Fala parceiro! Estou usando o DriveCash para controlar meus ganhos e ele é fera! No link abaixo você já ganha ${dayLabel} de Acesso Premium grátis: ${referralUrl}`;
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 

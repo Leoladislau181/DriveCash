@@ -56,7 +56,10 @@ export const REFERRAL_WELCOME_DAYS = 15;
 export const REVOKED_PREMIUM_SENTINEL = '1970-01-01T00:00:00.000Z';
 
 export function getEffectivePremiumUntil(
-  user: Pick<User, 'premium_until' | 'referred_by' | 'created_at' | 'status'> | null | undefined,
+  user:
+    | Pick<User, 'premium_until' | 'referred_by' | 'referred_bonus_days_snapshot' | 'created_at' | 'status'>
+    | null
+    | undefined,
 ): string | undefined {
   if (!user) return undefined;
   if (user.premium_until) {
@@ -69,7 +72,14 @@ export function getEffectivePremiumUntil(
   if (user.referred_by && user.created_at && user.status !== 'blocked') {
     const createdMs = new Date(user.created_at).getTime();
     if (!Number.isNaN(createdMs)) {
-      return new Date(createdMs + REFERRAL_WELCOME_DAYS * 24 * 60 * 60 * 1000).toISOString();
+      const welcomeDays =
+        typeof user.referred_bonus_days_snapshot === 'number' &&
+        Number.isInteger(user.referred_bonus_days_snapshot) &&
+        user.referred_bonus_days_snapshot >= 1 &&
+        user.referred_bonus_days_snapshot <= 365
+          ? user.referred_bonus_days_snapshot
+          : REFERRAL_WELCOME_DAYS;
+      return new Date(createdMs + welcomeDays * 24 * 60 * 60 * 1000).toISOString();
     }
   }
   return undefined;

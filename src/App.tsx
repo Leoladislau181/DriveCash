@@ -659,6 +659,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             onNavigateToNewCategory={handleNavigateToNewCategory}
             onNavigateToManutencao={handleNavigateToManutencao}
             onNavigateToSeguros={handleNavigateToSeguros}
+            referredBonusDays={appSettings.referred_bonus_days}
           />
         )}
         {activeTab === 'lancamentos' && (

@@ -30,6 +30,7 @@ vi.mock('@/hooks/useAppSettings', () => ({
       yearly_price: 59.99,
       pix_key: '65.242.056/0001-06',
       referral_bonus_days: 30,
+      referred_bonus_days: 30,
       banner_enabled: false,
       banner_audience: 'all',
       banner_tone: 'info',
@@ -90,6 +91,9 @@ describe('PlanoIndicacoesPage referral tracking', () => {
     });
 
     expect(screen.getByText(/\?ref=JOAO1234/)).toBeTruthy();
+    expect(screen.getByText(/Dê 30, Ganhe 30!/i)).toBeTruthy();
+    const waLink = screen.getByRole('link', { name: /CONVIDAR NO WHATSAPP/i });
+    expect(decodeURIComponent(waLink.getAttribute('href') || '')).toContain('30 dias');
     expect(screen.getByText('+30 DIAS GANHOS')).toBeTruthy();
     expect(screen.getByText(/Bônus liberado \(\+30d\)/i)).toBeTruthy();
     expect(screen.getByText(/Em andamento \(4\/10 lançamentos\)/i)).toBeTruthy();

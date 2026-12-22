@@ -73,6 +73,7 @@ interface DashboardProps {
   onNavigateToNewCategory?: () => void;
   onNavigateToManutencao?: () => void;
   onNavigateToSeguros?: () => void;
+  referredBonusDays?: number;
 }
 
 const EMPTY_WORK_SHIFTS: WorkShift[] = [];
@@ -129,6 +130,7 @@ export function Dashboard({
   onNavigateToNewCategory,
   onNavigateToManutencao,
   onNavigateToSeguros,
+  referredBonusDays,
 }: DashboardProps) {
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
@@ -183,7 +185,7 @@ export function Dashboard({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const referralUrl = buildReferralUrl(origin, user.referral_code);
-  const whatsappReferralUrl = buildWhatsAppReferralUrl(origin, user.referral_code);
+  const whatsappReferralUrl = buildWhatsAppReferralUrl(origin, user.referral_code, referredBonusDays);
 
   const handleIndicateClick = () => {
     void copyReferralLink(referralUrl).then((copied) => {

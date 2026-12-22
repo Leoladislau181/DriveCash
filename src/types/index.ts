@@ -204,6 +204,7 @@ export interface AppSettings {
   pix_key: string;
   pix_key_label?: string;
   referral_bonus_days: number;
+  referred_bonus_days?: number;
   banner_enabled: boolean;
   banner_title?: string;
   banner_message?: string;
@@ -294,6 +295,7 @@ export interface User {
   foto_url?: string;
   referral_code?: string;
   referred_by?: string;
+  referred_bonus_days_snapshot?: number;
   premium_until?: string;
   premium_status?: 'active' | 'pending' | 'none';
   premium_plan?: 'monthly' | 'yearly';

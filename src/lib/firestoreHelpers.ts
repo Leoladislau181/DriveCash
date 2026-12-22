@@ -27,6 +27,7 @@ import {
   WorkShift,
 } from '@/types';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
+import { REFERRAL_WELCOME_DAYS } from '@/lib/utils';
 import {
   clearPendingLegalAcceptance,
   DEFAULT_LEGAL_SETTINGS,
@@ -158,6 +159,13 @@ export function docToProfile(id: string, data: Record<string, unknown>): User {
     foto_url: (data.foto_url as string | undefined) || undefined,
     referral_code: (data.referral_code as string | undefined) || undefined,
     referred_by: (data.referred_by as string | undefined) || undefined,
+    referred_bonus_days_snapshot:
+      typeof data.referred_bonus_days_snapshot === 'number' &&
+      Number.isInteger(data.referred_bonus_days_snapshot) &&
+      data.referred_bonus_days_snapshot >= 1 &&
+      data.referred_bonus_days_snapshot <= 365
+        ? data.referred_bonus_days_snapshot
+        : undefined,
     premium_until: (data.premium_until as string | undefined) || undefined,
     premium_status: (data.premium_status as User['premium_status']) || 'none',
     premium_plan: (data.premium_plan as User['premium_plan']) || undefined,
@@ -601,8 +609,24 @@ export async function ensureUserProfile(
     profileData.foto_url = firebaseUser.photoURL;
   }
 
+  let referredBonusDaysSnapshot: number | undefined;
   if (validReferrerCode) {
+    let configuredWelcomeDays = REFERRAL_WELCOME_DAYS;
+    try {
+      const globalSettingsSnap = await getDoc(doc(db, 'app_settings', 'global'));
+      if (globalSettingsSnap.exists()) {
+        const rawDays = Number(globalSettingsSnap.data()?.referred_bonus_days);
+        if (Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365) {
+          configuredWelcomeDays = rawDays;
+        }
+      }
+    } catch {
+      // Fallback to default REFERRAL_WELCOME_DAYS (15)
+    }
+
+    referredBonusDaysSnapshot = configuredWelcomeDays;
     profileData.referred_by = validReferrerCode;
+    profileData.referred_bonus_days_snapshot = referredBonusDaysSnapshot;
 
     batch.set(doc(db, 'referrals', uid), {
       referrer_code: validReferrerCode,
@@ -632,6 +656,7 @@ export async function ensureUserProfile(
     foto_url: (profileData.foto_url as string | undefined) || undefined,
     referral_code: myCode,
     referred_by: validReferrerCode || undefined,
+    referred_bonus_days_snapshot: referredBonusDaysSnapshot,
     premium_until: undefined,
     premium_status: 'none',
     role: isBootstrapAdmin ? 'admin' : 'user',

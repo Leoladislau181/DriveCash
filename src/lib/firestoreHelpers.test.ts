@@ -91,4 +91,32 @@ describe('firestoreHelpers pure logic', () => {
       }),
     ).toBe(false);
   });
+
+  it('uses referred_bonus_days_snapshot for new referred users without altering legacy users', () => {
+    const signupIso = '2026-12-01T12:00:00.000Z';
+    const createdMs = new Date(signupIso).getTime();
+
+    const legacyReferred = {
+      id: 'u_legacy',
+      email: 'legacy@example.com',
+      role: 'user' as const,
+      status: 'active' as const,
+      premium_status: 'none' as const,
+      referred_by: 'JOAO1234',
+      created_at: signupIso,
+    };
+
+    const newReferred30 = {
+      ...legacyReferred,
+      id: 'u_new_30',
+      referred_bonus_days_snapshot: 30,
+    };
+
+    expect(getEffectivePremiumUntil(legacyReferred)).toBe(
+      new Date(createdMs + 15 * 24 * 60 * 60 * 1000).toISOString(),
+    );
+    expect(getEffectivePremiumUntil(newReferred30)).toBe(
+      new Date(createdMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    );
+  });
 });

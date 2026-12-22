@@ -22,6 +22,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   pix_key: '65.242.056/0001-06',
   pix_key_label: 'CNPJ',
   referral_bonus_days: 30,
+  referred_bonus_days: 15,
   banner_enabled: false,
   banner_title: '',
   banner_message: '',
@@ -66,6 +67,11 @@ export function docToAppSettings(data: Record<string, unknown> | undefined | nul
   const monthly = Number(data.monthly_price);
   const yearly = Number(data.yearly_price);
   const bonusDays = Math.trunc(Number(data.referral_bonus_days));
+  const rawReferredDays = data.referred_bonus_days;
+  const referredBonusDays =
+    rawReferredDays !== undefined && rawReferredDays !== null
+      ? Number(rawReferredDays)
+      : NaN;
   const audience: BannerAudience =
     data.banner_audience === 'free' || data.banner_audience === 'premium'
       ? data.banner_audience
@@ -94,6 +100,10 @@ export function docToAppSettings(data: Record<string, unknown> | undefined | nul
       Number.isFinite(bonusDays) && bonusDays >= 1 && bonusDays <= 365
         ? bonusDays
         : DEFAULT_APP_SETTINGS.referral_bonus_days,
+    referred_bonus_days:
+      Number.isInteger(referredBonusDays) && referredBonusDays >= 1 && referredBonusDays <= 365
+        ? referredBonusDays
+        : DEFAULT_APP_SETTINGS.referred_bonus_days,
     banner_enabled: Boolean(data.banner_enabled),
     banner_title: typeof data.banner_title === 'string' ? data.banner_title : '',
     banner_message: typeof data.banner_message === 'string' ? data.banner_message : '',
@@ -402,6 +412,7 @@ export function validateAppSettingsInput(
     | 'pix_key'
     | 'pix_key_label'
     | 'referral_bonus_days'
+    | 'referred_bonus_days'
     | 'banner_enabled'
     | 'banner_title'
     | 'banner_message'
@@ -432,6 +443,17 @@ export function validateAppSettingsInput(
     return { valid: false, error: 'Os dias de bônus por indicação devem ser um número inteiro entre 1 e 365.' };
   }
 
+  const referredBonusDays =
+    input.referred_bonus_days === undefined
+      ? (DEFAULT_APP_SETTINGS.referred_bonus_days ?? 15)
+      : Number(input.referred_bonus_days);
+  if (!Number.isInteger(referredBonusDays) || referredBonusDays < 1 || referredBonusDays > 365) {
+    return {
+      valid: false,
+      error: 'Os dias de Premium para quem entra por indicação devem ser um número inteiro entre 1 e 365.',
+    };
+  }
+
   const bannerTitle = truncateString(input.banner_title ?? '', 120);
   const bannerMessage = truncateString(input.banner_message ?? '', 500);
 
@@ -460,6 +482,7 @@ export function validateAppSettingsInput(
       pix_key: pixKey,
       pix_key_label: truncateString(input.pix_key_label ?? '', 60),
       referral_bonus_days: bonusDays,
+      referred_bonus_days: referredBonusDays,
       banner_enabled: Boolean(input.banner_enabled),
       banner_title: bannerTitle,
       banner_message: bannerMessage,

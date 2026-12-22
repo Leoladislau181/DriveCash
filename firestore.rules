@@ -74,7 +74,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'email', 'role', 'status', 'premium_status', 'referral_code', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'email', 'nome', 'telefone', 'foto_url',
-          'referral_code', 'referred_by', 'premium_until', 'premium_status',
+          'referral_code', 'referred_by', 'referred_bonus_days_snapshot', 'premium_until', 'premium_status',
           'premium_plan', 'payment_receipt_id', 'was_premium_before_renewal',
           'last_rewarded_referral_id', 'role', 'status', 'preferences',
           'legal_accepted_version', 'legal_accepted_at',
@@ -87,6 +87,7 @@ service cloud.firestore {
         && isOptionalString(data, 'foto_url', 65536)
         && data.referral_code is string && data.referral_code.size() >= 4 && data.referral_code.size() <= 16
         && isOptionalString(data, 'referred_by', 128)
+        && isOptionalInt(data, 'referred_bonus_days_snapshot', 1, 365)
         && isOptionalString(data, 'premium_until', 40)
         && data.premium_status in ['active', 'pending', 'none']
         && isOptionalString(data, 'premium_plan', 20)
@@ -405,15 +406,16 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'monthly_price', 'yearly_price', 'pix_key', 'pix_key_label', 'referral_bonus_days',
-          'banner_enabled', 'banner_title', 'banner_message', 'banner_image_url',
-          'banner_link_url', 'banner_as_modal', 'banner_audience', 'banner_tone',
-          'banner_updated_at', 'updated_by', 'updatedAt'
+          'referred_bonus_days', 'banner_enabled', 'banner_title', 'banner_message',
+          'banner_image_url', 'banner_link_url', 'banner_as_modal', 'banner_audience',
+          'banner_tone', 'banner_updated_at', 'updated_by', 'updatedAt'
         ])
         && data.monthly_price is number && data.monthly_price >= 0 && data.monthly_price <= 10000
         && data.yearly_price is number && data.yearly_price >= 0 && data.yearly_price <= 100000
         && data.pix_key is string && data.pix_key.size() >= 1 && data.pix_key.size() <= 255
         && isOptionalString(data, 'pix_key_label', 60)
         && data.referral_bonus_days is int && data.referral_bonus_days >= 1 && data.referral_bonus_days <= 365
+        && isOptionalInt(data, 'referred_bonus_days', 1, 365)
         && data.banner_enabled is bool
         && isOptionalString(data, 'banner_title', 120)
         && isOptionalString(data, 'banner_message', 500)
@@ -562,7 +564,10 @@ service cloud.firestore {
             && (!('premium_until' in incoming()) || incoming().premium_until == null || incoming().premium_until == '')
             && (!('last_rewarded_referral_id' in incoming()) || incoming().last_rewarded_referral_id == null || incoming().last_rewarded_referral_id == '')
             && (
-              (!('referred_by' in incoming()) || incoming().referred_by == null || incoming().referred_by == '')
+              (
+                (!('referred_by' in incoming()) || incoming().referred_by == null || incoming().referred_by == '')
+                && (!('referred_bonus_days_snapshot' in incoming()) || incoming().referred_bonus_days_snapshot == null)
+              )
               || (
                 isValidId(incoming().referred_by)
                 && incoming().referred_by != incoming().referral_code
@@ -570,6 +575,24 @@ service cloud.firestore {
                 && existsAfter(/databases/$(database)/documents/referrals/$(userId))
                 && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referrer_code == incoming().referred_by
                 && getAfter(/databases/$(database)/documents/referrals/$(userId)).data.referred_id == userId
+                && (
+                  !('referred_bonus_days_snapshot' in incoming())
+                  || incoming().referred_bonus_days_snapshot == null
+                  || (
+                    exists(/databases/$(database)/documents/app_settings/global)
+                    && 'referred_bonus_days' in get(/databases/$(database)/documents/app_settings/global).data
+                    && get(/databases/$(database)/documents/app_settings/global).data.referred_bonus_days != null
+                    && incoming().referred_bonus_days_snapshot == get(/databases/$(database)/documents/app_settings/global).data.referred_bonus_days
+                  )
+                  || (
+                    (
+                      !exists(/databases/$(database)/documents/app_settings/global)
+                      || !('referred_bonus_days' in get(/databases/$(database)/documents/app_settings/global).data)
+                      || get(/databases/$(database)/documents/app_settings/global).data.referred_bonus_days == null
+                    )
+                    && incoming().referred_bonus_days_snapshot == 15
+                  )
+                )
               )
             )
           )

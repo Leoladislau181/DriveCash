@@ -337,7 +337,7 @@ export function Auth() {
               </div>
               <p className="text-sm text-amber-800 dark:text-amber-400 leading-relaxed">
                 Graças à indicação do código <strong>{referredBy}</strong>, novos cadastros recebem{' '}
-                <strong>15 dias de Acesso Premium</strong> grátis!
+                <strong>dias de Acesso Premium</strong> grátis de boas-vindas!
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />

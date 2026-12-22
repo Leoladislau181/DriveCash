@@ -17,7 +17,14 @@ describe('referralShare', () => {
     expect(waUrl.startsWith('https://wa.me/?text=')).toBe(true);
     const decoded = decodeURIComponent(waUrl.replace('https://wa.me/?text=', ''));
     expect(decoded).toContain('DriveCash');
+    expect(decoded).toContain('15 dias');
     expect(decoded).toContain('https://drivecash.app/?ref=DRV123');
+
+    const customUrl = buildWhatsAppReferralUrl('https://drivecash.app', 'DRV123', 30);
+    expect(decodeURIComponent(customUrl.replace('https://wa.me/?text=', ''))).toContain('30 dias');
+
+    const singleDayUrl = buildWhatsAppReferralUrl('https://drivecash.app', 'DRV123', 1);
+    expect(decodeURIComponent(singleDayUrl.replace('https://wa.me/?text=', ''))).toContain('1 dia');
   });
 
   it('copies the referral link using navigator.clipboard and returns false safely if unavailable', async () => {

@@ -31,8 +31,34 @@ describe('appSettings', () => {
     expect(sanitized.yearly_price).toBe(79.9);
     expect(sanitized.pix_key).toBe('pix@drivecash.app');
     expect(sanitized.referral_bonus_days).toBe(DEFAULT_APP_SETTINGS.referral_bonus_days);
+    expect(sanitized.referred_bonus_days).toBe(15);
     expect(sanitized.banner_audience).toBe('free');
     expect(sanitized.banner_tone).toBe('promo');
+
+    const withReferredDays = docToAppSettings({
+      monthly_price: 9.99,
+      yearly_price: 59.99,
+      pix_key: 'pix@drivecash.app',
+      referral_bonus_days: 30,
+      referred_bonus_days: 30,
+      banner_enabled: false,
+      banner_audience: 'all',
+      banner_tone: 'info',
+    });
+    expect(withReferredDays.referred_bonus_days).toBe(30);
+
+    expect(
+      docToAppSettings({
+        monthly_price: 9.99,
+        yearly_price: 59.99,
+        pix_key: 'pix@drivecash.app',
+        referral_bonus_days: 30,
+        referred_bonus_days: 0,
+        banner_enabled: false,
+        banner_audience: 'all',
+        banner_tone: 'info',
+      }).referred_bonus_days,
+    ).toBe(15);
   });
 
   it('targets announcement banners by audience and respects dismissed version', () => {
@@ -60,8 +86,21 @@ describe('appSettings', () => {
   });
 
   it('validates settings inputs and computes yearly savings', () => {
+    expect(DEFAULT_APP_SETTINGS.referred_bonus_days).toBe(15);
     expect(validateAppSettingsInput({ ...DEFAULT_APP_SETTINGS, pix_key: '   ' }).valid).toBe(false);
     expect(validateAppSettingsInput({ ...DEFAULT_APP_SETTINGS, referral_bonus_days: 0 }).valid).toBe(false);
+
+    for (const invalidDays of [0, -5, 366, 15.5, NaN]) {
+      const badReferred = validateAppSettingsInput({
+        ...DEFAULT_APP_SETTINGS,
+        referred_bonus_days: invalidDays,
+      });
+      expect(badReferred.valid).toBe(false);
+      if ('error' in badReferred) {
+        expect(badReferred.error).toContain('número inteiro entre 1 e 365');
+      }
+    }
+
     expect(
       validateAppSettingsInput({
         ...DEFAULT_APP_SETTINGS,
@@ -78,10 +117,12 @@ describe('appSettings', () => {
       pix_key: 'contato@drivecash.com',
       pix_key_label: 'E-mail',
       referral_bonus_days: 45,
+      referred_bonus_days: 30,
     });
     expect(ok.valid).toBe(true);
     if (ok.valid) {
       expect(ok.normalized.referral_bonus_days).toBe(45);
+      expect(ok.normalized.referred_bonus_days).toBe(30);
       expect(ok.normalized.monthly_price).toBe(14.9);
     }
 
