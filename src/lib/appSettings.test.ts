@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { AdminAuditLog } from '@/types';
 import {
   DEFAULT_APP_SETTINGS,
+  createInitialModalGateState,
   docToAppSettings,
+  evaluateModalAnnouncementGate,
   filterAuditLogs,
   getBannerVersionKey,
   getPixCopyValue,
@@ -249,5 +251,190 @@ describe('appSettings', () => {
       banner_as_modal: true,
     });
     expect(modalOn.banner_as_modal).toBe(true);
+  });
+
+  it('controls modal announcement timing so it never interrupts active use or open forms', () => {
+    const modalV1 = {
+      ...DEFAULT_APP_SETTINGS,
+      banner_enabled: true,
+      banner_as_modal: true,
+      banner_title: 'Aviso V1',
+      banner_message: 'Primeiro aviso',
+      banner_updated_at: '2026-12-22T10:00:00.000Z',
+    };
+    const modalV2 = {
+      ...modalV1,
+      banner_title: 'Aviso V2',
+      banner_message: 'Publicado durante o uso',
+      banner_updated_at: '2026-12-22T10:05:00.000Z',
+    };
+
+    // 1. Opens cleanly on initial app load at Início with nothing open
+    let state = createInitialModalGateState('inicio');
+    const loadingStep = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: true,
+      settings: modalV1,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(loadingStep.shouldShowModal).toBe(false);
+    state = loadingStep.nextState;
+
+    const initialOpen = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: false,
+      settings: modalV1,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(initialOpen.shouldShowModal).toBe(true);
+    state = initialOpen.nextState;
+
+    // 2. New announcement published while user is already on Início does NOT interrupt
+    const publishedMidSession = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(publishedMidSession.shouldShowModal).toBe(false);
+    state = publishedMidSession.nextState;
+
+    // 3. New announcement published while user is on Lancamentos registering a form does NOT show
+    const onLancamentos = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'lancamentos',
+      hasBlockingOverlay: true,
+    });
+    expect(onLancamentos.shouldShowModal).toBe(false);
+    state = onLancamentos.nextState;
+
+    // 4. Returning to Início while a modal/form is still open does NOT open over it
+    const backToInicioBlocked = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: true,
+    });
+    expect(backToInicioBlocked.shouldShowModal).toBe(false);
+
+    // 5. Returning to Início with nothing open shows the waiting announcement
+    const backToInicioClean = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(backToInicioClean.shouldShowModal).toBe(true);
+    state = backToInicioClean.nextState;
+
+    // 6. Opening any form/dialog immediately hides modal (never overlays a form)
+    const formOpens = evaluateModalAnnouncementGate({
+      state,
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: true,
+    });
+    expect(formOpens.shouldShowModal).toBe(false);
+
+    // 7. Reopening app (fresh gate state) shows the waiting announcement if not dismissed
+    const freshOpen = evaluateModalAnnouncementGate({
+      state: createInitialModalGateState('inicio'),
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(freshOpen.shouldShowModal).toBe(true);
+
+    // 8. Dismissed announcement stays hidden on fresh open
+    const freshAfterDismiss = evaluateModalAnnouncementGate({
+      state: createInitialModalGateState('inicio'),
+      settingsLoading: false,
+      settings: modalV2,
+      userIsPremium: false,
+      dismissedVersion: getBannerVersionKey(modalV2),
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(freshAfterDismiss.shouldShowModal).toBe(false);
+  });
+
+  it('never opens modal on initial load when a form or wizard is already open', () => {
+    const modal = {
+      ...DEFAULT_APP_SETTINGS,
+      banner_enabled: true,
+      banner_as_modal: true,
+      banner_title: 'Aviso',
+      banner_updated_at: '2026-12-22T10:00:00.000Z',
+    };
+
+    const blockedOnStart = evaluateModalAnnouncementGate({
+      state: createInitialModalGateState('inicio'),
+      settingsLoading: false,
+      settings: modal,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: true,
+    });
+    expect(blockedOnStart.shouldShowModal).toBe(false);
+
+    // Stays waiting until next open or clean return to Início
+    const wizardClosedSameVisit = evaluateModalAnnouncementGate({
+      state: blockedOnStart.nextState,
+      settingsLoading: false,
+      settings: modal,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(wizardClosedSameVisit.shouldShowModal).toBe(false);
+  });
+
+  it('keeps non-modal top banner untouched by modal gate', () => {
+    const topBanner = {
+      ...DEFAULT_APP_SETTINGS,
+      banner_enabled: true,
+      banner_as_modal: false,
+      banner_title: 'Topo',
+      banner_updated_at: '2026-12-22T10:00:00.000Z',
+    };
+
+    const result = evaluateModalAnnouncementGate({
+      state: createInitialModalGateState('inicio'),
+      settingsLoading: false,
+      settings: topBanner,
+      userIsPremium: false,
+      dismissedVersion: null,
+      activeTab: 'inicio',
+      hasBlockingOverlay: false,
+    });
+    expect(result.shouldShowModal).toBe(false);
+    expect(shouldShowBannerToUser(topBanner, false, null)).toBe(true);
   });
 });

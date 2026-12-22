@@ -255,6 +255,130 @@ export function shouldShowBannerToUser(
   return true;
 }
 
+export interface ModalAnnouncementGateState {
+  initialized: boolean;
+  allowedVersion: string | null;
+  lastTab: string;
+}
+
+export interface ModalAnnouncementGateInput {
+  state: ModalAnnouncementGateState;
+  settingsLoading: boolean;
+  settings: AppSettings;
+  userIsPremium: boolean;
+  dismissedVersion: string | null;
+  activeTab: string;
+  hasBlockingOverlay: boolean;
+}
+
+export interface ModalAnnouncementGateResult {
+  nextState: ModalAnnouncementGateState;
+  shouldShowModal: boolean;
+  version: string | null;
+}
+
+export function createInitialModalGateState(initialTab: string = 'inicio'): ModalAnnouncementGateState {
+  return {
+    initialized: false,
+    allowedVersion: null,
+    lastTab: initialTab,
+  };
+}
+
+export function hasOpenBlockingOverlayInDom(root?: ParentNode | null): boolean {
+  const scope = root ?? (typeof document !== 'undefined' ? document : null);
+  if (!scope) return false;
+  return Boolean(
+    scope.querySelector(
+      '[data-app-modal="true"], [role="dialog"]:not([data-announcement-modal="true"]), [aria-modal="true"]:not([data-announcement-modal="true"])',
+    ),
+  );
+}
+
+/**
+ * Decides whether a modal announcement can be displayed right now without interrupting the user.
+ * - Non-modal banners are unaffected (returns shouldShowModal: false).
+ * - Modal announcements only open on initial app load or when returning to `inicio` with no overlay/form open.
+ * - Mid-session updates wait silently until the next app open or return to `inicio`.
+ * - Never renders on top of an open modal, dialog, or form.
+ */
+export function evaluateModalAnnouncementGate({
+  state,
+  settingsLoading,
+  settings,
+  userIsPremium,
+  dismissedVersion,
+  activeTab,
+  hasBlockingOverlay,
+}: ModalAnnouncementGateInput): ModalAnnouncementGateResult {
+  if (settingsLoading) {
+    return {
+      nextState: {
+        initialized: state.initialized,
+        allowedVersion: null,
+        lastTab: activeTab,
+      },
+      shouldShowModal: false,
+      version: null,
+    };
+  }
+
+  if (!settings.banner_as_modal) {
+    return {
+      nextState: {
+        initialized: true,
+        allowedVersion: null,
+        lastTab: activeTab,
+      },
+      shouldShowModal: false,
+      version: null,
+    };
+  }
+
+  const eligible = shouldShowBannerToUser(settings, userIsPremium, dismissedVersion);
+  const version = eligible ? getBannerVersionKey(settings) : null;
+
+  if (!eligible || !version) {
+    return {
+      nextState: {
+        initialized: true,
+        allowedVersion: null,
+        lastTab: activeTab,
+      },
+      shouldShowModal: false,
+      version: null,
+    };
+  }
+
+  if (activeTab !== 'inicio' || hasBlockingOverlay) {
+    return {
+      nextState: {
+        initialized: true,
+        allowedVersion: null,
+        lastTab: activeTab,
+      },
+      shouldShowModal: false,
+      version,
+    };
+  }
+
+  const isInitialArrival = !state.initialized;
+  const returnedToInicio = state.initialized && state.lastTab !== 'inicio';
+  const alreadyAllowed = state.allowedVersion === version;
+
+  const canShow = alreadyAllowed || isInitialArrival || returnedToInicio;
+
+  return {
+    nextState: {
+      initialized: true,
+      allowedVersion: canShow ? version : null,
+      lastTab: activeTab,
+    },
+    shouldShowModal: canShow,
+    version,
+  };
+}
+
 export function getYearlySavingsSummary(
   monthlyPrice: number,
   yearlyPrice: number,

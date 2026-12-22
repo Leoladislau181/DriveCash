@@ -136,6 +136,7 @@ export function AnnouncementBanner({
 
     const dialogCard = (
       <div
+        data-announcement-modal="true"
         role={inlinePreview ? 'status' : 'dialog'}
         aria-modal={inlinePreview ? undefined : true}
         aria-label={trimmedTitle || 'Aviso do aplicativo'}

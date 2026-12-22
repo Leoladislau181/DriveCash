@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, useCallback, useRef } from 'react';
+import React, { useState, useEffect, Suspense, useCallback, useRef, useMemo } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '@/lib/firebase';
@@ -36,8 +36,12 @@ import { shouldShowWelcomeWizard } from '@/lib/onboarding';
 import {
   APP_SETTINGS_DOC_ID,
   BANNER_DISMISS_STORAGE_KEY,
+  ModalAnnouncementGateState,
+  createInitialModalGateState,
   docToAppSettings,
+  evaluateModalAnnouncementGate,
   getBannerVersionKey,
+  hasOpenBlockingOverlayInDom,
   shouldShowBannerToUser,
 } from '@/lib/appSettings';
 
@@ -280,7 +284,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
     lancamentos,
     workShifts,
   });
-  const { settings: appSettings } = useAppSettings(true);
+  const { settings: appSettings, loading: appSettingsLoading } = useAppSettings(true);
   const [dismissedBanner, setDismissedBanner] = useState<string | null>(() => {
     try {
       return localStorage.getItem(BANNER_DISMISS_STORAGE_KEY);
@@ -288,10 +292,90 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       return null;
     }
   });
+  const [domHasOpenOverlay, setDomHasOpenOverlay] = useState(false);
+  const modalGateRef = useRef<ModalAnnouncementGateState>(createInitialModalGateState('inicio'));
+  const [canShowModalBanner, setCanShowModalBanner] = useState(false);
+
+  const userIsPremium = isPremium(user);
+  const wizardWillOpen = useMemo(() => {
+    if (loading || !user) return false;
+    try {
+      const wizardDismissed = Boolean(
+        localStorage.getItem(`drivecash_wizard_completed_${user.id}`) ||
+        localStorage.getItem(`atlas_wizard_completed_${user.id}`),
+      );
+      return shouldShowWelcomeWizard({
+        user,
+        vehicles,
+        categorias,
+        wizardDismissed,
+      });
+    } catch {
+      return false;
+    }
+  }, [loading, user, vehicles, categorias]);
+
+  const hasBlockingStateOverlay =
+    isNewLancamentoOpen ||
+    isPremiumModalOpen ||
+    isWizardOpen ||
+    wizardWillOpen ||
+    forceOpenProfile ||
+    forceOpenVehicle ||
+    forceOpenMaintenanceTab ||
+    forceOpenInsuranceTab ||
+    forceOpenCategory;
+  const hasBlockingAppOverlay = hasBlockingStateOverlay || domHasOpenOverlay;
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return;
+    const syncOverlayState = () => {
+      const open = hasOpenBlockingOverlayInDom(document);
+      setDomHasOpenOverlay((prev) => (prev === open ? prev : open));
+    };
+    syncOverlayState();
+    const observer = new MutationObserver(syncOverlayState);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-app-modal', 'role', 'aria-modal'],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const blockingNow = hasBlockingStateOverlay || hasOpenBlockingOverlayInDom();
+    const { nextState, shouldShowModal } = evaluateModalAnnouncementGate({
+      state: modalGateRef.current,
+      settingsLoading: appSettingsLoading || loading,
+      settings: appSettings,
+      userIsPremium,
+      dismissedVersion: dismissedBanner,
+      activeTab,
+      hasBlockingOverlay: blockingNow,
+    });
+    modalGateRef.current = nextState;
+    setCanShowModalBanner(shouldShowModal);
+  }, [
+    appSettingsLoading,
+    loading,
+    appSettings,
+    userIsPremium,
+    dismissedBanner,
+    activeTab,
+    hasBlockingStateOverlay,
+    domHasOpenOverlay,
+  ]);
 
   const handleDismissBanner = () => {
     const version = getBannerVersionKey(appSettings);
     setDismissedBanner(version);
+    setCanShowModalBanner(false);
+    modalGateRef.current = {
+      ...modalGateRef.current,
+      allowedVersion: null,
+    };
     try {
       localStorage.setItem(BANNER_DISMISS_STORAGE_KEY, version);
     } catch {
@@ -521,18 +605,34 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       onProfileClick={handleProfileClick}
       user={user}
     >
-      {shouldShowBannerToUser(appSettings, isPremium(user), dismissedBanner) && (
-        <AnnouncementBanner
-          title={appSettings.banner_title}
-          message={appSettings.banner_message}
-          imageUrl={appSettings.banner_image_url}
-          linkUrl={appSettings.banner_link_url}
-          asModal={Boolean(appSettings.banner_as_modal)}
-          tone={appSettings.banner_tone}
-          onDismiss={handleDismissBanner}
-          className="mb-4"
-        />
-      )}
+      {!appSettings.banner_as_modal &&
+        shouldShowBannerToUser(appSettings, userIsPremium, dismissedBanner) && (
+          <AnnouncementBanner
+            title={appSettings.banner_title}
+            message={appSettings.banner_message}
+            imageUrl={appSettings.banner_image_url}
+            linkUrl={appSettings.banner_link_url}
+            asModal={false}
+            tone={appSettings.banner_tone}
+            onDismiss={handleDismissBanner}
+            className="mb-4"
+          />
+        )}
+      {appSettings.banner_as_modal &&
+        canShowModalBanner &&
+        activeTab === 'inicio' &&
+        !hasBlockingAppOverlay &&
+        shouldShowBannerToUser(appSettings, userIsPremium, dismissedBanner) && (
+          <AnnouncementBanner
+            title={appSettings.banner_title}
+            message={appSettings.banner_message}
+            imageUrl={appSettings.banner_image_url}
+            linkUrl={appSettings.banner_link_url}
+            asModal
+            tone={appSettings.banner_tone}
+            onDismiss={handleDismissBanner}
+          />
+        )}
       <Suspense
         fallback={
           <div className="flex h-[50vh] items-center justify-center">

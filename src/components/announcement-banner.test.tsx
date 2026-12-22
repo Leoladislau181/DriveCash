@@ -3,7 +3,12 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AnnouncementBanner } from './announcement-banner';
-import { DEFAULT_APP_SETTINGS, getBannerVersionKey, shouldShowBannerToUser } from '@/lib/appSettings';
+import {
+  DEFAULT_APP_SETTINGS,
+  getBannerVersionKey,
+  hasOpenBlockingOverlayInDom,
+  shouldShowBannerToUser,
+} from '@/lib/appSettings';
 
 afterEach(() => {
   cleanup();
@@ -275,5 +280,29 @@ describe('AnnouncementBanner', () => {
     expect(shouldShowBannerToUser(current, false, dismissed)).toBe(false);
     expect(shouldShowBannerToUser({ ...current, banner_as_modal: true }, false, dismissed)).toBe(true);
     expect(shouldShowBannerToUser({ ...current, banner_link_url: 'https://drivecash.app/2' }, false, dismissed)).toBe(true);
+  });
+
+  it('ignores the announcement modal itself when checking for open app overlays', () => {
+    const { container } = render(
+      <AnnouncementBanner
+        title="Aviso"
+        asModal
+        tone="info"
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(hasOpenBlockingOverlayInDom(document)).toBe(false);
+
+    const appModal = document.createElement('div');
+    appModal.setAttribute('data-app-modal', 'true');
+    container.appendChild(appModal);
+    expect(hasOpenBlockingOverlayInDom(document)).toBe(true);
+
+    appModal.remove();
+    const customDialog = document.createElement('div');
+    customDialog.setAttribute('role', 'dialog');
+    container.appendChild(customDialog);
+    expect(hasOpenBlockingOverlayInDom(document)).toBe(true);
   });
 });
