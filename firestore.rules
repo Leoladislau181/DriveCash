@@ -406,8 +406,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'monthly_price', 'yearly_price', 'pix_key', 'pix_key_label', 'referral_bonus_days',
           'banner_enabled', 'banner_title', 'banner_message', 'banner_image_url',
-          'banner_link_url', 'banner_audience', 'banner_tone', 'banner_updated_at',
-          'updated_by', 'updatedAt'
+          'banner_link_url', 'banner_as_modal', 'banner_audience', 'banner_tone',
+          'banner_updated_at', 'updated_by', 'updatedAt'
         ])
         && data.monthly_price is number && data.monthly_price >= 0 && data.monthly_price <= 10000
         && data.yearly_price is number && data.yearly_price >= 0 && data.yearly_price <= 100000
@@ -425,8 +425,13 @@ service cloud.firestore {
             data.banner_image_url is string
             && data.banner_image_url.size() <= 350000
             && (
-              data.banner_image_url.matches('^https?://.*')
-              || data.banner_image_url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,.*')
+              (data.banner_image_url.size() >= 8 && data.banner_image_url[0:8].lower() == 'https://')
+              || (data.banner_image_url.size() >= 7 && data.banner_image_url[0:7].lower() == 'http://')
+              || (data.banner_image_url.size() >= 22 && data.banner_image_url[0:22].lower() == 'data:image/png;base64,')
+              || (data.banner_image_url.size() >= 23 && data.banner_image_url[0:23].lower() == 'data:image/jpeg;base64,')
+              || (data.banner_image_url.size() >= 22 && data.banner_image_url[0:22].lower() == 'data:image/jpg;base64,')
+              || (data.banner_image_url.size() >= 23 && data.banner_image_url[0:23].lower() == 'data:image/webp;base64,')
+              || (data.banner_image_url.size() >= 22 && data.banner_image_url[0:22].lower() == 'data:image/gif;base64,')
             )
           )
         )
@@ -437,9 +442,13 @@ service cloud.firestore {
           || (
             data.banner_link_url is string
             && data.banner_link_url.size() <= 2000
-            && data.banner_link_url.matches('^https?://.*')
+            && (
+              (data.banner_link_url.size() >= 8 && data.banner_link_url[0:8].lower() == 'https://')
+              || (data.banner_link_url.size() >= 7 && data.banner_link_url[0:7].lower() == 'http://')
+            )
           )
         )
+        && isOptionalBool(data, 'banner_as_modal')
         && data.banner_audience in ['all', 'free', 'premium']
         && data.banner_tone in ['info', 'promo', 'warning']
         && isOptionalString(data, 'banner_updated_at', 40)

@@ -1098,6 +1098,7 @@ export function Admin({ user, onBack }: AdminProps) {
         banner_message: next.banner_message ? next.banner_message : null,
         banner_image_url: next.banner_image_url ? next.banner_image_url : null,
         banner_link_url: next.banner_link_url ? next.banner_link_url : null,
+        banner_as_modal: Boolean(next.banner_as_modal),
         banner_audience: next.banner_audience,
         banner_tone: next.banner_tone,
         banner_updated_at: next.banner_updated_at ? next.banner_updated_at : null,
@@ -1122,7 +1123,7 @@ export function Admin({ user, onBack }: AdminProps) {
         details:
           kind === 'banner'
             ? next.banner_enabled
-              ? `Banner ativado (${audienceLabel}): ${next.banner_title || next.banner_message || (next.banner_image_url ? 'Banner com imagem' : 'Sem título')}`
+              ? `${next.banner_as_modal ? 'Janela modal' : 'Banner'} ativado (${audienceLabel}): ${next.banner_title || next.banner_message || (next.banner_image_url ? 'Banner com imagem' : 'Sem título')}`
               : 'Banner de aviso desativado.'
             : `Mensal: ${formatCurrencyBRL(next.monthly_price)} | Anual: ${formatCurrencyBRL(next.yearly_price)} | Bônus indicação: ${bonusDays}d | PIX: ${next.pix_key}`,
       });

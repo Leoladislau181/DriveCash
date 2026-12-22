@@ -27,6 +27,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   banner_message: '',
   banner_image_url: '',
   banner_link_url: '',
+  banner_as_modal: false,
   banner_audience: 'all',
   banner_tone: 'info',
   banner_updated_at: '',
@@ -104,6 +105,7 @@ export function docToAppSettings(data: Record<string, unknown> | undefined | nul
       typeof data.banner_link_url === 'string' && isSafeBannerLinkUrl(data.banner_link_url)
         ? data.banner_link_url.trim()
         : '',
+    banner_as_modal: Boolean(data.banner_as_modal),
     banner_audience: audience,
     banner_tone: tone,
     banner_updated_at: typeof data.banner_updated_at === 'string' ? data.banner_updated_at : '',
@@ -213,6 +215,7 @@ export function getBannerVersionKey(
     | 'banner_message'
     | 'banner_image_url'
     | 'banner_link_url'
+    | 'banner_as_modal'
     | 'banner_audience'
     | 'banner_tone'
   >,
@@ -221,6 +224,7 @@ export function getBannerVersionKey(
     [
       settings.banner_audience,
       settings.banner_tone,
+      settings.banner_as_modal ? 'modal' : 'banner',
       settings.banner_title?.trim() || '',
       settings.banner_message?.trim() || '',
       settings.banner_image_url?.trim() || '',
@@ -279,6 +283,7 @@ export function validateAppSettingsInput(
     | 'banner_message'
     | 'banner_image_url'
     | 'banner_link_url'
+    | 'banner_as_modal'
     | 'banner_audience'
     | 'banner_tone'
   >,
@@ -336,6 +341,7 @@ export function validateAppSettingsInput(
       banner_message: bannerMessage,
       banner_image_url: imageResult.normalized,
       banner_link_url: linkResult.normalized,
+      banner_as_modal: Boolean(input.banner_as_modal),
       banner_audience: input.banner_audience,
       banner_tone: input.banner_tone,
     },

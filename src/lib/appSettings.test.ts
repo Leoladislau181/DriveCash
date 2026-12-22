@@ -202,6 +202,17 @@ describe('appSettings', () => {
       ),
     ).toBe(true);
 
+    // Changing modal toggle, audience, or tone makes it reappear
+    expect(
+      shouldShowBannerToUser({ ...base, banner_as_modal: true }, false, dismissedKey),
+    ).toBe(true);
+    expect(
+      shouldShowBannerToUser({ ...base, banner_audience: 'free' }, false, dismissedKey),
+    ).toBe(true);
+    expect(
+      shouldShowBannerToUser({ ...base, banner_tone: 'promo' }, false, dismissedKey),
+    ).toBe(true);
+
     // Image-only banner without title or message still shows
     const imageOnly = {
       ...base,
@@ -211,7 +222,7 @@ describe('appSettings', () => {
     expect(shouldShowBannerToUser(imageOnly, false, null)).toBe(true);
   });
 
-  it('strips unsafe banner image/link URLs when reading from Firestore document', () => {
+  it('strips unsafe banner image/link URLs and defaults banner_as_modal to false', () => {
     const sanitized = docToAppSettings({
       monthly_price: 9.99,
       yearly_price: 59.99,
@@ -225,5 +236,18 @@ describe('appSettings', () => {
     });
     expect(sanitized.banner_image_url).toBe('');
     expect(sanitized.banner_link_url).toBe('');
+    expect(sanitized.banner_as_modal).toBe(false);
+
+    const modalOn = docToAppSettings({
+      monthly_price: 9.99,
+      yearly_price: 59.99,
+      pix_key: 'pix@drivecash.app',
+      referral_bonus_days: 30,
+      banner_enabled: true,
+      banner_audience: 'all',
+      banner_tone: 'info',
+      banner_as_modal: true,
+    });
+    expect(modalOn.banner_as_modal).toBe(true);
   });
 });

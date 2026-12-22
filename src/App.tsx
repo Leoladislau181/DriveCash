@@ -527,6 +527,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
           message={appSettings.banner_message}
           imageUrl={appSettings.banner_image_url}
           linkUrl={appSettings.banner_link_url}
+          asModal={Boolean(appSettings.banner_as_modal)}
           tone={appSettings.banner_tone}
           onDismiss={handleDismissBanner}
           className="mb-4"

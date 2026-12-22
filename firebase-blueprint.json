@@ -304,6 +304,7 @@
         "banner_message": { "type": "string", "maxLength": 500 },
         "banner_image_url": { "type": "string", "maxLength": 350000 },
         "banner_link_url": { "type": "string", "maxLength": 2000 },
+        "banner_as_modal": { "type": "boolean" },
         "banner_audience": { "type": "string", "enum": ["all", "free", "premium"] },
         "banner_tone": { "type": "string", "enum": ["info", "promo", "warning"] },
         "banner_updated_at": { "type": "string", "maxLength": 40 },

@@ -98,7 +98,7 @@ async function compressBannerImageFile(file: File): Promise<string> {
     });
 
     const maxWidth = 1200;
-    const maxHeight = 600;
+    const maxHeight = 1200;
     let scale = Math.min(1, maxWidth / Math.max(1, img.naturalWidth), maxHeight / Math.max(1, img.naturalHeight));
 
     const canvas = document.createElement('canvas');
@@ -154,6 +154,8 @@ export function AdminSettingsTab({
   const [bannerMessage, setBannerMessage] = useState(settings.banner_message || '');
   const [bannerImageUrl, setBannerImageUrl] = useState(settings.banner_image_url || '');
   const [bannerLinkUrl, setBannerLinkUrl] = useState(settings.banner_link_url || '');
+  const [bannerAsModal, setBannerAsModal] = useState(Boolean(settings.banner_as_modal));
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [bannerAudience, setBannerAudience] = useState<BannerAudience>(settings.banner_audience);
   const [bannerTone, setBannerTone] = useState<BannerTone>(settings.banner_tone);
   const [bannerUploadLoading, setBannerUploadLoading] = useState(false);
@@ -179,6 +181,7 @@ export function AdminSettingsTab({
     setBannerMessage(settings.banner_message || '');
     setBannerImageUrl(settings.banner_image_url || '');
     setBannerLinkUrl(settings.banner_link_url || '');
+    setBannerAsModal(Boolean(settings.banner_as_modal));
     setBannerImageError('');
     setBannerAudience(settings.banner_audience);
     setBannerTone(settings.banner_tone);
@@ -251,6 +254,7 @@ export function AdminSettingsTab({
       banner_message: bannerMessage,
       banner_image_url: bannerImageUrl,
       banner_link_url: bannerLinkUrl,
+      banner_as_modal: bannerAsModal,
       banner_audience: bannerAudience,
       banner_tone: bannerTone,
     });
@@ -493,18 +497,67 @@ export function AdminSettingsTab({
               )}
             </div>
 
+            <label
+              htmlFor="admin-banner-as-modal"
+              className="flex items-start gap-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/40 px-3.5 py-2.5 cursor-pointer select-none"
+            >
+              <input
+                id="admin-banner-as-modal"
+                type="checkbox"
+                checked={bannerAsModal}
+                onChange={(e) => {
+                  setBannerAsModal(e.target.checked);
+                  if (!e.target.checked) setPreviewModalOpen(false);
+                }}
+                className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
+                  Mostrar como janela (modal)
+                </p>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Quando ligado, o aviso abre por cima da tela com fundo escurecido em vez de aparecer no topo.
+                </p>
+              </div>
+            </label>
+
             {(bannerTitle.trim() || bannerMessage.trim() || isSafeBannerImageUrl(bannerImageUrl)) && (
               <div className="space-y-1.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                  Pré-visualização
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                    Pré-visualização
+                  </p>
+                  {bannerAsModal && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModalOpen(true)}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+                    >
+                      Testar janela modal
+                    </button>
+                  )}
+                </div>
                 <AnnouncementBanner
                   title={bannerTitle}
                   message={bannerMessage}
                   imageUrl={bannerImageUrl}
                   linkUrl={bannerLinkUrl}
+                  asModal={bannerAsModal}
+                  inlinePreview={bannerAsModal}
                   tone={bannerTone}
+                  onDismiss={bannerAsModal ? () => undefined : undefined}
                 />
+                {bannerAsModal && previewModalOpen && (
+                  <AnnouncementBanner
+                    title={bannerTitle}
+                    message={bannerMessage}
+                    imageUrl={bannerImageUrl}
+                    linkUrl={bannerLinkUrl}
+                    asModal
+                    tone={bannerTone}
+                    onDismiss={() => setPreviewModalOpen(false)}
+                  />
+                )}
               </div>
             )}
 
