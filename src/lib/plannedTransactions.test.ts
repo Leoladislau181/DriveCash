@@ -688,4 +688,186 @@ describe('plannedTransactions', () => {
     expect(afterConfirm.custoDeTerRealizado).toBe(1200);
     expect(afterConfirm.custoDeRodar).toBe(0);
   });
+
+  it('generates current month and next 3 months for financed vehicle when due day already passed (2026-12-22, due day 5), without duplicating past or existing months', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-real',
+      user_id: 'u1',
+      name: 'Carro Financiado',
+      plate: 'REA-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 10000,
+      installment_value: 1284.57,
+      installments_total: 36,
+      installments_paid: 23,
+      payment_due_day: 5,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const plan = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: financed,
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-22',
+      monthsAhead: 3,
+    });
+
+    expect(plan.toUpdate).toEqual([]);
+    expect(plan.toDeleteIds).toEqual([]);
+    expect(plan.toCreate.map((d) => d.payload.data)).toEqual([
+      '2026-12-05',
+      '2027-01-05',
+      '2027-02-05',
+      '2027-03-05',
+    ]);
+    expect(plan.toCreate.map((d) => d.payload.valor)).toEqual([
+      1284.57,
+      1284.57,
+      1284.57,
+      1284.57,
+    ]);
+    expect(plan.toCreate.map((d) => d.payload.observacao)).toEqual([
+      'Parcela 24/36 - Carro Financiado',
+      'Parcela 25/36 - Carro Financiado',
+      'Parcela 26/36 - Carro Financiado',
+      'Parcela 27/36 - Carro Financiado',
+    ]);
+
+    const saved: Lancamento[] = plan.toCreate.map((d) => ({
+      id: d.docId,
+      ...d.payload,
+      created_at: '2026-12-22T12:00:00Z',
+    }));
+
+    // Re-running on save must produce zero duplicates
+    const rerun = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: financed,
+      categorias,
+      existingLancamentos: saved,
+      todayStr: '2026-12-22',
+      monthsAhead: 3,
+    });
+    expect(rerun).toEqual({ toCreate: [], toUpdate: [], toDeleteIds: [] });
+
+    // Editing value updates current month (2026-12-05) and future planned entries in place
+    const editedPlan = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: { ...financed, installment_value: 1300 },
+      categorias,
+      existingLancamentos: saved,
+      todayStr: '2026-12-22',
+      monthsAhead: 3,
+    });
+    expect(editedPlan.toCreate).toEqual([]);
+    expect(editedPlan.toDeleteIds).toEqual([]);
+    expect(editedPlan.toUpdate).toHaveLength(4);
+    expect(editedPlan.toUpdate[0].id).toBe('plan_fin_v-fin-real_2026-12-05');
+    expect(editedPlan.toUpdate[0].updates.valor).toBe(1300);
+
+    // Existing realized December entry prevents duplicating December and shifts numbering cleanly
+    const withRealizedDec: Lancamento[] = [
+      {
+        id: 'real-nov',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-real',
+        valor: 1284.57,
+        data: '2026-11-05',
+        observacao: 'Parcela 22/36 - Carro Financiado',
+        status: 'realized',
+        planned_source: 'vehicle_financing',
+        created_at: '2026-11-05T10:00:00Z',
+      },
+      {
+        id: 'real-dec',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-real',
+        valor: 1284.57,
+        data: '2026-12-05',
+        observacao: 'Parcela 23/36 - Carro Financiado',
+        status: 'realized',
+        planned_source: 'vehicle_financing',
+        created_at: '2026-12-05T10:00:00Z',
+      },
+    ];
+    const planWithDecPaid = buildVehiclePlannedSyncPlan({
+      userId: 'u1',
+      vehicle: financed,
+      categorias,
+      existingLancamentos: withRealizedDec,
+      todayStr: '2026-12-22',
+      monthsAhead: 3,
+    });
+    expect(planWithDecPaid.toCreate.map((d) => d.payload.data)).toEqual([
+      '2027-01-05',
+      '2027-02-05',
+      '2027-03-05',
+    ]);
+    expect(planWithDecPaid.toCreate.map((d) => d.payload.observacao)).toEqual([
+      'Parcela 24/36 - Carro Financiado',
+      'Parcela 25/36 - Carro Financiado',
+      'Parcela 26/36 - Carro Financiado',
+    ]);
+    expect(planWithDecPaid.toDeleteIds).toEqual([]);
+  });
+
+  it('generates current month for monthly rented vehicle when due day already passed, without creating past months or violating contract_start_date', () => {
+    const rented: Vehicle = {
+      id: 'v-rent-dec',
+      user_id: 'u1',
+      name: 'Kwid Mensal',
+      plate: 'KWD-2026',
+      type: 'rented',
+      ownership_type: 'rented',
+      status: 'active',
+      initial_odometer: 1000,
+      contract_value: 2100,
+      rental_billing_period: 'monthly',
+      rental_due_day: 5,
+      contract_start_date: '2026-10-01',
+      created_at: '2026-10-01T00:00:00Z',
+    };
+
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: 'u1',
+      vehicles: [rented],
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-22',
+      monthsAhead: 3,
+    });
+    expect(drafts.map((d) => d.payload.data)).toEqual([
+      '2026-12-05',
+      '2027-01-05',
+      '2027-02-05',
+      '2027-03-05',
+    ]);
+
+    // Contract starting mid-December must NOT create 2026-12-05 before contract start
+    const midDecStart: Vehicle = {
+      ...rented,
+      id: 'v-rent-mid',
+      contract_start_date: '2026-12-15',
+    };
+    const midDrafts = generateMissingPlannedVehicleEntries({
+      userId: 'u1',
+      vehicles: [midDecStart],
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-22',
+      monthsAhead: 3,
+    });
+    expect(midDrafts.map((d) => d.payload.data)).toEqual([
+      '2027-01-05',
+      '2027-02-05',
+      '2027-03-05',
+    ]);
+  });
 });

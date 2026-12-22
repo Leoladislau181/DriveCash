@@ -250,7 +250,8 @@ function getMonthlyOccurrences(
   minStartDate?: Date | null
 ): string[] {
   const results: string[] = [];
-  const baseDate = minStartDate && minStartDate > today ? minStartDate : today;
+  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const baseDate = minStartDate && minStartDate > currentMonthStart ? minStartDate : currentMonthStart;
   const startYear = baseDate.getFullYear();
   const startMonth = baseDate.getMonth();
 
@@ -262,7 +263,7 @@ function getMonthlyOccurrences(
       dueDay
     );
     if (candidate < baseDate) continue;
-    if (candidate < today) continue;
+    if (candidate < currentMonthStart) continue;
     if (candidate > maxDate) break;
     results.push(formatDateSafe(candidate));
   }
@@ -448,6 +449,7 @@ export function generateMissingPlannedVehicleEntries({
   const today = parseDateSafe(todayStr);
   if (!userId || !today) return [];
 
+  const currentMonthStartStr = `${todayStr.slice(0, 7)}-01`;
   const cappedMonths = Math.max(1, Math.min(3, Math.floor(monthsAhead)));
   const defaultMaxDate = addMonths(today, cappedMonths);
 
@@ -509,7 +511,7 @@ export function generateMissingPlannedVehicleEntries({
       );
 
       for (const dateStr of dates) {
-        if (dateStr < todayStr) continue;
+        if (isWeekly ? dateStr < todayStr : dateStr < currentMonthStartStr) continue;
         const ym = dateStr.slice(0, 7);
         const plannedKey = buildPlannedKey('vehicle_rental', vehicle.id, dateStr);
         const docId = buildPlannedDocId('vehicle_rental', vehicle.id, dateStr);
@@ -568,7 +570,7 @@ export function generateMissingPlannedVehicleEntries({
 
       let scheduledOffset = 0;
       for (const dateStr of dates) {
-        if (dateStr < todayStr) continue;
+        if (dateStr < currentMonthStartStr) continue;
         if (scheduledOffset >= remaining) break;
 
         const ym = dateStr.slice(0, 7);
@@ -665,11 +667,17 @@ export function buildVehiclePlannedSyncPlan(params: {
     return { toCreate: [], toUpdate: [], toDeleteIds: [] };
   }
 
+  const currentMonthStartStr = `${todayStr.slice(0, 7)}-01`;
+  const isWeeklyRental =
+    resolveVehicleOwnershipType(vehicle) === 'rented' &&
+    vehicle.rental_billing_period === 'weekly';
+  const rentalManagedFloor = isWeeklyRental ? todayStr : currentMonthStartStr;
+
   const autoFutureFinancing = existingLancamentos
     .filter(
       (item) =>
         isAutoPlannedForVehicle(item, vehicle.id, 'vehicle_financing') &&
-        (item.data || '').slice(0, 10) >= todayStr,
+        (item.data || '').slice(0, 10) >= currentMonthStartStr,
     )
     .sort((a, b) => (a.data || '').localeCompare(b.data || ''));
 
@@ -677,7 +685,7 @@ export function buildVehiclePlannedSyncPlan(params: {
     .filter(
       (item) =>
         isAutoPlannedForVehicle(item, vehicle.id, 'vehicle_rental') &&
-        (item.data || '').slice(0, 10) >= todayStr,
+        (item.data || '').slice(0, 10) >= rentalManagedFloor,
     )
     .sort((a, b) => (a.data || '').localeCompare(b.data || ''));
 
@@ -715,9 +723,6 @@ export function buildVehiclePlannedSyncPlan(params: {
     ownership === 'rented' ? autoFutureRental : autoFutureFinancing;
   const otherSourceExisting =
     ownership === 'rented' ? autoFutureFinancing : autoFutureRental;
-
-  const isWeeklyRental =
-    ownership === 'rented' && vehicle.rental_billing_period === 'weekly';
 
   const toDeleteIds: string[] = otherSourceExisting.map((item) => item.id);
   const toUpdate: VehiclePlannedSyncPlan['toUpdate'] = [];

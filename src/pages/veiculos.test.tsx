@@ -960,5 +960,88 @@ describe('Veiculos patrimônio estimado card', () => {
     expect((updateArgs[1] as { valor: number }).valor).toBe(1250);
     expect(mockBatchDelete).not.toHaveBeenCalled();
   });
+
+  it('creates planned installments for Dec/2026, Jan/2027, Feb/2027, and Mar/2027 when updating financed vehicle on 2026-12-22 with due day 5', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 22, 12, 0, 0));
+    try {
+      const financed: Vehicle = {
+        id: 'v-fin-real',
+        user_id: 'u1',
+        name: 'Onix Financiado',
+        plate: 'ONX-2026',
+        type: 'own',
+        ownership_type: 'financed',
+        status: 'active',
+        initial_odometer: 15000,
+        installment_value: 1284.57,
+        installments_total: 36,
+        installments_paid: 23,
+        payment_due_day: 5,
+        created_at: '2026-01-01T00:00:00Z',
+      };
+
+      const parcelCat: Categoria = {
+        id: 'u1_default_parcela_veiculo',
+        user_id: 'u1',
+        nome: 'Parcela do veículo',
+        tipo: 'despesa',
+        is_system_default: true,
+        created_at: '2026-01-01T00:00:00Z',
+      };
+
+      render(
+        <FeatureProvider user={user}>
+          <Veiculos
+            vehicles={[financed]}
+            categorias={[parcelCat]}
+            lancamentos={[]}
+            manutencoes={[]}
+            workShifts={[]}
+            refetch={vi.fn()}
+            user={user}
+          />
+        </FeatureProvider>,
+      );
+
+      fireEvent.click(screen.getByTitle('Editar'));
+      fireEvent.click(screen.getByRole('button', { name: 'Atualizar Veículo' }));
+
+      await waitFor(() => {
+        expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+        expect(mockBatchSet).toHaveBeenCalledTimes(4);
+        expect(mockBatchCommit).toHaveBeenCalledTimes(1);
+      });
+
+      const createdIds = mockBatchSet.mock.calls.map((c) => (c[0] as { id: string }).id);
+      const createdPayloads = mockBatchSet.mock.calls.map(
+        (c) => c[1] as { data: string; valor: number; status: string; observacao: string; planned_source: string },
+      );
+
+      expect(createdIds).toEqual([
+        'plan_fin_v-fin-real_2026-12-05',
+        'plan_fin_v-fin-real_2027-01-05',
+        'plan_fin_v-fin-real_2027-02-05',
+        'plan_fin_v-fin-real_2027-03-05',
+      ]);
+      expect(createdPayloads.map((p) => p.data)).toEqual([
+        '2026-12-05',
+        '2027-01-05',
+        '2027-02-05',
+        '2027-03-05',
+      ]);
+      expect(createdPayloads.every((p) => p.valor === 1284.57)).toBe(true);
+      expect(createdPayloads.every((p) => p.status === 'planned')).toBe(true);
+      expect(createdPayloads.every((p) => p.planned_source === 'vehicle_financing')).toBe(true);
+      expect(createdPayloads.map((p) => p.observacao)).toEqual([
+        'Parcela 24/36 - Onix Financiado',
+        'Parcela 25/36 - Onix Financiado',
+        'Parcela 26/36 - Onix Financiado',
+        'Parcela 27/36 - Onix Financiado',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 

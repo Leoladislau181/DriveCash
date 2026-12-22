@@ -1266,6 +1266,55 @@ describe('Dashboard insurance renewal alerts and planned insurance', () => {
       vi.useRealTimers();
     }
   });
+
+  it('shows the planned strip on Início on 2026-12-22 when the 2026-12-05 planned installment (R$ 1.284,57) is present', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 22, 12, 0, 0));
+    try {
+      const decInstallment: Lancamento = {
+        id: 'plan_fin_v-fin-real_2026-12-05',
+        user_id: 'u1',
+        tipo: 'despesa',
+        categoria_id: 'c-parc',
+        categorias: {
+          id: 'c-parc',
+          user_id: 'u1',
+          nome: 'Parcela do veículo',
+          tipo: 'despesa',
+          is_system_default: true,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        vehicle_id: 'v-fin-real',
+        valor: 1284.57,
+        data: '2026-12-05',
+        observacao: 'Parcela 24/36 - Onix Financiado',
+        status: 'planned',
+        planned_source: 'vehicle_financing',
+        planned_key: 'financing_v-fin-real_2026-12-05',
+        created_at: '2026-12-22T12:00:00Z',
+      };
+
+      render(
+        <FeatureProvider user={baseUser}>
+          <Dashboard
+            user={baseUser}
+            vehicles={vehicles}
+            categorias={categorias}
+            lancamentos={[decInstallment]}
+            manutencoes={[]}
+            workShifts={workShifts}
+            calculatorGoals={[]}
+            refetch={vi.fn()}
+          />
+        </FeatureProvider>,
+      );
+
+      expect(screen.getByTestId('dashboard-planned-strip')).toBeTruthy();
+      expect(screen.getByTestId('planned-strip-a-pagar').textContent).toContain('1.284,57');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 
