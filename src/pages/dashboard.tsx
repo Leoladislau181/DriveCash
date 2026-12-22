@@ -56,6 +56,7 @@ import {
   isEnergyExpenseCategoryName,
   parseEnergyKwhInput,
 } from '@/lib/vehicleEnergy';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface DashboardProps {
   lancamentos: Lancamento[];
@@ -650,7 +651,9 @@ export function Dashboard({
           : 'Abastecimento'),
       });
 
+      let quickSavedOffline = false;
       if (!isNetworkOnline()) {
+        quickSavedOffline = true;
         await enqueueOfflineItem({
           userId: user.id,
           kind: 'create_lancamento',
@@ -668,8 +671,18 @@ export function Dashboard({
           });
           await attachReferralProgressToBatch(quickBatch, user.id, quickRef.id);
           await quickBatch.commit();
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'upsert',
+            item: {
+              id: quickRef.id,
+              ...sanitizedQuickPayload,
+              created_at: new Date().toISOString(),
+            } as Lancamento,
+          });
         } catch (err) {
           if (isOfflineNetworkError(err)) {
+            quickSavedOffline = true;
             await enqueueOfflineItem({
               userId: user.id,
               kind: 'create_lancamento',
@@ -692,6 +705,13 @@ export function Dashboard({
       setQuickEvKwhStr('');
       setQuickObservacao('');
       setQuickEntryOpen(false);
+      showAppToast(
+        quickSavedOffline
+          ? 'Salvo offline — aguardando envio.'
+          : isEv
+            ? 'Recarga registrada!'
+            : 'Abastecimento registrado!',
+      );
       refetch();
     } catch {
       setErrorMsg(isEv ? 'Erro ao registrar recarga.' : 'Erro ao registrar abastecimento.');
@@ -771,39 +791,57 @@ export function Dashboard({
 
     setPerformLoading(true);
     try {
+      const nextPerformKm = Math.max(0, Number(performKm) || 0);
       try {
         await updateDoc(doc(db, 'manutencoes', performManutencao.id), {
-          ultimo_km_realizado: Math.max(0, Number(performKm) || 0),
+          ultimo_km_realizado: nextPerformKm,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `manutencoes/${performManutencao.id}`);
       }
+      notifyFinancePatch(user.id, {
+        collection: 'manutencoes',
+        op: 'upsert',
+        item: { ...performManutencao, ultimo_km_realizado: nextPerformKm },
+      });
+
+      const sanitizedPerformLanc = sanitizeLancamentoInput({
+        user_id: user.id,
+        tipo: 'despesa',
+        categoria_id: maintCategory.id,
+        vehicle_id: performVehicle.id,
+        valor: valorNum,
+        data: performDate,
+        odometer: Number(performKm),
+        observacao: performObs,
+      });
 
       try {
         const performBatch = writeBatch(db);
         const performRef = doc(collection(db, 'lancamentos'));
         performBatch.set(performRef, {
-          ...sanitizeLancamentoInput({
-            user_id: user.id,
-            tipo: 'despesa',
-            categoria_id: maintCategory.id,
-            vehicle_id: performVehicle.id,
-            valor: valorNum,
-            data: performDate,
-            odometer: Number(performKm),
-            observacao: performObs,
-          }),
+          ...sanitizedPerformLanc,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
         await attachReferralProgressToBatch(performBatch, user.id, performRef.id);
         await performBatch.commit();
+        notifyFinancePatch(user.id, {
+          collection: 'lancamentos',
+          op: 'upsert',
+          item: {
+            id: performRef.id,
+            ...sanitizedPerformLanc,
+            created_at: new Date().toISOString(),
+          } as Lancamento,
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'lancamentos');
       }
 
       setPerformModalOpen(false);
+      showAppToast('Manutenção registrada!');
       refetch();
     } catch {
       setErrorMsg('Erro ao registrar manutenção.');
@@ -839,7 +877,9 @@ export function Dashboard({
         observacao: 'Lançamento de ganhos',
       });
 
+      let incomeSavedOffline = false;
       if (!isNetworkOnline()) {
+        incomeSavedOffline = true;
         await enqueueOfflineItem({
           userId: user.id,
           kind: 'create_lancamento',
@@ -857,8 +897,18 @@ export function Dashboard({
           });
           await attachReferralProgressToBatch(incomeBatch, user.id, incomeRef.id);
           await incomeBatch.commit();
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'upsert',
+            item: {
+              id: incomeRef.id,
+              ...sanitizedIncomePayload,
+              created_at: new Date().toISOString(),
+            } as Lancamento,
+          });
         } catch (err) {
           if (isOfflineNetworkError(err)) {
+            incomeSavedOffline = true;
             await enqueueOfflineItem({
               userId: user.id,
               kind: 'create_lancamento',
@@ -873,6 +923,7 @@ export function Dashboard({
 
       setIncomeEntryOpen(false);
       setIncomeValueStr('');
+      showAppToast(incomeSavedOffline ? 'Salvo offline — aguardando envio.' : 'Ganho salvo!');
       refetch();
     } catch {
       setErrorMsg('Erro ao salvar ganhos.');
@@ -896,8 +947,9 @@ export function Dashboard({
     setQuickCategoryLoading(true);
     setQuickCategoryError('');
     try {
+      let createdCatId = '';
       try {
-        await addDoc(collection(db, 'categorias'), {
+        const catRef = await addDoc(collection(db, 'categorias'), {
           user_id: user.id,
           nome: trimmed,
           tipo: quickCategoryType,
@@ -905,13 +957,30 @@ export function Dashboard({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        createdCatId = catRef.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'categorias');
+      }
+
+      if (createdCatId) {
+        notifyFinancePatch(user.id, {
+          collection: 'categorias',
+          op: 'upsert',
+          item: {
+            id: createdCatId,
+            user_id: user.id,
+            nome: trimmed,
+            tipo: quickCategoryType,
+            is_system_default: false,
+            created_at: new Date().toISOString(),
+          },
+        });
       }
 
       setQuickCategoryName('');
       setQuickCategoryType('');
       setQuickCategoryOpen(false);
+      showAppToast('Categoria salva!');
       refetch();
     } catch {
       setQuickCategoryError('Erro ao criar categoria.');

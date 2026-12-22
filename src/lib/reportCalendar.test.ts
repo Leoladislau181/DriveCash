@@ -119,4 +119,29 @@ describe('reportCalendar', () => {
     expect(detail.kmTotal).toBe(210);
     expect(detail.entries.map((e) => e.id)).toEqual(['r1', 'd1', 'p1']);
   });
+
+  it('ignores planned entries in both weekday profit summary and day detail summary', () => {
+    const entries: Lancamento[] = [
+      makeEntry({ id: 'real_r', data: '2026-05-08', tipo: 'receita', valor: 300, status: 'realized' }),
+      makeEntry({ id: 'real_d', data: '2026-05-08', tipo: 'despesa', valor: 100, status: 'realized' }),
+      makeEntry({ id: 'plan_d', data: '2026-05-08', tipo: 'despesa', valor: 500, status: 'planned' }),
+      makeEntry({ id: 'plan_r', data: '2026-05-11', tipo: 'receita', valor: 900, status: 'planned' }),
+    ];
+
+    const summary = buildWeekdayProfitSummary(entries);
+    expect(summary.workedDaysCount).toBe(1);
+    expect(summary.totalProfit).toBe(200);
+    expect(summary.avgPerWorkedDay).toBe(200);
+
+    const detail = buildDayDetailSummary({
+      date: new Date(2026, 4, 8),
+      lancamentos: entries,
+      workShifts: [],
+      selectedVehicleId: 'all',
+    });
+    expect(detail.revenue).toBe(300);
+    expect(detail.expenses).toBe(100);
+    expect(detail.profit).toBe(200);
+    expect(detail.entries.map((e) => e.id)).toEqual(['real_r', 'real_d']);
+  });
 });

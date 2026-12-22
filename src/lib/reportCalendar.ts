@@ -5,6 +5,7 @@ import {
   calculateWorkShiftDistance,
   calculateWorkShiftMinutes,
 } from '@/lib/reportMetrics';
+import { isPlannedLancamento } from '@/lib/plannedTransactions';
 
 export interface WeekdayProfitStat {
   dayIndex: number; // JS getDay(): 1=Seg .. 6=Sáb, 0=Dom
@@ -63,6 +64,7 @@ export function buildWeekdayProfitSummary(
   const byDate = new Map<string, { date: Date; revenue: number; expenses: number }>();
 
   filteredLancamentos.forEach((l) => {
+    if (isPlannedLancamento(l)) return;
     if (l.tipo !== 'receita' && l.tipo !== 'despesa') return;
     const date = parseLocalDate(l.data);
     const key = format(date, 'yyyy-MM-dd');
@@ -164,7 +166,7 @@ export function buildDayDetailSummary(params: {
   let lancamentoKm = 0;
 
   const entries = lancamentos
-    .filter((l) => l.data === dateKey && matchesVehicle(l.vehicle_id))
+    .filter((l) => !isPlannedLancamento(l) && l.data === dateKey && matchesVehicle(l.vehicle_id))
     .map((l) => {
       const valor = Number(l.valor) || 0;
       if (l.tipo === 'receita') {

@@ -106,6 +106,11 @@ export function AdminPaymentsTab({
     [receipts, users, planPrices],
   );
 
+  const receiptCounts = useMemo(
+    () => calculatePaymentMetrics(receipts, totalUsers, activePremiumUsers, new Date(), planPrices),
+    [receipts, totalUsers, activePremiumUsers, planPrices],
+  );
+
   const metrics = useMemo(() => {
     if (activations) {
       return calculateActivationRevenueMetrics(
@@ -118,15 +123,12 @@ export function AdminPaymentsTab({
       );
     }
     return {
-      ...calculatePaymentMetrics(receipts, totalUsers, activePremiumUsers, new Date(), planPrices),
+      ...receiptCounts,
       unclassifiedCount: 0,
     };
-  }, [receipts, activations, totalUsers, activePremiumUsers, planPrices]);
+  }, [receipts, activations, totalUsers, activePremiumUsers, planPrices, receiptCounts]);
 
-  const approvedReceiptsCount = useMemo(
-    () => receipts.filter((r) => r.status === 'approved').length,
-    [receipts],
-  );
+  const approvedReceiptsCount = receiptCounts.approvedCount;
 
   const filteredReceipts = useMemo(
     () => filterPaymentReceipts(enrichedReceipts, { status: statusFilter, plan: planFilter, search }),
@@ -135,9 +137,9 @@ export function AdminPaymentsTab({
 
   const statusTabs: { value: PaymentStatusFilter; label: string; count: number }[] = [
     { value: 'all', label: 'Todos', count: receipts.length },
-    { value: 'pending', label: 'Pendentes', count: metrics.pendingCount },
+    { value: 'pending', label: 'Pendentes', count: receiptCounts.pendingCount },
     { value: 'approved', label: 'Aprovados', count: approvedReceiptsCount },
-    { value: 'rejected', label: 'Rejeitados', count: metrics.rejectedCount },
+    { value: 'rejected', label: 'Rejeitados', count: receiptCounts.rejectedCount },
   ];
 
   const handleOpenPreview = (receipt: EnrichedPaymentReceipt) => {
@@ -170,10 +172,10 @@ export function AdminPaymentsTab({
                   Pendentes
                 </p>
                 <p className="text-2xl font-bold text-gray-900 dark:text-gray-100 tabular-nums mt-0.5">
-                  {metrics.pendingCount}
+                  {receiptCounts.pendingCount}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5 truncate">
-                  {formatCurrencyBRL(metrics.pendingAmount)} em análise
+                  {formatCurrencyBRL(receiptCounts.pendingAmount)} em análise
                 </p>
               </div>
             </div>
@@ -194,8 +196,11 @@ export function AdminPaymentsTab({
                   {formatCurrencyBRL(metrics.approvedMonthAmount)}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                  {metrics.approvedMonthCount}{' '}
-                  {metrics.approvedMonthCount === 1 ? 'aprovado este mês' : 'aprovados este mês'}
+                  {receiptCounts.approvedMonthCount}{' '}
+                  {receiptCounts.approvedMonthCount === 1 ? 'aprovado este mês' : 'aprovados este mês'}
+                  {receiptCounts.approvedMonthCount > metrics.approvedMonthCount
+                    ? ` (${metrics.approvedMonthCount} pago${metrics.approvedMonthCount === 1 ? '' : 's'})`
+                    : ''}
                 </p>
               </div>
             </div>
@@ -216,8 +221,13 @@ export function AdminPaymentsTab({
                   {formatCurrencyBRL(metrics.approvedTotalAmount)}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                  {metrics.approvedMonthlyCount} mensal • {metrics.approvedYearlyCount} anual
+                  {receiptCounts.approvedMonthlyCount} mensal • {receiptCounts.approvedYearlyCount} anual
                 </p>
+                {receiptCounts.approvedCount > metrics.approvedCount && (
+                  <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5 truncate">
+                    {metrics.approvedCount} na receita ({receiptCounts.approvedCount - metrics.approvedCount} teste/bônus)
+                  </p>
+                )}
               </div>
             </div>
           </CardContent>

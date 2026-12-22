@@ -32,6 +32,7 @@ import {
   resolveVehicleInsuranceMonthlyCost,
   type CalcMode,
 } from '@/lib/calculatorGoal';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 type SimulatedFlexFuel = 'gasolina' | 'etanol';
 
@@ -209,13 +210,30 @@ export function CalculadoraGanhos({
     }
 
     try {
+      let createdGoalId = '';
       try {
-        await addDoc(collection(db, 'calculator_goals'), goalPayload);
+        const docRef = await addDoc(collection(db, 'calculator_goals'), goalPayload);
+        createdGoalId = docRef.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'calculator_goals');
       }
 
+      if (createdGoalId) {
+        const createdGoal: CalculatorGoal = {
+          id: createdGoalId,
+          ...(goalPayload as Omit<CalculatorGoal, 'id' | 'created_at' | 'vehicles'>),
+          created_at: new Date().toISOString(),
+        };
+        setGoals((prev) => [createdGoal, ...prev.filter((g) => g.id !== createdGoal.id)]);
+        notifyFinancePatch(user.id, {
+          collection: 'calculatorGoals',
+          op: 'upsert',
+          item: createdGoal,
+        });
+      }
+
       setSuccessMsg('Meta ativada com sucesso!');
+      showAppToast('Meta salva!');
       setIsDateModalOpen(false);
       await fetchGoals();
       if (onGoalsChange) void onGoalsChange();
@@ -233,17 +251,24 @@ export function CalculadoraGanhos({
     setDeletingGoal(true);
     setErrorMsg('');
     try {
+      const removedId = goalToDelete.id;
       try {
-        await deleteDoc(doc(db, 'calculator_goals', goalToDelete.id));
+        await deleteDoc(doc(db, 'calculator_goals', removedId));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `calculator_goals/${goalToDelete.id}`);
+        handleFirestoreError(err, OperationType.DELETE, `calculator_goals/${removedId}`);
       }
-      setGoals((prev) => prev.filter((g) => g.id !== goalToDelete.id));
-      if (expandedSection === goalToDelete.id) {
+      setGoals((prev) => prev.filter((g) => g.id !== removedId));
+      notifyFinancePatch(user.id, {
+        collection: 'calculatorGoals',
+        op: 'delete',
+        id: removedId,
+      });
+      if (expandedSection === removedId) {
         setExpandedSection('calculator');
       }
       setGoalToDelete(null);
       setSuccessMsg('Meta excluída com sucesso.');
+      showAppToast('Meta excluída!');
       if (onGoalsChange) void onGoalsChange();
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch {

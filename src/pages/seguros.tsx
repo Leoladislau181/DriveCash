@@ -60,6 +60,7 @@ import {
 } from '@/types';
 import { formatCurrency, formatCurrencyInput, parseCurrency, parseLocalDate } from '@/lib/utils';
 import { isVehicleEligibleForInsurance, resolveVehicleOwnershipType } from '@/lib/vehicleOwnership';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 const Label: React.FC<React.LabelHTMLAttributes<HTMLLabelElement>> = ({
   className = '',
@@ -516,6 +517,41 @@ export function SegurosPage({
           }
         }
 
+        if (isNetworkOnline()) {
+          if (ensureCategory) {
+            notifyFinancePatch(user.id, {
+              collection: 'categorias',
+              op: 'upsert',
+              item: {
+                id: ensureCategory.docId,
+                user_id: user.id,
+                nome: String(ensureCategory.payload.nome || INSURANCE_CATEGORY_NAME),
+                tipo: ensureCategory.payload.tipo === 'receita' ? 'receita' : 'despesa',
+                is_system_default: Boolean(ensureCategory.payload.is_system_default),
+                is_deductible: Boolean(ensureCategory.payload.is_deductible),
+                created_at: new Date().toISOString(),
+              },
+            });
+          }
+          notifyFinancePatch(user.id, {
+            collection: 'insurances',
+            op: 'upsert',
+            item: createdObj,
+          });
+          if (plannedDrafts.length > 0) {
+            const nowIso = new Date().toISOString();
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsertMany',
+              items: plannedDrafts.map(({ docId, payload }) => ({
+                id: docId,
+                ...sanitizeLancamentoInput(payload),
+                created_at: nowIso,
+              } as Lancamento)),
+            });
+          }
+        }
+
         setDisplayInsurances((prev) => [
           createdObj,
           ...prev.filter((item) => item.id !== createdObj.id),
@@ -524,6 +560,7 @@ export function SegurosPage({
           type: 'success',
           message: 'Seguro cadastrado. Os lançamentos previstos foram gerados automaticamente.',
         });
+        showAppToast('Seguro salvo!');
       } else {
         const updatedObj: VehicleInsurance = {
           ...editingInsurance,
@@ -645,6 +682,39 @@ export function SegurosPage({
           }
         }
 
+        if (isNetworkOnline()) {
+          notifyFinancePatch(user.id, {
+            collection: 'insurances',
+            op: 'upsert',
+            item: updatedObj,
+          });
+          if (futurePlanned.length > 0) {
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsertMany',
+              items: futurePlanned.map((planned) => {
+                const yearMonth = (planned.data || '').slice(0, 7);
+                const [yStr, mStr] = yearMonth.split('-');
+                const y = Number(yStr);
+                const m0 = Number(mStr) - 1;
+                const nextDueDate =
+                  Number.isFinite(y) && Number.isFinite(m0) && m0 >= 0 && m0 <= 11
+                    ? resolveClampedDueDate(y, m0, updatedObj.due_day)
+                    : planned.data;
+                const matchParcela = /parcela\s+(\d+)\//i.exec(planned.observacao || '');
+                const parcelaNum = matchParcela ? Number(matchParcela[1]) : undefined;
+                return {
+                  ...planned,
+                  valor: nextMonthlyAmount,
+                  vehicle_id: updatedObj.vehicle_id,
+                  data: nextDueDate,
+                  observacao: buildInsuranceEntryObservation(updatedObj, vehicleName, parcelaNum),
+                };
+              }),
+            });
+          }
+        }
+
         setDisplayInsurances((prev) =>
           prev.map((item) => (item.id === updatedObj.id ? updatedObj : item)),
         );
@@ -652,6 +722,7 @@ export function SegurosPage({
           type: 'success',
           message: 'Seguro atualizado. Apenas os lançamentos previstos futuros foram ajustados.',
         });
+        showAppToast('Seguro atualizado!');
       }
 
       setIsFormOpen(false);
@@ -713,16 +784,30 @@ export function SegurosPage({
       }
 
       const endedId = endingTarget.id;
+      const endedObj: VehicleInsurance = { ...endingTarget, status: 'ended', ended_at: todayStr };
+      if (isNetworkOnline()) {
+        notifyFinancePatch(user.id, {
+          collection: 'insurances',
+          op: 'upsert',
+          item: endedObj,
+        });
+        if (futureIds.length > 0) {
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'deleteMany',
+            ids: futureIds,
+          });
+        }
+      }
       setDisplayInsurances((prev) =>
-        prev.map((item) =>
-          item.id === endedId ? { ...item, status: 'ended', ended_at: todayStr } : item,
-        ),
+        prev.map((item) => (item.id === endedId ? endedObj : item)),
       );
       setEndingTarget(null);
       setFeedback({
         type: 'success',
         message: 'Seguro encerrado. Previsões futuras foram removidas e o histórico pago foi mantido.',
       });
+      showAppToast('Seguro encerrado!');
       refetch();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao encerrar seguro.';
@@ -773,12 +858,27 @@ export function SegurosPage({
       }
 
       const deletedId = deletingTarget.id;
+      if (isNetworkOnline()) {
+        notifyFinancePatch(user.id, {
+          collection: 'insurances',
+          op: 'delete',
+          id: deletedId,
+        });
+        if (futureIds.length > 0) {
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'deleteMany',
+            ids: futureIds,
+          });
+        }
+      }
       setDisplayInsurances((prev) => prev.filter((item) => item.id !== deletedId));
       setDeletingTarget(null);
       setFeedback({
         type: 'success',
         message: 'Seguro excluído. Previsões futuras foram removidas e os lançamentos já realizados foram mantidos.',
       });
+      showAppToast('Seguro excluído!');
       refetch();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao excluir seguro.';

@@ -57,19 +57,42 @@ function parseDateFlexible(value: string | undefined | null): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-export function extractLastLancamentoIso(dataField: unknown, createdAtField: unknown): string | null {
+function endOfLocalDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+}
+
+export interface ActivityLancamentoOptions {
+  status?: unknown;
+  referenceDate?: Date;
+}
+
+export function extractLastLancamentoIso(
+  dataField: unknown,
+  createdAtField: unknown,
+  options?: ActivityLancamentoOptions,
+): string | null {
+  if (options?.status === 'planned') return null;
+
+  let parsed: Date | null = null;
   if (typeof dataField === 'string' && dataField.trim().length > 0) {
-    const parsedData = parseDateFlexible(dataField);
-    if (parsedData) return parsedData.toISOString();
+    parsed = parseDateFlexible(dataField);
   }
-  if (createdAtField) {
+  if (!parsed && createdAtField) {
     const iso = tsToIso(createdAtField, '');
     if (iso) {
-      const parsedCreated = parseDateFlexible(iso);
-      if (parsedCreated) return parsedCreated.toISOString();
+      parsed = parseDateFlexible(iso);
     }
   }
-  return null;
+  if (!parsed) return null;
+
+  if (options?.referenceDate) {
+    const maxAllowedMs = endOfLocalDay(options.referenceDate).getTime();
+    if (parsed.getTime() > maxAllowedMs) {
+      return null;
+    }
+  }
+
+  return parsed.toISOString();
 }
 
 export function buildGrowthSeries(
@@ -154,13 +177,14 @@ export function computeEngagementSummary(
   referenceDate: Date = new Date(),
 ): EngagementSummary {
   const refMs = referenceDate.getTime();
+  const maxAllowedMs = endOfLocalDay(referenceDate).getTime();
   let activeCount = 0;
   let inactiveCount = 0;
   let neverCount = 0;
 
   const rows: UserEngagementRow[] = users.map((user) => {
     const lastDate = parseDateFlexible(user.last_lancamento_at);
-    if (!lastDate) {
+    if (!lastDate || lastDate.getTime() > maxAllowedMs) {
       neverCount += 1;
       return {
         user,

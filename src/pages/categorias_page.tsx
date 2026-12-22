@@ -11,6 +11,7 @@ import { truncateString } from '@/lib/firestoreHelpers';
 import { Edit2, Trash2, Tag, ArrowLeft, X, Lock, Settings } from 'lucide-react';
 import { cn, isPremium } from '@/lib/utils';
 import { getFirstTimeCategorySuggestions } from '@/lib/onboarding';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface CategoriasPageProps {
   categorias: Categoria[];
@@ -69,26 +70,42 @@ export function CategoriasPage({
     setLoading(true);
     setErrorMsg('');
     try {
+      let createdId = '';
+      const trimmedNome = truncateString(nome, 80);
       try {
-        await addDoc(collection(db, 'categorias'), {
+        const docRef = await addDoc(collection(db, 'categorias'), {
           user_id: user.id,
-          nome: truncateString(nome, 80),
+          nome: trimmedNome,
           tipo,
           is_system_default: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        createdId = docRef.id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'categorias');
+      }
+
+      if (createdId) {
+        notifyFinancePatch(user.id, {
+          collection: 'categorias',
+          op: 'upsert',
+          item: {
+            id: createdId,
+            user_id: user.id,
+            nome: trimmedNome,
+            tipo,
+            is_system_default: false,
+            created_at: new Date().toISOString(),
+          },
+        });
       }
 
       setNome('');
       setTipo('');
       setIsAddModalOpen(false);
-      
-      setTimeout(() => {
-        refetch();
-      }, 100);
+      showAppToast('Categoria salva!');
+      refetch();
     } catch {
       setErrorMsg('Erro ao criar categoria.');
     } finally {
@@ -101,17 +118,24 @@ export function CategoriasPage({
     setLoading(true);
     setErrorMsg('');
     try {
+      const trimmedEditNome = truncateString(editNome, 80);
       try {
         await updateDoc(doc(db, 'categorias', cat.id), {
-          nome: truncateString(editNome, 80),
+          nome: trimmedEditNome,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `categorias/${cat.id}`);
       }
 
+      notifyFinancePatch(user.id, {
+        collection: 'categorias',
+        op: 'upsert',
+        item: { ...cat, nome: trimmedEditNome },
+      });
       setEditingId(null);
       setEditNome('');
+      showAppToast('Categoria atualizada!');
       refetch();
     } catch {
       setErrorMsg('Erro ao atualizar categoria.');
@@ -134,13 +158,20 @@ export function CategoriasPage({
     if (!deletingId) return;
     setErrorMsg('');
     try {
+      const removedId = deletingId;
       try {
-        await deleteDoc(doc(db, 'categorias', deletingId));
+        await deleteDoc(doc(db, 'categorias', removedId));
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `categorias/${deletingId}`);
+        handleFirestoreError(err, OperationType.DELETE, `categorias/${removedId}`);
       }
+      notifyFinancePatch(user.id, {
+        collection: 'categorias',
+        op: 'delete',
+        id: removedId,
+      });
       setDeleteModalOpen(false);
       setDeletingId(null);
+      showAppToast('Categoria excluída!');
       refetch();
     } catch {
       setErrorMsg('Erro ao excluir categoria. Verifique se há lançamentos vinculados.');

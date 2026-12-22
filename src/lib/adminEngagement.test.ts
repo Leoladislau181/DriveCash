@@ -139,4 +139,35 @@ describe('adminEngagement', () => {
     expect(series[1].key).toBe('2026-05');
     expect(series[1].premiumActivations).toBe(1);
   });
+
+  it('excludes planned entries and future-dated entries from last activity and engagement status', () => {
+    expect(
+      extractLastLancamentoIso('2026-06-15', null, { status: 'planned', referenceDate: REF }),
+    ).toBeNull();
+    expect(
+      extractLastLancamentoIso('2027-03-10', null, { status: 'realized', referenceDate: REF }),
+    ).toBeNull();
+    expect(
+      extractLastLancamentoIso('2026-06-17', null, { status: 'realized', referenceDate: REF }),
+    ).not.toBeNull();
+    expect(
+      extractLastLancamentoIso('2026-06-17', null, { status: undefined, referenceDate: REF }),
+    ).not.toBeNull();
+
+    const users = [
+      makeUser({ id: 'future_only', nome: 'Lucas', last_lancamento_at: '2027-03-10T12:00:00.000Z' }),
+      makeUser({ id: 'real_today', nome: 'Marta', last_lancamento_at: '2026-06-17T08:00:00.000Z' }),
+    ];
+    const summary = computeEngagementSummary(
+      users,
+      { totalVehicles: 0, activeVehicles: 0, totalShifts: 0, openShifts: 0, totalLancamentos: 2 },
+      30,
+      REF,
+    );
+    expect(summary.activeCount).toBe(1);
+    expect(summary.neverCount).toBe(1);
+    expect(summary.rows.find((r) => r.user.id === 'future_only')?.status).toBe('never');
+    expect(summary.rows.find((r) => r.user.id === 'future_only')?.lastActivityAt).toBeNull();
+    expect(summary.rows.find((r) => r.user.id === 'real_today')?.status).toBe('active');
+  });
 });

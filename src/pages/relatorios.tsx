@@ -685,8 +685,8 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     allDays.forEach((day, index) => {
       const dateStr = format(day, 'yyyy-MM-dd');
       
-      // Calculate profit for this day synced with unified vehicle filter
-      const dayReceitas = lancamentos
+      // Calculate profit for this day synced with unified vehicle filter (realized entries only)
+      const dayReceitas = realizedAllLancamentos
         .filter(l => {
           const matchesDate = l.data === dateStr;
           const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
@@ -694,7 +694,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         })
         .reduce((sum, l) => sum + Number(l.valor), 0);
       
-      const dayDespesas = lancamentos
+      const dayDespesas = realizedAllLancamentos
         .filter(l => {
           const matchesDate = l.data === dateStr;
           const matchesVehicle = selectedVehicleId === 'all' || l.vehicle_id === selectedVehicleId;
@@ -722,7 +722,7 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     });
 
     return { weeks, monthLabel: format(heatmapDate, 'MMMM yyyy', { locale: ptBR }) };
-  }, [heatmapDate, lancamentos, selectedVehicleId]);
+  }, [heatmapDate, realizedAllLancamentos, selectedVehicleId]);
 
   const exportToPDF = async () => {
     setExportLoading(true);

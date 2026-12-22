@@ -26,6 +26,7 @@ import { ThemeProvider } from '@/components/theme-provider';
 import { FeatureProvider } from '@/contexts/FeatureContext';
 import { PremiumModal } from '@/components/premium-modal';
 import { WelcomeWizard } from '@/components/welcome-wizard';
+import { AppToastHost } from '@/components/AppToastHost';
 import { ShieldAlert, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AnnouncementBanner } from '@/components/announcement-banner';
@@ -711,6 +712,8 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
         isOpen={isWizardOpen}
         onComplete={handleWizardComplete}
       />
+
+      <AppToastHost />
     </Layout>
   );
 }

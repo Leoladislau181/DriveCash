@@ -122,11 +122,16 @@ describe('referralCodeCleanup', () => {
 
     expect(
       formatReferralCleanupSuccessMessage({ scanned: 0, cleaned: 0, alreadyClean: 0, skipped: 0 }),
-    ).toBe('Verificação de referral_codes concluída: 0 examinado(s), 0 limpo(s) e 0 já limpo(s).');
+    ).toBe('Códigos de indicação verificados: todos os 0 registro(s) já estão em ordem.');
+
+    expect(
+      formatReferralCleanupSuccessMessage({ scanned: 3, cleaned: 1, alreadyClean: 2, skipped: 0 }),
+    ).toBe('Limpeza de códigos de indicação concluída: 1 corrigido(s) e 2 já em ordem.');
 
     expect(formatReferralCleanupSuccessMessage(result)).toBe(
-      'Verificação de referral_codes concluída: 2 examinado(s), 0 limpo(s), 1 já limpo(s) e 1 ignorado(s) (ID fora do padrão).',
+      'Verificação de códigos de indicação concluída: 0 corrigido(s), 1 já em ordem e 1 ignorado(s) (formato inválido).',
     );
+    expect(formatReferralCleanupSuccessMessage(result)).not.toContain('referral_codes');
 
     expect(
       formatReferralCleanupErrorMessage({
@@ -141,7 +146,10 @@ describe('referralCodeCleanup', () => {
       }),
     ).toContain('regras atualizadas foram publicadas');
     expect(formatReferralCleanupErrorMessage(new Error('Falha de rede'))).toBe(
-      'Erro na verificação/limpeza de referral_codes: Falha de rede',
+      'Erro ao verificar códigos de indicação: Falha de rede',
+    );
+    expect(formatReferralCleanupErrorMessage(new Error('Falha de rede'))).not.toContain(
+      'referral_codes',
     );
   });
 });

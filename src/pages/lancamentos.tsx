@@ -69,6 +69,7 @@ import {
   ObservacaoBulkMode,
   validateMergeEligibility,
 } from '@/lib/lancamentosBulk';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface LancamentosProps {
   categorias: Categoria[];
@@ -1039,7 +1040,11 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         editingId && !editingOriginal?.group_id && sanitizedPayloads.length === 1,
       );
 
+      let savedOffline = false;
+      const nowIso = new Date().toISOString();
+
       if (!editingId && !isNetworkOnline()) {
+        savedOffline = true;
         await enqueueOfflineItem({
           userId: user.id,
           kind: 'create_lancamento',
@@ -1048,6 +1053,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           ensureCategory: offlineEnsureCategory,
         });
       } else if (canQueueSingleOfflineEdit && editingId && !isNetworkOnline()) {
+        savedOffline = true;
         await upsertOfflineLancamentoUpdate(
           user.id,
           editingId,
@@ -1061,6 +1067,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       } else {
         const nowTs = serverTimestamp();
         const saveBatch = writeBatch(db);
+        const removedIds: string[] = [];
 
         if (editingId) {
           if (editingOriginal?.group_id) {
@@ -1069,8 +1076,12 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
             );
             userLancSnap.docs
               .filter(d => d.data().group_id === editingOriginal.group_id)
-              .forEach(d => saveBatch.delete(d.ref));
+              .forEach(d => {
+                removedIds.push(d.id);
+                saveBatch.delete(d.ref);
+              });
           } else {
+            removedIds.push(editingId);
             saveBatch.delete(doc(db, 'lancamentos', editingId));
           }
         }
@@ -1098,8 +1109,35 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
 
         try {
           await saveBatch.commit();
+          if (removedIds.length > 0) {
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'deleteMany',
+              ids: removedIds,
+            });
+          }
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'upsertMany',
+            items: sanitizedPayloads.map((sanitized, idx) => ({
+              id: docIds[idx],
+              ...sanitized,
+              created_at: editingOriginal?.created_at || nowIso,
+            } as Lancamento)),
+          });
+          if (editingId && financingAdjustment) {
+            const targetVeh = vehicles.find((v) => v.id === financingAdjustment.vehicleId);
+            if (targetVeh) {
+              notifyFinancePatch(user.id, {
+                collection: 'vehicles',
+                op: 'upsert',
+                item: { ...targetVeh, installments_paid: financingAdjustment.nextPaid },
+              });
+            }
+          }
         } catch (saveErr) {
           if (!editingId && isOfflineNetworkError(saveErr)) {
+            savedOffline = true;
             await enqueueOfflineItem({
               userId: user.id,
               kind: 'create_lancamento',
@@ -1108,6 +1146,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               ensureCategory: offlineEnsureCategory,
             });
           } else if (canQueueSingleOfflineEdit && editingId && isOfflineNetworkError(saveErr)) {
+            savedOffline = true;
             await upsertOfflineLancamentoUpdate(
               user.id,
               editingId,
@@ -1124,6 +1163,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         }
       }
 
+      const wasEditing = Boolean(editingId);
       setTipo('despesa');
       setItems([{ categoriaId: '', valorStr: '' }]);
       setData(format(new Date(), 'yyyy-MM-dd'));
@@ -1145,6 +1185,13 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
       setIsOdometerManuallyEdited(false);
       setEditingId(null);
       setIsFormOpen(false);
+      showAppToast(
+        savedOffline
+          ? 'Salvo offline — aguardando envio.'
+          : wasEditing
+            ? 'Lançamento atualizado!'
+            : 'Lançamento salvo!',
+      );
       refetch();
     } catch (error: any) {
       setErrorMsg(error.message || 'Erro ao salvar lançamento.');
@@ -1220,6 +1267,7 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
     if (!deletingId) return;
     try {
       const lancamento = lancamentos.find(l => l.id === deletingId);
+      const removedIds: string[] = [];
       if (lancamento?.offlineQueueId && lancamento.syncStatus) {
         await removeOfflineQueueItem(lancamento.offlineQueueId);
       } else {
@@ -1230,14 +1278,26 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
           );
           lancSnap.docs
             .filter(d => d.data().group_id === lancamento.group_id)
-            .forEach(d => delBatch.delete(d.ref));
+            .forEach(d => {
+              removedIds.push(d.id);
+              delBatch.delete(d.ref);
+            });
         } else {
+          removedIds.push(deletingId);
           delBatch.delete(doc(db, 'lancamentos', deletingId));
         }
         await delBatch.commit();
+        if (removedIds.length > 0) {
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'deleteMany',
+            ids: removedIds,
+          });
+        }
       }
       setDeleteModalOpen(false);
       setDeletingId(null);
+      showAppToast('Lançamento excluído!');
       refetch();
     } catch (error: any) {
       setErrorMsg(error.message || 'Erro ao excluir lançamento.');
@@ -1279,7 +1339,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         : undefined;
       const nextPaid = linkedVehicle ? getNextPaidInstallments(linkedVehicle) : null;
 
+      let confirmedOffline = false;
       if (!isNetworkOnline()) {
+        confirmedOffline = true;
         await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
         if (linkedVehicle && nextPaid !== null) {
           await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
@@ -1305,6 +1367,11 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               });
             }
             await batch.commit();
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsertMany',
+              items: groupItems.map((i) => ({ ...i, status: 'realized', data: confirmData })),
+            });
           } else {
             const batch = writeBatch(db);
             batch.update(doc(db, 'lancamentos', target.id), {
@@ -1318,9 +1385,22 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               });
             }
             await batch.commit();
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsert',
+              item: { ...target, status: 'realized', valor: newValor, data: confirmData },
+            });
+          }
+          if (linkedVehicle && nextPaid !== null) {
+            notifyFinancePatch(user.id, {
+              collection: 'vehicles',
+              op: 'upsert',
+              item: { ...linkedVehicle, installments_paid: nextPaid },
+            });
           }
         } catch (err) {
           if (isOfflineNetworkError(err)) {
+            confirmedOffline = true;
             await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
             if (linkedVehicle && nextPaid !== null) {
               await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
@@ -1333,9 +1413,13 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         }
       }
 
-      setSuccessMsg(
-        target.tipo === 'receita' ? 'Recebimento confirmado!' : 'Pagamento confirmado!',
-      );
+      const confirmMessage = confirmedOffline
+        ? 'Salvo offline — aguardando envio.'
+        : target.tipo === 'receita'
+          ? 'Recebimento confirmado!'
+          : 'Pagamento confirmado!';
+      setSuccessMsg(confirmMessage);
+      showAppToast(confirmMessage);
       setTimeout(() => setSuccessMsg(''), 3000);
       setConfirmingLancamento(null);
       refetch();
@@ -1363,7 +1447,9 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         : undefined;
       const prevPaid = linkedVehicle ? getPreviousPaidInstallments(linkedVehicle) : null;
 
+      let revertedOffline = false;
       if (!isNetworkOnline()) {
+        revertedOffline = true;
         await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
         if (linkedVehicle && prevPaid !== null) {
           await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
@@ -1388,6 +1474,11 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               });
             }
             await batch.commit();
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsertMany',
+              items: groupItems.map((i) => ({ ...i, status: 'planned' })),
+            });
           } else if (linkedVehicle && prevPaid !== null) {
             const batch = writeBatch(db);
             batch.update(doc(db, 'lancamentos', target.id), {
@@ -1399,14 +1490,32 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
               updatedAt: serverTimestamp(),
             });
             await batch.commit();
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsert',
+              item: { ...target, status: 'planned' },
+            });
           } else {
             await updateDoc(doc(db, 'lancamentos', target.id), {
               ...updates,
               updatedAt: serverTimestamp(),
             });
+            notifyFinancePatch(user.id, {
+              collection: 'lancamentos',
+              op: 'upsert',
+              item: { ...target, status: 'planned' },
+            });
+          }
+          if (linkedVehicle && prevPaid !== null) {
+            notifyFinancePatch(user.id, {
+              collection: 'vehicles',
+              op: 'upsert',
+              item: { ...linkedVehicle, installments_paid: prevPaid },
+            });
           }
         } catch (err) {
           if (isOfflineNetworkError(err)) {
+            revertedOffline = true;
             await upsertOfflineLancamentoUpdate(user.id, target.id, updates);
             if (linkedVehicle && prevPaid !== null) {
               await upsertOfflineVehicleUpdate(user.id, linkedVehicle.id, {
@@ -1419,7 +1528,11 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         }
       }
 
-      setSuccessMsg('Lançamento marcado como previsto.');
+      const revertMsg = revertedOffline
+        ? 'Salvo offline — aguardando envio.'
+        : 'Lançamento marcado como previsto.';
+      setSuccessMsg(revertMsg);
+      showAppToast(revertMsg);
       setTimeout(() => setSuccessMsg(''), 3000);
       refetch();
     } catch (error: any) {
@@ -1736,10 +1849,18 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         await batch.commit();
       }
 
+      const removedIds = selectedRawLancamentos.map((item) => item.id);
+      notifyFinancePatch(user.id, {
+        collection: 'lancamentos',
+        op: 'deleteMany',
+        ids: removedIds,
+      });
       const removedRows = selectedRowCount;
       setBulkDeleteOpen(false);
       exitSelectionMode();
-      setSuccessMsg(`${removedRows} ${removedRows === 1 ? 'lançamento excluído' : 'lançamentos excluídos'} com sucesso.`);
+      const bulkDeleteMsg = `${removedRows} ${removedRows === 1 ? 'lançamento excluído' : 'lançamentos excluídos'} com sucesso.`;
+      setSuccessMsg(bulkDeleteMsg);
+      showAppToast(bulkDeleteMsg);
       refetch();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao excluir lançamentos selecionados.');
@@ -1768,14 +1889,23 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         await batch.commit();
       }
 
+      notifyFinancePatch(user.id, {
+        collection: 'lancamentos',
+        op: 'upsertMany',
+        items: selectedRawLancamentos.map((item) => ({
+          ...item,
+          vehicle_id: targetVehicle || undefined,
+          vehicles: targetVehicle ? vehicles.find((v) => v.id === targetVehicle) : undefined,
+        })),
+      });
       const updatedRows = selectedRowCount;
       setBulkVehicleOpen(false);
       exitSelectionMode();
-      setSuccessMsg(
-        targetVehicle
-          ? `Veículo atribuído a ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`
-          : `Veículo removido de ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`,
-      );
+      const bulkVehMsg = targetVehicle
+        ? `Veículo atribuído a ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`
+        : `Veículo removido de ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`;
+      setSuccessMsg(bulkVehMsg);
+      showAppToast(bulkVehMsg);
       refetch();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao atribuir veículo aos lançamentos.');
@@ -1805,10 +1935,20 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         await batch.commit();
       }
 
+      notifyFinancePatch(user.id, {
+        collection: 'lancamentos',
+        op: 'upsertMany',
+        items: selectedRawLancamentos.map((item) => ({
+          ...item,
+          observacao: buildUpdatedObservacao(item.observacao, bulkObservacao, bulkObservacaoMode),
+        })),
+      });
       const updatedRows = selectedRowCount;
       setBulkObsOpen(false);
       exitSelectionMode();
-      setSuccessMsg(`Observação atualizada em ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`);
+      const bulkObsMsg = `Observação atualizada em ${updatedRows} ${updatedRows === 1 ? 'lançamento' : 'lançamentos'}.`;
+      setSuccessMsg(bulkObsMsg);
+      showAppToast(bulkObsMsg);
       refetch();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao atualizar observação dos lançamentos.');
@@ -1866,13 +2006,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         await batch.commit();
       }
 
+      notifyFinancePatch(user.id, {
+        collection: 'lancamentos',
+        op: 'deleteMany',
+        ids: selectedRawLancamentos.map((item) => item.id),
+      });
+      const mergeCreatedAt = new Date().toISOString();
+      notifyFinancePatch(user.id, {
+        collection: 'lancamentos',
+        op: 'upsertMany',
+        items: createdEntries.map(({ ref, data: docData }) => ({
+          id: ref.id,
+          ...docData,
+          created_at: mergeCreatedAt,
+        } as unknown as Lancamento)),
+      });
       setBulkMergeOpen(false);
       exitSelectionMode();
-      setSuccessMsg(
-        result.isMultiple
-          ? `Lançamentos mesclados em 1 registro múltiplo (${result.summaries.length} categorias).`
-          : 'Lançamentos mesclados em 1 único registro com sucesso.',
-      );
+      const bulkMergeMsg = result.isMultiple
+        ? `Lançamentos mesclados em 1 registro múltiplo (${result.summaries.length} categorias).`
+        : 'Lançamentos mesclados em 1 único registro com sucesso.';
+      setSuccessMsg(bulkMergeMsg);
+      showAppToast(bulkMergeMsg);
       refetch();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao mesclar lançamentos selecionados.');

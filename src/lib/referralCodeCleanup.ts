@@ -19,16 +19,19 @@ export interface ReferralCodeCleanupResult {
   skipped: number;
 }
 
-export const REFERRAL_CLEANUP_AUDIT_LABEL = 'Verificação referral_codes';
-export const REFERRAL_CLEANUP_AUDIT_ERROR_LABEL = 'Verificação referral_codes (erro)';
+export const REFERRAL_CLEANUP_AUDIT_LABEL = 'Limpeza de códigos de indicação';
+export const REFERRAL_CLEANUP_AUDIT_ERROR_LABEL = 'Erro nos códigos de indicação';
 
 export function formatReferralCleanupSuccessMessage(
   result: ReferralCodeCleanupResult,
 ): string {
   if (result.skipped > 0) {
-    return `Verificação de referral_codes concluída: ${result.scanned} examinado(s), ${result.cleaned} limpo(s), ${result.alreadyClean} já limpo(s) e ${result.skipped} ignorado(s) (ID fora do padrão).`;
+    return `Verificação de códigos de indicação concluída: ${result.cleaned} corrigido(s), ${result.alreadyClean} já em ordem e ${result.skipped} ignorado(s) (formato inválido).`;
   }
-  return `Verificação de referral_codes concluída: ${result.scanned} examinado(s), ${result.cleaned} limpo(s) e ${result.alreadyClean} já limpo(s).`;
+  if (result.cleaned > 0) {
+    return `Limpeza de códigos de indicação concluída: ${result.cleaned} corrigido(s) e ${result.alreadyClean} já em ordem.`;
+  }
+  return `Códigos de indicação verificados: todos os ${result.alreadyClean} registro(s) já estão em ordem.`;
 }
 
 export function formatReferralCleanupErrorMessage(error: unknown): string {
@@ -40,15 +43,15 @@ export function formatReferralCleanupErrorMessage(error: unknown): string {
   const rawMessage =
     typeof errObj?.message === 'string' && errObj.message.trim()
       ? errObj.message.trim()
-      : 'falha inesperada ao verificar os documentos.';
+      : 'falha inesperada ao verificar os registros.';
 
   if (code === 'permission-denied') {
-    return `Erro na verificação/limpeza de referral_codes (permission-denied): permissão negada pelo Firestore. Confira se as regras atualizadas foram publicadas, se esta conta é administradora e se nenhum documento legado tem o campo code divergente do ID. Detalhe: ${rawMessage}`;
+    return `Erro ao verificar códigos de indicação (permission-denied): permissão negada pelo Firestore. Confira se as regras atualizadas foram publicadas, se esta conta é administradora e se nenhum registro antigo está fora do padrão. Detalhe: ${rawMessage}`;
   }
 
   return code
-    ? `Erro na verificação/limpeza de referral_codes (${code}): ${rawMessage}`
-    : `Erro na verificação/limpeza de referral_codes: ${rawMessage}`;
+    ? `Erro ao verificar códigos de indicação (${code}): ${rawMessage}`
+    : `Erro ao verificar códigos de indicação: ${rawMessage}`;
 }
 
 export interface ReferralCodeDocLike {

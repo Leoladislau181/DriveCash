@@ -302,6 +302,7 @@ export function Admin({ user, onBack }: AdminProps) {
         if (st === 'open' || st === 'paused') openShifts += 1;
       });
 
+      const now = new Date();
       const lancCountMap: Record<string, number> = {};
       const lancSumMap: Record<string, number> = {};
       const lastLancamentoMap: Record<string, string> = {};
@@ -311,7 +312,10 @@ export function Admin({ user, onBack }: AdminProps) {
         if (uid) {
           lancCountMap[uid] = (lancCountMap[uid] || 0) + 1;
           lancSumMap[uid] = (lancSumMap[uid] || 0) + (Number(data.valor) || 0);
-          const activityIso = extractLastLancamentoIso(data.data, data.createdAt);
+          const activityIso = extractLastLancamentoIso(data.data, data.createdAt, {
+            status: data.status,
+            referenceDate: now,
+          });
           if (activityIso && (!lastLancamentoMap[uid] || activityIso > lastLancamentoMap[uid])) {
             lastLancamentoMap[uid] = activityIso;
           }
@@ -334,7 +338,6 @@ export function Admin({ user, onBack }: AdminProps) {
       });
       setPaymentReceipts(receiptsList);
 
-      const now = new Date();
       let premiumCount = 0;
 
       const usersList = profilesSnap.docs.map((d) => {
@@ -386,25 +389,27 @@ export function Admin({ user, onBack }: AdminProps) {
       try {
         const cleanupResult = await cleanupLegacyReferralCodes(db);
         referralCleanupDoneRef.current = true;
-        const message = formatReferralCleanupSuccessMessage(cleanupResult);
-        const savedLog = await recordAdminAuditLog({
-          action: 'settings_updated',
-          actorId: user.id,
-          actorEmail: user.email || user.id,
-          targetLabel: REFERRAL_CLEANUP_AUDIT_LABEL,
-          details: message,
-        });
-        if (savedLog) {
-          setAuditLogs((prev) => [savedLog, ...prev]);
+        if (cleanupResult.cleaned > 0 || cleanupResult.skipped > 0) {
+          const message = formatReferralCleanupSuccessMessage(cleanupResult);
+          const savedLog = await recordAdminAuditLog({
+            action: 'settings_updated',
+            actorId: user.id,
+            actorEmail: user.email || user.id,
+            targetLabel: REFERRAL_CLEANUP_AUDIT_LABEL,
+            details: message,
+          });
+          if (savedLog) {
+            setAuditLogs((prev) => [savedLog, ...prev]);
+          }
+          setReferralCleanupNotice({
+            type: 'success',
+            message,
+            checkedAt,
+            auditSaved: Boolean(savedLog),
+          });
         }
-        setReferralCleanupNotice({
-          type: 'success',
-          message,
-          checkedAt,
-          auditSaved: Boolean(savedLog),
-        });
       } catch (cleanupError: unknown) {
-        console.error('Erro na verificação/limpeza de referral_codes:', cleanupError);
+        console.error('Erro na verificação/limpeza de códigos de indicação:', cleanupError);
         const errorMessage = formatReferralCleanupErrorMessage(cleanupError);
         const savedLog = await recordAdminAuditLog({
           action: 'settings_updated',

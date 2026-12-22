@@ -21,6 +21,7 @@ import { ArrowLeft, Plus, Edit2, Trash2, Wrench, AlertTriangle, CheckCircle, Car
 import { isPremium, getMostUsedVehicleId, parseLocalDate } from '@/lib/utils';
 import { useFeatures } from '@/contexts/FeatureContext';
 import { getVehicleCurrentOdometer } from '@/lib/workShifts';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface ManutencaoPageProps {
   vehicles: Vehicle[];
@@ -92,17 +93,24 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
     if (!deletingId) return;
     try {
       const target = manutencoes.find((m) => m.id === deletingId);
+      const removedId = deletingId;
       if (target?.offlineQueueId && target.syncStatus) {
         await removeOfflineQueueItem(target.offlineQueueId);
       } else {
         try {
-          await deleteDoc(doc(db, 'manutencoes', deletingId));
+          await deleteDoc(doc(db, 'manutencoes', removedId));
         } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `manutencoes/${deletingId}`);
+          handleFirestoreError(err, OperationType.DELETE, `manutencoes/${removedId}`);
         }
+        notifyFinancePatch(user.id, {
+          collection: 'manutencoes',
+          op: 'delete',
+          id: removedId,
+        });
       }
       setDeleteModalOpen(false);
       setDeletingId(null);
+      showAppToast('Manutenção excluída!');
       refetch();
     } catch {
       setErrorMsg('Erro ao excluir manutenção.');
@@ -127,6 +135,7 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
         aviso_km_antes: Math.max(0, Number(avisoKm) || 0),
       };
 
+      let savedOffline = false;
       if (editingId) {
         try {
           await updateDoc(doc(db, 'manutencoes', editingId), {
@@ -136,12 +145,24 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `manutencoes/${editingId}`);
         }
+        const existing = manutencoes.find((m) => m.id === editingId);
+        notifyFinancePatch(user.id, {
+          collection: 'manutencoes',
+          op: 'upsert',
+          item: {
+            id: editingId,
+            user_id: user.id,
+            created_at: existing?.created_at || new Date().toISOString(),
+            ...payload,
+          },
+        });
       } else {
         const createPayload = {
           user_id: user.id,
           ...payload,
         };
         if (!isNetworkOnline()) {
+          savedOffline = true;
           await enqueueOfflineItem({
             userId: user.id,
             kind: 'create_manutencao',
@@ -150,13 +171,23 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
           });
         } else {
           try {
-            await addDoc(collection(db, 'manutencoes'), {
+            const docRef = await addDoc(collection(db, 'manutencoes'), {
               ...createPayload,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+            notifyFinancePatch(user.id, {
+              collection: 'manutencoes',
+              op: 'upsert',
+              item: {
+                id: docRef.id,
+                ...createPayload,
+                created_at: new Date().toISOString(),
+              },
+            });
           } catch (err) {
             if (isOfflineNetworkError(err)) {
+              savedOffline = true;
               await enqueueOfflineItem({
                 userId: user.id,
                 kind: 'create_manutencao',
@@ -171,6 +202,13 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
       }
 
       setIsFormOpen(false);
+      showAppToast(
+        savedOffline
+          ? 'Salvo offline — aguardando envio.'
+          : editingId
+            ? 'Manutenção atualizada!'
+            : 'Manutenção salva!',
+      );
       refetch();
     } catch {
       setErrorMsg('Erro ao salvar manutenção.');
@@ -181,14 +219,21 @@ export function ManutencaoPage({ vehicles, manutencoes, lancamentos, workShifts 
 
   const handleLogMaintenance = async (m: Manutencao, currentOdo: number) => {
     try {
+      const nextKm = Math.max(0, currentOdo);
       try {
         await updateDoc(doc(db, 'manutencoes', m.id), {
-          ultimo_km_realizado: Math.max(0, currentOdo),
+          ultimo_km_realizado: nextKm,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `manutencoes/${m.id}`);
       }
+      notifyFinancePatch(user.id, {
+        collection: 'manutencoes',
+        op: 'upsert',
+        item: { ...m, ultimo_km_realizado: nextKm },
+      });
+      showAppToast('Manutenção atualizada!');
       refetch();
     } catch {
       setErrorMsg('Erro ao atualizar manutenção.');

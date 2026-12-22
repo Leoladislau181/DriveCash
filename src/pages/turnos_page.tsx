@@ -42,6 +42,7 @@ import {
   isOvernightShift,
   ShiftAllocation,
 } from '@/lib/workShifts';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface TurnosPageProps {
   workShifts: WorkShift[];
@@ -583,6 +584,7 @@ export function TurnosPage({
         payload.end_odometer = null;
       }
 
+      let savedOffline = false;
       if (editingShiftId) {
         try {
           await updateDoc(doc(db, 'work_shifts', editingShiftId), {
@@ -592,12 +594,24 @@ export function TurnosPage({
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `work_shifts/${editingShiftId}`);
         }
+        const existingShift = workShifts.find((s) => s.id === editingShiftId);
+        notifyFinancePatch(user.id, {
+          collection: 'workShifts',
+          op: 'upsert',
+          item: {
+            ...(existingShift || ({ id: editingShiftId, user_id: user.id } as WorkShift)),
+            ...payload,
+            id: editingShiftId,
+            user_id: user.id,
+          } as WorkShift,
+        });
       } else {
         const createPayload = {
           user_id: user.id,
           ...payload,
         };
         if (!isNetworkOnline()) {
+          savedOffline = true;
           await enqueueOfflineItem({
             userId: user.id,
             kind: 'create_work_shift',
@@ -606,13 +620,23 @@ export function TurnosPage({
           });
         } else {
           try {
-            await addDoc(collection(db, 'work_shifts'), {
+            const docRef = await addDoc(collection(db, 'work_shifts'), {
               ...createPayload,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+            notifyFinancePatch(user.id, {
+              collection: 'workShifts',
+              op: 'upsert',
+              item: {
+                id: docRef.id,
+                ...createPayload,
+                created_at: new Date().toISOString(),
+              } as WorkShift,
+            });
           } catch (err) {
             if (isOfflineNetworkError(err)) {
+              savedOffline = true;
               await enqueueOfflineItem({
                 userId: user.id,
                 kind: 'create_work_shift',
@@ -627,6 +651,13 @@ export function TurnosPage({
       }
 
       setShiftModalOpen(false);
+      showAppToast(
+        savedOffline
+          ? 'Salvo offline — aguardando envio.'
+          : editingShiftId
+            ? 'Turno atualizado!'
+            : 'Turno salvo!',
+      );
       refetch();
     } catch {
       setErrorMsg('Erro ao salvar turno.');
@@ -644,17 +675,24 @@ export function TurnosPage({
     if (!deletingShiftId) return;
     try {
       const targetShift = workShifts.find((s) => s.id === deletingShiftId);
+      const removedShiftId = deletingShiftId;
       if (targetShift?.offlineQueueId && targetShift.syncStatus) {
         await removeOfflineQueueItem(targetShift.offlineQueueId);
       } else {
         try {
-          await deleteDoc(doc(db, 'work_shifts', deletingShiftId));
+          await deleteDoc(doc(db, 'work_shifts', removedShiftId));
         } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `work_shifts/${deletingShiftId}`);
+          handleFirestoreError(err, OperationType.DELETE, `work_shifts/${removedShiftId}`);
         }
+        notifyFinancePatch(user.id, {
+          collection: 'workShifts',
+          op: 'delete',
+          id: removedShiftId,
+        });
       }
       setDeleteShiftModalOpen(false);
       setDeletingShiftId(null);
+      showAppToast('Turno excluído!');
       refetch();
     } catch {
       setErrorMsg('Erro ao excluir turno.');

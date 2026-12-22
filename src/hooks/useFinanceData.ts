@@ -46,6 +46,11 @@ import {
   subscribeOfflineStore,
 } from '@/lib/offlineStore';
 import { subscribeOfflineSyncComplete } from '@/lib/offlineSync';
+import {
+  applyFinancePatch,
+  FinanceBaseData,
+  subscribeFinancePatch,
+} from '@/lib/appFeedback';
 
 let initPromise: Promise<Categoria[]> | null = null;
 let initUserId: string | null = null;
@@ -80,15 +85,8 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
   const hasLoadedRef = useRef(false);
   const loadedUserRef = useRef<string | undefined>(undefined);
 
-  const serverDataRef = useRef<{
-    categorias: Categoria[];
-    vehicles: Vehicle[];
-    manutencoes: Manutencao[];
-    lancamentos: Lancamento[];
-    workShifts: WorkShift[];
-    calculatorGoals: CalculatorGoal[];
-    insurances: VehicleInsurance[];
-  } | null>(null);
+  const serverDataRef = useRef<FinanceBaseData | null>(null);
+  const mutationEpochRef = useRef(0);
 
   const userId = overrideUserId || auth.currentUser?.uid;
   const userProfileRef = useRef<User | undefined>(userProfile);
@@ -181,6 +179,8 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       }
       return;
     }
+
+    const startEpoch = mutationEpochRef.current;
 
     try {
       const fetchCollection = async (colName: string, maxRows: number) => {
@@ -298,7 +298,7 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         .map((d) => docToInsurance(d.id, d.data()))
         .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
-      const base = {
+      const base: FinanceBaseData = {
         categorias: catList,
         vehicles: vehList,
         manutencoes: manList,
@@ -307,6 +307,9 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         calculatorGoals: goalsList,
         insurances: insList,
       };
+      if (startEpoch !== mutationEpochRef.current) {
+        return;
+      }
       serverDataRef.current = base;
 
       await saveOfflineSnapshot({
@@ -315,6 +318,10 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         user: userProfileRef.current,
         ...base,
       });
+
+      if (startEpoch !== mutationEpochRef.current) {
+        return;
+      }
 
       await applyMergedFromBase(userId, base);
       hasLoadedRef.current = true;
@@ -345,6 +352,18 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       }
     });
   }, [userId, applyMergedFromBase, loadFromLocalCache]);
+
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeFinancePatch((patchedUserId, patch) => {
+      if (patchedUserId !== userId) return;
+      mutationEpochRef.current += 1;
+      if (!serverDataRef.current) return;
+      const nextBase = applyFinancePatch(serverDataRef.current, patch);
+      serverDataRef.current = nextBase;
+      void applyMergedFromBase(userId, nextBase);
+    });
+  }, [userId, applyMergedFromBase]);
 
   useEffect(() => {
     if (!userId) return;

@@ -45,6 +45,7 @@ import { OnboardingGuide } from '@/components/onboarding-guide';
 import { useFeatures } from '@/contexts/FeatureContext';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
+import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
 
 interface VeiculosProps {
   vehicles: Vehicle[];
@@ -315,6 +316,18 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `vehicles/${editingId}`);
         }
+        const existingVeh = vehicles.find((v) => v.id === editingId);
+        notifyFinancePatch(user.id, {
+          collection: 'vehicles',
+          op: 'upsert',
+          item: {
+            ...(existingVeh || ({ id: editingId, user_id: user.id } as Vehicle)),
+            ...vehiclePayload,
+            id: editingId,
+            user_id: user.id,
+            created_at: existingVeh?.created_at || new Date().toISOString(),
+          } as Vehicle,
+        });
       } else {
         let newVehicleId = '';
         try {
@@ -329,17 +342,21 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
           handleFirestoreError(err, OperationType.CREATE, 'vehicles');
         }
 
-        let postSaveWarning = '';
-        if ((ownershipType === 'rented' || ownershipType === 'financed') && newVehicleId) {
-          try {
-            const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
-            const userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
-            const newVehicleRecord: Vehicle = {
+        const newVehicleRecord: Vehicle | null = newVehicleId
+          ? ({
               id: newVehicleId,
               user_id: user.id,
               ...vehiclePayload,
               created_at: new Date().toISOString(),
-            } as Vehicle;
+            } as Vehicle)
+          : null;
+
+        let postSaveWarning = '';
+        const createdPlannedLancamentos: Lancamento[] = [];
+        if ((ownershipType === 'rented' || ownershipType === 'financed') && newVehicleRecord) {
+          try {
+            const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
+            const userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
             const drafts = generateMissingPlannedVehicleEntries({
               userId: user.id,
               vehicles: [newVehicleRecord],
@@ -352,12 +369,19 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
             if (drafts.length > 0) {
               const plannedBatch = writeBatch(db);
               const nowTs = serverTimestamp();
+              const nowIso = new Date().toISOString();
               drafts.forEach(({ docId, payload: draftPayload }) => {
+                const sanitizedDraft = sanitizeLancamentoInput(draftPayload);
                 plannedBatch.set(doc(db, 'lancamentos', docId), {
-                  ...sanitizeLancamentoInput(draftPayload),
+                  ...sanitizedDraft,
                   createdAt: nowTs,
                   updatedAt: nowTs,
                 });
+                createdPlannedLancamentos.push({
+                  id: docId,
+                  ...sanitizedDraft,
+                  created_at: nowIso,
+                } as Lancamento);
               });
               await plannedBatch.commit();
             }
@@ -366,9 +390,25 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
           }
         }
 
+        if (newVehicleRecord) {
+          notifyFinancePatch(user.id, {
+            collection: 'vehicles',
+            op: 'upsert',
+            item: newVehicleRecord,
+          });
+        }
+        if (createdPlannedLancamentos.length > 0) {
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'upsertMany',
+            items: createdPlannedLancamentos,
+          });
+        }
+
         const createdName = name.trim();
         resetForm();
         setIsFormOpen(false);
+        showAppToast('Veículo salvo!');
         refetch();
         if (postSaveWarning) {
           setErrorMsg(postSaveWarning);
@@ -381,6 +421,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
 
       resetForm();
       setIsFormOpen(false);
+      showAppToast('Veículo atualizado!');
       refetch();
     } catch (err) {
       setErrorMsg(extractReadableError(err, 'Erro ao salvar veículo.'));
@@ -557,6 +598,19 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
         handleFirestoreError(err, OperationType.UPDATE, `vehicles/${renewingVehicle.id}`);
       }
 
+      notifyFinancePatch(user.id, {
+        collection: 'vehicles',
+        op: 'upsert',
+        item: {
+          ...renewingVehicle,
+          contract_value: payload.contract_value,
+          contract_start_date: payload.contract_start_date || undefined,
+          contract_end_date: payload.contract_end_date || undefined,
+          contract_initial_km: payload.contract_initial_km ?? undefined,
+          contract_km_limit: payload.contract_km_limit ?? undefined,
+        },
+      });
+
       let postRenewWarning = '';
       try {
         const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(100)));
@@ -566,22 +620,32 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
           const dueDate = renewStartDate && renewStartDate >= todayStr ? renewStartDate : todayStr;
           const renewBatch = writeBatch(db);
           const renewRef = doc(collection(db, 'lancamentos'));
+          const sanitizedRenewLanc = sanitizeLancamentoInput({
+            user_id: user.id,
+            tipo: 'despesa',
+            categoria_id: rentCat.id,
+            vehicle_id: renewingVehicle.id,
+            valor: parseCurrency(renewContractValueStr),
+            data: dueDate,
+            observacao: `Pagamento de renovação de contrato - ${renewingVehicle.name}`,
+            status: 'planned',
+            planned_source: 'vehicle_rental',
+          });
           renewBatch.set(renewRef, {
-            ...sanitizeLancamentoInput({
-              user_id: user.id,
-              tipo: 'despesa',
-              categoria_id: rentCat.id,
-              vehicle_id: renewingVehicle.id,
-              valor: parseCurrency(renewContractValueStr),
-              data: dueDate,
-              observacao: `Pagamento de renovação de contrato - ${renewingVehicle.name}`,
-              status: 'planned',
-              planned_source: 'vehicle_rental',
-            }),
+            ...sanitizedRenewLanc,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           await renewBatch.commit();
+          notifyFinancePatch(user.id, {
+            collection: 'lancamentos',
+            op: 'upsert',
+            item: {
+              id: renewRef.id,
+              ...sanitizedRenewLanc,
+              created_at: new Date().toISOString(),
+            } as Lancamento,
+          });
         }
       } catch (err) {
         postRenewWarning = `Contrato renovado, mas não foi possível gerar o lançamento previsto automaticamente: ${extractReadableError(err, 'erro ao gravar lançamento previsto.')}`;
@@ -589,6 +653,7 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
 
       setRenewModalOpen(false);
       setRenewingVehicle(null);
+      showAppToast('Contrato renovado!');
       refetch();
       if (postRenewWarning) {
         setErrorMsg(postRenewWarning);
@@ -613,27 +678,41 @@ export function Veiculos({ vehicles, lancamentos, manutencoes, workShifts, insur
   const handleDelete = async () => {
     if (!deletingId) return;
     try {
+      const removedVehicleId = deletingId;
       const futurePlanned = getFuturePlannedLancamentosForVehicle(
         lancamentos,
-        deletingId,
+        removedVehicleId,
         format(new Date(), 'yyyy-MM-dd'),
       );
       try {
         if (deleteFuturePlanned && futurePlanned.length > 0) {
           const delBatch = writeBatch(db);
-          delBatch.delete(doc(db, 'vehicles', deletingId));
+          delBatch.delete(doc(db, 'vehicles', removedVehicleId));
           futurePlanned.forEach((item) => {
             delBatch.delete(doc(db, 'lancamentos', item.id));
           });
           await delBatch.commit();
         } else {
-          await deleteDoc(doc(db, 'vehicles', deletingId));
+          await deleteDoc(doc(db, 'vehicles', removedVehicleId));
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `vehicles/${deletingId}`);
+        handleFirestoreError(err, OperationType.DELETE, `vehicles/${removedVehicleId}`);
+      }
+      notifyFinancePatch(user.id, {
+        collection: 'vehicles',
+        op: 'delete',
+        id: removedVehicleId,
+      });
+      if (deleteFuturePlanned && futurePlanned.length > 0) {
+        notifyFinancePatch(user.id, {
+          collection: 'lancamentos',
+          op: 'deleteMany',
+          ids: futurePlanned.map((item) => item.id),
+        });
       }
       setDeleteModalOpen(false);
       setDeletingId(null);
+      showAppToast('Veículo excluído!');
       refetch();
     } catch {
       setErrorMsg('Erro ao excluir veículo.');
