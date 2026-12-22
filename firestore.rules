@@ -67,6 +67,28 @@ service cloud.firestore {
       return incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
     }
 
+    function ownsCategoriaAfter(catId) {
+      return existsAfter(/databases/$(database)/documents/categorias/$(catId))
+        && getAfter(/databases/$(database)/documents/categorias/$(catId)).data.user_id == request.auth.uid;
+    }
+
+    function ownsVehicleAfter(vehId) {
+      return existsAfter(/databases/$(database)/documents/vehicles/$(vehId))
+        && getAfter(/databases/$(database)/documents/vehicles/$(vehId)).data.user_id == request.auth.uid;
+    }
+
+    function isAutoVehiclePlanned(data) {
+      return 'planned_source' in data
+        && data.planned_source in ['vehicle_financing', 'vehicle_rental']
+        && 'status' in data
+        && data.status == 'planned'
+        && 'tipo' in data
+        && data.tipo == 'despesa'
+        && 'vehicle_id' in data
+        && data.vehicle_id is string
+        && isValidId(data.vehicle_id);
+    }
+
     // =========================================================================
     // Entity Validation Blueprints
     // =========================================================================
@@ -774,13 +796,33 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(categoriaId)
         && isValidCategoria(incoming())
-        && hasValidTimestampsOnUpdate()
         && incoming().user_id == existing().user_id
         && (
-          isAdmin()
+          (
+            hasValidTimestampsOnUpdate()
+            && (
+              isAdmin()
+              || (
+                existing().user_id == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'tipo', 'is_deductible', 'updatedAt'])
+              )
+            )
+          )
           || (
             existing().user_id == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'tipo', 'is_deductible', 'updatedAt'])
+            && (
+              categoriaId == request.auth.uid + '_default_parcela_veiculo'
+              || categoriaId == request.auth.uid + '_default_aluguel'
+            )
+            && incoming().updatedAt == request.time
+            && (
+              !('createdAt' in existing())
+              || incoming().createdAt == existing().createdAt
+              || incoming().createdAt == request.time
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nome', 'tipo', 'is_system_default', 'is_deductible', 'createdAt', 'updatedAt'
+            ])
           )
         );
 
@@ -926,35 +968,57 @@ service cloud.firestore {
         && isValidLancamento(incoming())
         && hasValidTimestampsOnCreate(incoming())
         && incoming().user_id == request.auth.uid
-        && get(/databases/$(database)/documents/categorias/$(incoming().categoria_id)).data.user_id == request.auth.uid
+        && ownsCategoriaAfter(incoming().categoria_id)
         && (
           !('vehicle_id' in incoming())
           || incoming().vehicle_id == null
-          || get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
+          || ownsVehicleAfter(incoming().vehicle_id)
         );
 
       allow update: if isVerified()
         && isValidId(lancamentoId)
         && isValidLancamento(incoming())
-        && hasValidTimestampsOnUpdate()
         && incoming().user_id == existing().user_id
         && (
-          isAdmin()
+          (
+            hasValidTimestampsOnUpdate()
+            && (
+              isAdmin()
+              || (
+                existing().user_id == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'tipo', 'categoria_id', 'valor', 'data', 'observacao',
+                  'vehicle_id', 'shift_id', 'odometer', 'fuel_liters',
+                  'fuel_price_per_liter', 'fuel_type', 'is_full_tank',
+                  'group_id', 'odometro_receita', 'km_rodados',
+                  'status', 'planned_source', 'planned_key', 'updatedAt'
+                ])
+                && ownsCategoriaAfter(incoming().categoria_id)
+                && (
+                  !('vehicle_id' in incoming())
+                  || incoming().vehicle_id == null
+                  || ownsVehicleAfter(incoming().vehicle_id)
+                )
+              )
+            )
+          )
           || (
             existing().user_id == request.auth.uid
+            && isAutoVehiclePlanned(existing())
+            && isAutoVehiclePlanned(incoming())
+            && incoming().updatedAt == request.time
+            && (
+              !('createdAt' in existing())
+              || incoming().createdAt == existing().createdAt
+              || incoming().createdAt == request.time
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'tipo', 'categoria_id', 'valor', 'data', 'observacao',
-              'vehicle_id', 'shift_id', 'odometer', 'fuel_liters',
-              'fuel_price_per_liter', 'fuel_type', 'is_full_tank',
-              'group_id', 'odometro_receita', 'km_rodados',
-              'status', 'planned_source', 'planned_key', 'updatedAt'
+              'vehicle_id', 'status', 'planned_source', 'planned_key',
+              'createdAt', 'updatedAt'
             ])
-            && get(/databases/$(database)/documents/categorias/$(incoming().categoria_id)).data.user_id == request.auth.uid
-            && (
-              !('vehicle_id' in incoming())
-              || incoming().vehicle_id == null
-              || get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid
-            )
+            && ownsCategoriaAfter(incoming().categoria_id)
+            && ownsVehicleAfter(incoming().vehicle_id)
           )
         );
 
