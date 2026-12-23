@@ -85,7 +85,10 @@ describe('Firestore Security Rules & Blueprint Synchronicity (Dirty Dozen Audit)
 
   it('Dirty Dozen #6: prevents orphaned records by verifying vehicle_id and categoria_id ownership', () => {
     expect(rulesText).toContain('get(/databases/$(database)/documents/vehicles/$(incoming().vehicle_id)).data.user_id == request.auth.uid');
-    expect(rulesText).toContain('get(/databases/$(database)/documents/categorias/$(incoming().categoria_id)).data.user_id == request.auth.uid');
+    expect(rulesText).toContain('getAfter(/databases/$(database)/documents/vehicles/$(vehId)).data.user_id == request.auth.uid');
+    expect(rulesText).toContain('getAfter(/databases/$(database)/documents/categorias/$(catId)).data.user_id == request.auth.uid');
+    expect(rulesText).toContain('ownsCategoriaAfter(incoming().categoria_id)');
+    expect(rulesText).toContain('ownsVehicleAfter(incoming().vehicle_id)');
   });
 
   it('Dirty Dozen #7: requires email_verified == true for admin and all client writes', () => {
@@ -972,6 +975,25 @@ describe('Phase 2 real-app writes vs Firestore rules (current vs pre-Phase-2)', 
     };
     expect(evaluateVehicleWrite(rulesText, 'create', 'v_bad_1', ownerAuth, badVehBase).allowed).toBe(false);
     expect(evaluateVehicleWrite(rulesText, 'create', 'v_bad_2', ownerAuth, { ...badVehBase, installments_paid: 1, installments_total: 12.5 }).allowed).toBe(false);
+  });
+
+  it('allows owner atomic batch upsert of default vehicle categories and auto-planned entries (financing, rental, insurance) without cross-user access', () => {
+    const helperBody = getFunctionBody(rulesText, 'isAutoVehiclePlanned');
+    expect(helperBody).toContain("data.planned_source in ['vehicle_financing', 'vehicle_rental', 'vehicle_insurance']");
+    expect(helperBody).toContain("data.status == 'planned'");
+    expect(helperBody).toContain("data.tipo == 'despesa'");
+    expect(helperBody).toContain('isValidId(data.vehicle_id)');
+
+    const catBlock = getMatchBody(rulesText, 'match /categorias/{categoriaId}', 'match /vehicles/');
+    expect(catBlock).toContain('existing().user_id == request.auth.uid');
+    expect(catBlock).toContain("categoriaId == request.auth.uid + '_default_parcela_veiculo'");
+    expect(catBlock).toContain("categoriaId == request.auth.uid + '_default_aluguel'");
+
+    const lancBlock = getMatchBody(rulesText, 'match /lancamentos/{lancamentoId}', 'match /calculator_goals/');
+    expect(lancBlock).toContain('isAutoVehiclePlanned(existing())');
+    expect(lancBlock).toContain('isAutoVehiclePlanned(incoming())');
+    expect(lancBlock).toContain('ownsCategoriaAfter(incoming().categoria_id)');
+    expect(lancBlock).toContain('ownsVehicleAfter(incoming().vehicle_id)');
   });
 });
 

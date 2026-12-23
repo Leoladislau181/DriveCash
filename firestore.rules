@@ -79,7 +79,7 @@ service cloud.firestore {
 
     function isAutoVehiclePlanned(data) {
       return 'planned_source' in data
-        && data.planned_source in ['vehicle_financing', 'vehicle_rental']
+        && data.planned_source in ['vehicle_financing', 'vehicle_rental', 'vehicle_insurance']
         && 'status' in data
         && data.status == 'planned'
         && 'tipo' in data
