@@ -57,6 +57,7 @@ import {
   parseEnergyKwhInput,
 } from '@/lib/vehicleEnergy';
 import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
+import type { LancamentosWindowMeta } from '@/lib/lancamentosQuery';
 
 interface DashboardProps {
   lancamentos: Lancamento[];
@@ -66,6 +67,7 @@ interface DashboardProps {
   workShifts?: WorkShift[];
   calculatorGoals?: CalculatorGoal[];
   insurances?: VehicleInsurance[];
+  lancamentosMeta?: LancamentosWindowMeta;
   refetch: () => void;
   user: User;
   onNavigate?: (tab: string) => void;
@@ -123,6 +125,7 @@ export function Dashboard({
   workShifts = EMPTY_WORK_SHIFTS,
   calculatorGoals,
   insurances = EMPTY_INSURANCES,
+  lancamentosMeta,
   refetch, 
   user, 
   onNavigate,
@@ -1018,6 +1021,16 @@ export function Dashboard({
       )}
 
       <InstallPWAButton />
+
+      {lancamentosMeta?.hitMaxPages && (
+        <div
+          role="status"
+          data-testid="dashboard-read-limit-banner"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200"
+        >
+          Aviso: esta conta atingiu o limite técnico de leitura de 10.000 lançamentos nesta janela. Alguns registros antigos podem não estar incluídos no resumo abaixo.
+        </div>
+      )}
 
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Resumo</h2>

@@ -2,15 +2,10 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   collection,
   doc,
-  documentId,
   getDocs,
   limit,
-  orderBy,
   query,
-  QueryConstraint,
-  QueryDocumentSnapshot,
   serverTimestamp,
-  startAfter,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -56,6 +51,18 @@ import {
   FinanceBaseData,
   subscribeFinancePatch,
 } from '@/lib/appFeedback';
+import {
+  createInitialLancamentosMeta,
+  fetchAllUserLancamentos,
+  fetchUserLancamentosByDateRange,
+  fetchWindowedUserLancamentos,
+  getMissingMonthsForRange,
+  getMonthDateBounds,
+  getRecentWindowCutoffDate,
+  LancamentosWindowMeta,
+} from '@/lib/lancamentosQuery';
+
+export { fetchAllUserLancamentos } from '@/lib/lancamentosQuery';
 
 let initPromise: Promise<Categoria[]> | null = null;
 let initUserId: string | null = null;
@@ -76,100 +83,22 @@ const DEFAULT_CATEGORIES: Array<{
   { slug: 'seguro', nome: INSURANCE_CATEGORY_NAME, tipo: 'despesa', is_system_default: true, is_deductible: true },
 ];
 
-const LANCAMENTOS_PAGE_SIZE = 1000;
-const LANCAMENTOS_MAX_PAGES = 10;
-
-export interface FetchAllLancamentosResult {
-  docs: Array<{ id: string; data: () => Record<string, unknown> }>;
-  pagesFetched: number;
-  hitMaxPages: boolean;
-  usedFallback: boolean;
+function sortLancamentosDesc(list: Lancamento[]): Lancamento[] {
+  return list.slice().sort((a, b) => {
+    if (b.data !== a.data) return b.data.localeCompare(a.data);
+    return (b.created_at || '').localeCompare(a.created_at || '');
+  });
 }
 
-function isMissingIndexError(err: unknown): boolean {
-  const code =
-    typeof (err as { code?: unknown } | null)?.code === 'string'
-      ? (err as { code: string }).code.toLowerCase()
-      : '';
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-  return code === 'failed-precondition' || msg.includes('requires an index');
-}
-
-export async function fetchAllUserLancamentos(
-  userId: string,
-  fetchPage?: (
-    cursor: QueryDocumentSnapshot | null,
-    pageSize: number,
-  ) => Promise<{ docs: Array<{ id: string; data: () => Record<string, unknown> }> }>,
-  fetchFallback?: (
-    maxRows: number,
-  ) => Promise<{ docs: Array<{ id: string; data: () => Record<string, unknown> }> }>,
-): Promise<FetchAllLancamentosResult> {
-  const runPage =
-    fetchPage ??
-    (async (cursor: QueryDocumentSnapshot | null, pageSize: number) => {
-      const constraints: QueryConstraint[] = [
-        where('user_id', '==', userId),
-        orderBy(documentId()),
-        ...(cursor ? [startAfter(cursor)] : []),
-        limit(pageSize),
-      ];
-      return getDocs(query(collection(db, 'lancamentos'), ...constraints));
-    });
-
-  const runFallback =
-    fetchFallback ??
-    (async (maxRows: number) =>
-      getDocs(query(collection(db, 'lancamentos'), where('user_id', '==', userId), limit(maxRows))));
-
-  const byId = new Map<string, { id: string; data: () => Record<string, unknown> }>();
-  let cursor: QueryDocumentSnapshot | null = null;
-  let pagesFetched = 0;
-  let hitMaxPages = false;
-
-  while (pagesFetched < LANCAMENTOS_MAX_PAGES) {
-    let snap: { docs: Array<{ id: string; data: () => Record<string, unknown> }> };
-    try {
-      snap = await runPage(cursor, LANCAMENTOS_PAGE_SIZE);
-    } catch (err) {
-      if (pagesFetched === 0 && isMissingIndexError(err)) {
-        const fallbackSnap = await runFallback(LANCAMENTOS_PAGE_SIZE);
-        for (const d of fallbackSnap.docs) {
-          byId.set(d.id, d);
-        }
-        return {
-          docs: Array.from(byId.values()),
-          pagesFetched: 1,
-          hitMaxPages: fallbackSnap.docs.length >= LANCAMENTOS_PAGE_SIZE,
-          usedFallback: true,
-        };
-      }
-      throw err;
-    }
-
-    pagesFetched += 1;
-    for (const d of snap.docs) {
-      byId.set(d.id, d);
-    }
-
-    if (snap.docs.length < LANCAMENTOS_PAGE_SIZE) {
-      break;
-    }
-
-    if (pagesFetched >= LANCAMENTOS_MAX_PAGES) {
-      hitMaxPages = true;
-      break;
-    }
-
-    cursor = snap.docs[snap.docs.length - 1] as QueryDocumentSnapshot;
-  }
-
-  return {
-    docs: Array.from(byId.values()),
-    pagesFetched,
-    hitMaxPages,
-    usedFallback: false,
-  };
+function enrichLancamento(
+  item: Lancamento,
+  catMap: Map<string, Categoria>,
+  vehMap: Map<string, Vehicle>,
+): Lancamento {
+  const next: Lancamento = { ...item };
+  if (next.categoria_id) next.categorias = catMap.get(next.categoria_id) || next.categorias;
+  if (next.vehicle_id) next.vehicles = vehMap.get(next.vehicle_id) || next.vehicles;
+  return next;
 }
 
 export function useFinanceData(overrideUserId?: string, userProfile?: User) {
@@ -180,6 +109,9 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
   const [workShifts, setWorkShifts] = useState<WorkShift[]>([]);
   const [calculatorGoals, setCalculatorGoals] = useState<CalculatorGoal[]>([]);
   const [insurances, setInsurances] = useState<VehicleInsurance[]>([]);
+  const [lancamentosMeta, setLancamentosMeta] = useState<LancamentosWindowMeta>(() =>
+    createInitialLancamentosMeta(),
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -188,6 +120,11 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
 
   const serverDataRef = useRef<FinanceBaseData | null>(null);
   const mutationEpochRef = useRef(0);
+  const loadedExtraDocsRef = useRef<Map<string, Lancamento>>(new Map());
+  const loadedMonthsRef = useRef<Set<string>>(new Set());
+  const metaRef = useRef<LancamentosWindowMeta>(lancamentosMeta);
+  metaRef.current = lancamentosMeta;
+  const inFlightRangesRef = useRef<Set<string>>(new Set());
 
   const userId = overrideUserId || auth.currentUser?.uid;
   const userProfileRef = useRef<User | undefined>(userProfile);
@@ -265,6 +202,12 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       hasLoadedRef.current = false;
       loadedUserRef.current = userId;
       serverDataRef.current = null;
+      loadedExtraDocsRef.current = new Map();
+      loadedMonthsRef.current = new Set();
+      inFlightRangesRef.current = new Set();
+      const freshMeta = createInitialLancamentosMeta();
+      metaRef.current = freshMeta;
+      setLancamentosMeta(freshMeta);
     }
 
     if (!hasLoadedRef.current) {
@@ -293,11 +236,30 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         }
       };
 
+      const cutoffDate = getRecentWindowCutoffDate();
+      const wantFullReload = metaRef.current.mode === 'full_loaded';
+
       const [catSnap, vehSnap, manSnap, lanSnap, shiftSnap, goalsSnap, insSnap] = await Promise.all([
         fetchCollection('categorias', 200),
         fetchCollection('vehicles', 100),
         fetchCollection('manutencoes', 300),
-        fetchAllUserLancamentos(userId).catch((err) => {
+        (wantFullReload
+          ? fetchAllUserLancamentos(userId).then((res) => ({
+              ...res,
+              cutoffDate,
+              mode: 'full_loaded' as const,
+              totalCountOnServer: res.docs.length,
+              vehicleHistoryCount: res.docs.filter((d) => {
+                const src = d.data().planned_source;
+                return (
+                  src === 'vehicle_financing' ||
+                  src === 'vehicle_insurance' ||
+                  src === 'vehicle_rental'
+                );
+              }).length,
+            }))
+          : fetchWindowedUserLancamentos(userId, cutoffDate)
+        ).catch((err) => {
           handleFirestoreError(err, OperationType.LIST, 'lancamentos');
         }),
         fetchCollection('work_shifts', 500),
@@ -318,7 +280,11 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       });
       console.info('[planned-debug][fetch]', {
         userId,
+        mode: lanSnap.mode,
+        cutoffDate: lanSnap.cutoffDate,
         lancamentosCount: lanSnap.docs.length,
+        totalCountOnServer: lanSnap.totalCountOnServer,
+        vehicleHistoryCount: lanSnap.vehicleHistoryCount,
         pagesFetched: lanSnap.pagesFetched,
         hitMaxPages: lanSnap.hitMaxPages,
         usedFallback: lanSnap.usedFallback,
@@ -384,17 +350,28 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       const catMap = new Map(catList.map((c) => [c.id, c]));
       const vehMap = new Map(vehList.map((v) => [v.id, v]));
 
-      const lanList = lanSnap.docs
-        .map((d) => {
-          const item = docToLancamento(d.id, d.data());
-          if (item.categoria_id) item.categorias = catMap.get(item.categoria_id);
-          if (item.vehicle_id) item.vehicles = vehMap.get(item.vehicle_id);
-          return item;
-        })
-        .sort((a, b) => {
-          if (b.data !== a.data) return b.data.localeCompare(a.data);
-          return b.created_at.localeCompare(a.created_at);
-        });
+      const lanById = new Map<string, Lancamento>();
+      for (const [id, extraItem] of loadedExtraDocsRef.current.entries()) {
+        lanById.set(id, enrichLancamento(extraItem, catMap, vehMap));
+      }
+      for (const d of lanSnap.docs) {
+        const item = docToLancamento(d.id, d.data());
+        lanById.set(item.id, enrichLancamento(item, catMap, vehMap));
+      }
+      const lanList = sortLancamentosDesc(Array.from(lanById.values()));
+
+      const nextMeta: LancamentosWindowMeta = {
+        cutoffDate: lanSnap.cutoffDate,
+        mode: lanSnap.mode,
+        loadedMonths: Array.from(loadedMonthsRef.current).sort(),
+        loadingRange: false,
+        hitMaxPages: lanSnap.hitMaxPages,
+        totalCountOnServer: lanSnap.totalCountOnServer,
+        loadedCount: lanList.length,
+        vehicleHistoryCount: lanSnap.vehicleHistoryCount,
+        usedFallback: lanSnap.usedFallback,
+        rangeError: null,
+      };
 
       const shiftList = shiftSnap.docs
         .map((d) => docToWorkShift(d.id, d.data()))
@@ -441,6 +418,8 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       }
 
       await applyMergedFromBase(userId, base);
+      metaRef.current = nextMeta;
+      setLancamentosMeta(nextMeta);
       hasLoadedRef.current = true;
     } catch (err) {
       if (isOfflineNetworkError(err)) {
@@ -476,10 +455,160 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
       if (patchedUserId !== userId) return;
       mutationEpochRef.current += 1;
       if (!serverDataRef.current) return;
+      if (patch.collection === 'lancamentos') {
+        if (patch.op === 'delete') {
+          loadedExtraDocsRef.current.delete(patch.id);
+        } else if (patch.op === 'deleteMany') {
+          patch.ids.forEach((id) => loadedExtraDocsRef.current.delete(id));
+        } else if (patch.op === 'upsert' && loadedExtraDocsRef.current.has(patch.item.id)) {
+          loadedExtraDocsRef.current.set(patch.item.id, {
+            ...loadedExtraDocsRef.current.get(patch.item.id)!,
+            ...patch.item,
+          });
+        } else if (patch.op === 'upsertMany') {
+          patch.items.forEach((item) => {
+            if (loadedExtraDocsRef.current.has(item.id)) {
+              loadedExtraDocsRef.current.set(item.id, {
+                ...loadedExtraDocsRef.current.get(item.id)!,
+                ...item,
+              });
+            }
+          });
+        }
+      }
       const nextBase = applyFinancePatch(serverDataRef.current, patch);
       serverDataRef.current = nextBase;
       void applyMergedFromBase(userId, nextBase);
     });
+  }, [userId, applyMergedFromBase]);
+
+  const ensureLancamentosForRange = useCallback(
+    async (startDate: string, endDate: string) => {
+      if (!userId || !isNetworkOnline()) return;
+      const missingMonths = getMissingMonthsForRange(startDate, endDate, metaRef.current);
+      if (missingMonths.length === 0) return;
+
+      const sortedMissing = [...missingMonths].sort();
+      const firstBounds = getMonthDateBounds(sortedMissing[0]);
+      const lastBounds = getMonthDateBounds(sortedMissing[sortedMissing.length - 1]);
+      const rangeKey = `${firstBounds.startDate}__${lastBounds.endDate}`;
+      if (inFlightRangesRef.current.has(rangeKey)) return;
+
+      inFlightRangesRef.current.add(rangeKey);
+      setLancamentosMeta((prev) => ({ ...prev, loadingRange: true, rangeError: null }));
+
+      try {
+        const res = await fetchUserLancamentosByDateRange(
+          userId,
+          firstBounds.startDate,
+          lastBounds.endDate,
+        );
+        if (loadedUserRef.current !== userId) return;
+
+        sortedMissing.forEach((m) => loadedMonthsRef.current.add(m));
+
+        const currentBase = serverDataRef.current;
+        if (currentBase) {
+          const catMap = new Map(currentBase.categorias.map((c) => [c.id, c]));
+          const vehMap = new Map(currentBase.vehicles.map((v) => [v.id, v]));
+          const lanById = new Map(currentBase.lancamentos.map((l) => [l.id, l]));
+
+          for (const d of res.docs) {
+            const parsed = enrichLancamento(docToLancamento(d.id, d.data()), catMap, vehMap);
+            loadedExtraDocsRef.current.set(parsed.id, parsed);
+            lanById.set(parsed.id, parsed);
+          }
+
+          const mergedList = sortLancamentosDesc(Array.from(lanById.values()));
+          const nextBase: FinanceBaseData = {
+            ...currentBase,
+            lancamentos: mergedList,
+          };
+          serverDataRef.current = nextBase;
+          await applyMergedFromBase(userId, nextBase);
+
+          setLancamentosMeta((prev) => {
+            const updated: LancamentosWindowMeta = {
+              ...prev,
+              loadedMonths: Array.from(loadedMonthsRef.current).sort(),
+              loadingRange: false,
+              hitMaxPages: prev.hitMaxPages || res.hitMaxPages,
+              usedFallback: prev.usedFallback || res.usedFallback,
+              loadedCount: mergedList.length,
+              mode: res.usedFallback ? 'full_fallback' : prev.mode,
+              rangeError: null,
+            };
+            metaRef.current = updated;
+            return updated;
+          });
+        } else {
+          setLancamentosMeta((prev) => ({ ...prev, loadingRange: false }));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLancamentosMeta((prev) => ({
+          ...prev,
+          loadingRange: false,
+          rangeError: `Não foi possível carregar lançamentos antigos: ${msg}`,
+        }));
+      } finally {
+        inFlightRangesRef.current.delete(rangeKey);
+      }
+    },
+    [userId, applyMergedFromBase],
+  );
+
+  const loadAllLancamentos = useCallback(async () => {
+    if (!userId || !isNetworkOnline()) return;
+    setLancamentosMeta((prev) => ({ ...prev, loadingRange: true, rangeError: null }));
+    try {
+      const res = await fetchAllUserLancamentos(userId);
+      if (loadedUserRef.current !== userId) return;
+
+      const currentBase = serverDataRef.current;
+      if (currentBase) {
+        const catMap = new Map(currentBase.categorias.map((c) => [c.id, c]));
+        const vehMap = new Map(currentBase.vehicles.map((v) => [v.id, v]));
+        const fullList = sortLancamentosDesc(
+          res.docs.map((d) => enrichLancamento(docToLancamento(d.id, d.data()), catMap, vehMap)),
+        );
+        loadedExtraDocsRef.current = new Map();
+        const nextBase: FinanceBaseData = {
+          ...currentBase,
+          lancamentos: fullList,
+        };
+        serverDataRef.current = nextBase;
+        await applyMergedFromBase(userId, nextBase);
+        await saveOfflineSnapshot({
+          userId,
+          savedAt: new Date().toISOString(),
+          user: userProfileRef.current,
+          ...nextBase,
+        });
+
+        const updated: LancamentosWindowMeta = {
+          ...metaRef.current,
+          mode: 'full_loaded',
+          loadingRange: false,
+          hitMaxPages: res.hitMaxPages,
+          usedFallback: res.usedFallback,
+          totalCountOnServer: fullList.length,
+          loadedCount: fullList.length,
+          rangeError: null,
+        };
+        metaRef.current = updated;
+        setLancamentosMeta(updated);
+      } else {
+        setLancamentosMeta((prev) => ({ ...prev, loadingRange: false }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLancamentosMeta((prev) => ({
+        ...prev,
+        loadingRange: false,
+        rangeError: `Não foi possível carregar o histórico completo: ${msg}`,
+      }));
+    }
   }, [userId, applyMergedFromBase]);
 
   useEffect(() => {
@@ -503,6 +632,9 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
     workShifts,
     calculatorGoals,
     insurances,
+    lancamentosMeta,
+    ensureLancamentosForRange,
+    loadAllLancamentos,
     loading,
     error,
     refetch: fetchData,

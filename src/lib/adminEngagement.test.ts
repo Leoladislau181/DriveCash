@@ -4,7 +4,10 @@ import {
   buildGrowthSeries,
   computeEngagementSummary,
   extractLastLancamentoIso,
+  fetchAdminLancamentosAggregates,
   filterEngagementRows,
+  getNewestUsers,
+  getTopUsersByLancamentos,
 } from './adminEngagement';
 
 const REF = new Date(2026, 5, 17, 12, 0, 0, 0); // 2026-06-17 (Wednesday)
@@ -169,5 +172,52 @@ describe('adminEngagement', () => {
     expect(summary.rows.find((r) => r.user.id === 'future_only')?.status).toBe('never');
     expect(summary.rows.find((r) => r.user.id === 'future_only')?.lastActivityAt).toBeNull();
     expect(summary.rows.find((r) => r.user.id === 'real_today')?.status).toBe('active');
+  });
+
+  it('computes real global and per-user totals above 2000 without capping and reflects a new entry', async () => {
+    let globalTotal = 2005;
+    const perUserCounts: Record<string, number> = {
+      u_heavy: 1950,
+      u_mid: 50,
+      u_new: 5,
+    };
+
+    const first = await fetchAdminLancamentosAggregates(['u_heavy', 'u_mid', 'u_new'], {
+      getGlobalCount: async () => globalTotal,
+      getUserCount: async (uid) => perUserCounts[uid] ?? 0,
+      getUserSum: async (uid) => (perUserCounts[uid] ?? 0) * 10,
+      getUserLastActivity: async (uid) => (uid === 'u_new' ? '2026-06-17T12:00:00.000Z' : null),
+      concurrency: 2,
+    });
+
+    expect(first.totalLancamentos).toBe(2005);
+    expect(first.totalLancamentosUnavailable).toBe(false);
+    expect(first.countByUser.u_heavy).toBe(1950);
+    expect(first.sumByUser.u_heavy).toBe(19500);
+    expect(first.lastActivityByUser.u_new).toBe('2026-06-17T12:00:00.000Z');
+    expect(first.perUserCountsPartialError).toBe(false);
+
+    // Simulate a newly added lancamento past 2000
+    globalTotal = 2006;
+    perUserCounts.u_heavy = 1951;
+
+    const second = await fetchAdminLancamentosAggregates(['u_heavy', 'u_mid', 'u_new'], {
+      getGlobalCount: async () => globalTotal,
+      getUserCount: async (uid) => perUserCounts[uid] ?? 0,
+    });
+
+    expect(second.totalLancamentos).toBe(2006);
+    expect(second.countByUser.u_heavy).toBe(1951);
+  });
+
+  it('ranks users by most lancamentos and newest creation date', () => {
+    const users = [
+      makeUser({ id: 'u_old_heavy', lancamentos_count: 1951, created_at: '2025-01-10T10:00:00.000Z' }),
+      makeUser({ id: 'u_mid', lancamentos_count: 250, created_at: '2026-02-10T10:00:00.000Z' }),
+      makeUser({ id: 'u_newest', lancamentos_count: 12, created_at: '2026-06-16T10:00:00.000Z' }),
+    ];
+
+    expect(getTopUsersByLancamentos(users, 2).map((u) => u.id)).toEqual(['u_old_heavy', 'u_mid']);
+    expect(getNewestUsers(users, 2).map((u) => u.id)).toEqual(['u_newest', 'u_mid']);
   });
 });

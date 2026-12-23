@@ -2,7 +2,29 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { User, SupportTicket, PaymentReceipt, ReferralRecord, AdminAuditLog, AppSettings, PremiumActivation } from '@/types';
-import { addDoc, collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import {
+  addDoc,
+  collection,
+  doc,
+  documentId,
+  getAggregateFromServer,
+  getCountFromServer,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  QueryConstraint,
+  QueryDocumentSnapshot,
+  serverTimestamp,
+  setDoc,
+  startAfter,
+  sum,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { calculateExtendedPremiumUntil, docToPaymentReceipt, docToProfile, docToReferral, docToSupportMessage, docToSupportTicket, truncateString } from '@/lib/firestoreHelpers';
 import { getEffectivePremiumUntil, REVOKED_PREMIUM_SENTINEL } from '@/lib/utils';
@@ -33,7 +55,13 @@ import { useLegalSettings } from '@/hooks/useLegalSettings';
 import { APP_SETTINGS_DOC_ID, docToAdminAuditLog, recordAdminAuditLog } from '@/lib/appSettings';
 import { LEGAL_SETTINGS_DOC_ID, saveLegalSettingsToCache } from '@/lib/legal';
 import { deleteUserAndData } from '@/lib/adminUserDeletion';
-import { PlatformTotals, extractLastLancamentoIso } from '@/lib/adminEngagement';
+import { AdminRankings } from '@/components/admin-rankings';
+import {
+  PlatformTotals,
+  extractLastLancamentoIso,
+  fetchAdminLancamentosAggregates,
+} from '@/lib/adminEngagement';
+import { paginateDocs } from '@/lib/lancamentosQuery';
 import { EnrichedReferral, REFERRAL_GOAL_LANCAMENTOS } from '@/lib/adminReferrals';
 import { MAX_REJECTION_REASON_LENGTH, formatCurrencyBRL } from '@/lib/adminPayments';
 import {
@@ -269,15 +297,43 @@ export function Admin({ user, onBack }: AdminProps) {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [profilesSnap, vehiclesSnap, lancSnap, shiftsSnap, receiptsSnap, referralsSnap, auditSnap, activationsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'profiles'), limit(200))),
+      const fetchProfilesPaged = () =>
+        paginateDocs(async (cursor: QueryDocumentSnapshot | null, pageSize: number) => {
+          const constraints: QueryConstraint[] = [
+            orderBy(documentId()),
+            ...(cursor ? [startAfter(cursor)] : []),
+            limit(pageSize),
+          ];
+          return getDocs(query(collection(db, 'profiles'), ...constraints));
+        }, 500, 10);
+
+      const safeCount = (colName: string) =>
+        getCountFromServer(collection(db, colName))
+          .then((s) => s.data().count)
+          .catch(() => null);
+
+      const [
+        profilesRes,
+        vehiclesSnap,
+        shiftsSnap,
+        receiptsSnap,
+        referralsSnap,
+        auditSnap,
+        activationsSnap,
+        totalProfilesOnServer,
+        totalVehiclesOnServer,
+        totalShiftsOnServer,
+      ] = await Promise.all([
+        fetchProfilesPaged(),
         getDocs(query(collection(db, 'vehicles'), limit(1000))),
-        getDocs(query(collection(db, 'lancamentos'), limit(2000))),
         getDocs(query(collection(db, 'work_shifts'), limit(2000))),
         getDocs(query(collection(db, 'payment_receipts'), limit(500))),
         getDocs(query(collection(db, 'referrals'), limit(500))),
         getDocs(query(collection(db, 'admin_audit_logs'), orderBy('createdAt', 'desc'), limit(200))),
         getDocs(query(collection(db, 'premium_activations'), limit(1000))),
+        safeCount('profiles'),
+        safeCount('vehicles'),
+        safeCount('work_shifts'),
       ]);
       setReferrals(referralsSnap.docs.map((d) => docToReferral(d.id, d.data())));
       setPremiumActivations(activationsSnap.docs.map((d) => docToPremiumActivation(d.id, d.data())));
@@ -303,23 +359,46 @@ export function Admin({ user, onBack }: AdminProps) {
       });
 
       const now = new Date();
-      const lancCountMap: Record<string, number> = {};
-      const lancSumMap: Record<string, number> = {};
-      const lastLancamentoMap: Record<string, string> = {};
-      lancSnap.docs.forEach((d) => {
-        const data = d.data();
-        const uid = String(data.user_id || '');
-        if (uid) {
-          lancCountMap[uid] = (lancCountMap[uid] || 0) + 1;
-          lancSumMap[uid] = (lancSumMap[uid] || 0) + (Number(data.valor) || 0);
-          const activityIso = extractLastLancamentoIso(data.data, data.createdAt, {
-            status: data.status,
-            referenceDate: now,
-          });
-          if (activityIso && (!lastLancamentoMap[uid] || activityIso > lastLancamentoMap[uid])) {
-            lastLancamentoMap[uid] = activityIso;
+      const profileIds = profilesRes.docs.map((d) => d.id);
+      const lancAggregates = await fetchAdminLancamentosAggregates(profileIds, {
+        getGlobalCount: async () => {
+          const snap = await getCountFromServer(collection(db, 'lancamentos'));
+          return snap.data().count;
+        },
+        getUserCount: async (uid) => {
+          const snap = await getCountFromServer(
+            query(collection(db, 'lancamentos'), where('user_id', '==', uid)),
+          );
+          return snap.data().count;
+        },
+        getUserSum: async (uid) => {
+          const snap = await getAggregateFromServer(
+            query(collection(db, 'lancamentos'), where('user_id', '==', uid)),
+            { total: sum('valor') },
+          );
+          return Number(snap.data().total || 0);
+        },
+        getUserLastActivity: async (uid) => {
+          const snap = await getDocs(
+            query(
+              collection(db, 'lancamentos'),
+              where('user_id', '==', uid),
+              orderBy('data', 'desc'),
+              limit(5),
+            ),
+          );
+          let best: string | null = null;
+          for (const d of snap.docs) {
+            const raw = d.data();
+            const iso = extractLastLancamentoIso(raw.data, raw.createdAt, {
+              status: raw.status,
+              referenceDate: now,
+            });
+            if (iso && (!best || iso > best)) best = iso;
           }
-        }
+          return best;
+        },
+        concurrency: 10,
       });
 
       const receiptsList: PaymentReceipt[] = receiptsSnap.docs.map((d) =>
@@ -340,7 +419,7 @@ export function Admin({ user, onBack }: AdminProps) {
 
       let premiumCount = 0;
 
-      const usersList = profilesSnap.docs.map((d) => {
+      const usersList = profilesRes.docs.map((d) => {
         const profile = docToProfile(d.id, d.data());
         const effectiveUntil = getEffectivePremiumUntil(profile);
         if (effectiveUntil && new Date(effectiveUntil) > now) {
@@ -353,26 +432,48 @@ export function Admin({ user, onBack }: AdminProps) {
         return {
           ...profile,
           vehicle_count: vehicleCountMap[profile.id] || 0,
-          lancamentos_count: lancCountMap[profile.id] || 0,
-          total_movimentado: lancSumMap[profile.id] || 0,
-          last_lancamento_at: lastLancamentoMap[profile.id],
+          lancamentos_count: lancAggregates.countByUser[profile.id] || 0,
+          total_movimentado: lancAggregates.sumByUser[profile.id] || 0,
+          last_lancamento_at: lancAggregates.lastActivityByUser[profile.id],
           payment_receipt_url: receiptUrl,
         };
       }).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
+      const profilesTruncated =
+        profilesRes.hitMaxPages ||
+        (totalProfilesOnServer !== null && totalProfilesOnServer > profilesRes.docs.length);
+      const vehiclesTruncated =
+        totalVehiclesOnServer !== null
+          ? totalVehiclesOnServer > vehiclesSnap.size
+          : vehiclesSnap.size >= 1000;
+      const shiftsTruncated =
+        totalShiftsOnServer !== null
+          ? totalShiftsOnServer > shiftsSnap.size
+          : shiftsSnap.size >= 2000;
+
       setAdminUsers(usersList);
       setSelectedUser((prev) => (prev ? usersList.find((u) => u.id === prev.id) || null : null));
       setAdminMetrics({
-        totalUsers: usersList.length,
+        totalUsers: totalProfilesOnServer ?? usersList.length,
+        loadedUsers: usersList.length,
         premiumUsers: premiumCount,
-        totalLancamentos: lancSnap.size,
+        totalLancamentos: lancAggregates.totalLancamentos,
+        totalLancamentosUnavailable: lancAggregates.totalLancamentosUnavailable,
       });
       setPlatformTotals({
-        totalVehicles: vehiclesSnap.size,
+        totalVehicles: totalVehiclesOnServer ?? vehiclesSnap.size,
         activeVehicles,
-        totalShifts: shiftsSnap.size,
+        totalShifts: totalShiftsOnServer ?? shiftsSnap.size,
         openShifts,
-        totalLancamentos: lancSnap.size,
+        totalLancamentos: lancAggregates.totalLancamentos,
+        totalLancamentosUnavailable: lancAggregates.totalLancamentosUnavailable,
+        totalProfilesOnServer,
+        profilesTruncated,
+        totalVehiclesOnServer,
+        vehiclesTruncated,
+        totalShiftsOnServer,
+        shiftsTruncated,
+        perUserCountsPartialError: lancAggregates.perUserCountsPartialError,
       });
     } catch (error: any) {
       console.error('Erro ao buscar dados administrativos:', error);
@@ -1460,12 +1561,66 @@ export function Admin({ user, onBack }: AdminProps) {
                   </div>
                   <div>
                     <p className="text-xs text-emerald-600 dark:text-emerald-400 uppercase font-bold tracking-wider mb-1">Total Lançamentos</p>
-                    <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">{adminMetrics?.totalLancamentos || 0}</p>
+                    <p
+                      data-testid="admin-total-lancamentos"
+                      className="text-2xl font-bold text-emerald-700 dark:text-emerald-300 tabular-nums"
+                    >
+                      {adminMetrics?.totalLancamentosUnavailable
+                        ? '—'
+                        : Number(adminMetrics?.totalLancamentos || 0).toLocaleString('pt-BR')}
+                    </p>
+                    <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">
+                      {adminMetrics?.totalLancamentosUnavailable
+                        ? 'Contagem indisponível no momento'
+                        : 'Contagem real do banco'}
+                    </p>
                   </div>
                 </div>
               </CardContent>
             </Card>
           </div>
+
+          {(platformTotals.profilesTruncated ||
+            platformTotals.vehiclesTruncated ||
+            platformTotals.shiftsTruncated ||
+            platformTotals.perUserCountsPartialError) && (
+            <div
+              role="status"
+              data-testid="admin-limit-notice"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200 space-y-1"
+            >
+              {platformTotals.profilesTruncated && (
+                <p>
+                  Aviso: parte dos perfis atingiu o limite técnico de leitura (5.000 carregados
+                  {platformTotals.totalProfilesOnServer != null
+                    ? ` de ${platformTotals.totalProfilesOnServer.toLocaleString('pt-BR')}`
+                    : ''}
+                  ).
+                </p>
+              )}
+              {platformTotals.vehiclesTruncated && (
+                <p>
+                  Aviso: detalhamento de veículos por conta limitado aos primeiros 1.000 registros; o total exibido usa contagem real do banco.
+                </p>
+              )}
+              {platformTotals.shiftsTruncated && (
+                <p>
+                  Aviso: detalhamento de turnos abertos limitado aos primeiros 2.000 registros; o total exibido usa contagem real do banco.
+                </p>
+              )}
+              {platformTotals.perUserCountsPartialError && (
+                <p>
+                  Aviso: não foi possível consultar a contagem de lançamentos de uma ou mais contas. Clique em Atualizar para tentar novamente.
+                </p>
+              )}
+            </div>
+          )}
+
+          <AdminRankings
+            users={adminUsers}
+            totalLancamentos={platformTotals.totalLancamentos}
+            onSelectUser={openUserDetails}
+          />
 
           {/* Users List */}
           <Card className="border-none shadow-sm bg-white dark:bg-gray-900 overflow-hidden">

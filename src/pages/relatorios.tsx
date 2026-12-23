@@ -75,12 +75,16 @@ import {
 } from '@/lib/vehicleEnergy';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
+import type { LancamentosWindowMeta } from '@/lib/lancamentosQuery';
 
 interface RelatoriosProps {
   lancamentos: Lancamento[];
   vehicles: Vehicle[];
   categorias: Categoria[];
   workShifts: WorkShift[];
+  lancamentosMeta?: LancamentosWindowMeta;
+  onEnsureDateRange?: (startDate: string, endDate: string) => Promise<void> | void;
+  onLoadAllHistory?: () => Promise<void> | void;
   user: User;
   refetch: () => void;
   onBack?: () => void;
@@ -162,7 +166,7 @@ function buildVehicleOwnershipPdfText(detail: VehicleOwnershipCostDetail | undef
   return parts.join(' · ');
 }
 
-export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user, refetch, onBack, onBackToHome }: RelatoriosProps) {
+export function Relatorios({ lancamentos, vehicles, categorias, workShifts, lancamentosMeta, onEnsureDateRange, onLoadAllHistory, user, refetch, onBack, onBackToHome }: RelatoriosProps) {
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
@@ -221,6 +225,26 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
     [periodState, periodRange],
   );
   const userIsPremium = isPremium(user);
+
+  useEffect(() => {
+    if (!lancamentosMeta || !onEnsureDateRange) return;
+    if (lancamentosMeta.mode !== 'window_18m') return;
+    const rangeStartStr = format(periodRange.start, 'yyyy-MM-dd');
+    const rangeEndStr = format(periodRange.end, 'yyyy-MM-dd');
+    if (rangeStartStr < lancamentosMeta.cutoffDate) {
+      void onEnsureDateRange(rangeStartStr, rangeEndStr);
+    }
+  }, [periodRange.start, periodRange.end, lancamentosMeta?.cutoffDate, lancamentosMeta?.mode, onEnsureDateRange]);
+
+  const hasUnloadedOlderEntries = Boolean(
+    lancamentosMeta &&
+      lancamentosMeta.mode === 'window_18m' &&
+      lancamentosMeta.totalCountOnServer !== null &&
+      lancamentosMeta.totalCountOnServer > lancamentosMeta.loadedCount,
+  );
+  const cutoffMonthLabel = lancamentosMeta
+    ? `${lancamentosMeta.cutoffDate.slice(5, 7)}/${lancamentosMeta.cutoffDate.slice(0, 4)}`
+    : '';
 
   const visibleTabs = useMemo(
     () => getVisibleReportTabs({ showShifts: Boolean(preferences.modulo_turnos) }),
@@ -1440,6 +1464,39 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
         onBackToHome={onBackToHome}
       />
 
+      {lancamentosMeta && (lancamentosMeta.loadingRange || lancamentosMeta.rangeError || lancamentosMeta.hitMaxPages || hasUnloadedOlderEntries) && (
+        <div
+          role="status"
+          data-testid="reports-window-status"
+          className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            lancamentosMeta.rangeError
+              ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300'
+              : lancamentosMeta.hitMaxPages
+                ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200'
+                : 'border-gray-200 bg-gray-50 text-gray-700 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300'
+          }`}
+        >
+          <span>
+            {lancamentosMeta.loadingRange
+              ? 'Carregando lançamentos de períodos anteriores...'
+              : lancamentosMeta.rangeError
+                ? lancamentosMeta.rangeError
+                : lancamentosMeta.hitMaxPages
+                  ? 'Aviso: limite técnico de 10.000 lançamentos atingido nesta leitura. Alguns registros antigos podem não aparecer.'
+                  : `Exibindo últimos 18 meses (desde ${cutoffMonthLabel}) + histórico de financiamento/seguro/aluguel (${lancamentosMeta.loadedCount.toLocaleString('pt-BR')} de ${lancamentosMeta.totalCountOnServer?.toLocaleString('pt-BR')} carregados). Meses antigos carregam automaticamente ao selecionar o período.`}
+          </span>
+          {!lancamentosMeta.loadingRange && hasUnloadedOlderEntries && onLoadAllHistory && (
+            <button
+              type="button"
+              onClick={() => void onLoadAllHistory()}
+              className="font-semibold text-amber-700 dark:text-amber-400 underline underline-offset-2 shrink-0"
+            >
+              Carregar histórico completo
+            </button>
+          )}
+        </div>
+      )}
+
       {importSuccessMsg && (
         <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -1840,7 +1897,9 @@ export function Relatorios({ lancamentos, vehicles, categorias, workShifts, user
                   {formatCurrency(stats.saldoAcumulado)}
                 </div>
                 <p className="mt-1 hidden sm:block text-[10px] leading-tight text-gray-400 dark:text-gray-500 tabular-nums truncate">
-                  Até {format(periodRange.end, 'dd/MM/yyyy')}
+                  {hasUnloadedOlderEntries && cutoffMonthLabel
+                    ? `Desde ${cutoffMonthLabel} até ${format(periodRange.end, 'dd/MM/yyyy')}`
+                    : `Até ${format(periodRange.end, 'dd/MM/yyyy')}`}
                 </p>
               </CardContent>
             </Card>

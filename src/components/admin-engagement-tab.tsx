@@ -35,6 +35,7 @@ import {
   filterEngagementRows,
 } from '@/lib/adminEngagement';
 import { DisplayPremiumActivation } from '@/lib/premiumActivations';
+import { AdminRankings } from '@/components/admin-rankings';
 
 interface AdminEngagementTabProps {
   users: User[];
@@ -200,13 +201,23 @@ export function AdminEngagementTab({
                   {platformTotals.totalShifts}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-0.5 truncate">
-                  {platformTotals.openShifts} em andamento • {platformTotals.totalLancamentos} lançamentos
+                  {platformTotals.openShifts} em andamento •{' '}
+                  {platformTotals.totalLancamentosUnavailable
+                    ? 'contagem indisponível'
+                    : `${platformTotals.totalLancamentos.toLocaleString('pt-BR')} lançamentos`}
                 </p>
               </div>
             </div>
           </CardContent>
         </Card>
       </div>
+
+      {/* Rankings */}
+      <AdminRankings
+        users={users}
+        totalLancamentos={platformTotals.totalLancamentos}
+        onSelectUser={onSelectUser}
+      />
 
       {/* Growth Charts Header & Toggle */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -508,7 +519,7 @@ export function AdminEngagementTab({
                         </p>
                       </td>
                       <td className="px-4 py-3.5 text-right font-semibold text-gray-900 dark:text-gray-100 tabular-nums">
-                        {u.lancamentos_count ?? 0}
+                        {Number(u.lancamentos_count ?? 0).toLocaleString('pt-BR')}
                       </td>
                       <td className="px-6 py-3.5 text-right text-gray-600 dark:text-gray-300 tabular-nums">
                         {u.vehicle_count ?? 0}

@@ -70,12 +70,16 @@ import {
   validateMergeEligibility,
 } from '@/lib/lancamentosBulk';
 import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
+import { getMonthDateBounds, LancamentosWindowMeta } from '@/lib/lancamentosQuery';
 
 interface LancamentosProps {
   categorias: Categoria[];
   lancamentos: Lancamento[];
   vehicles: Vehicle[];
   workShifts: WorkShift[];
+  lancamentosMeta?: LancamentosWindowMeta;
+  onEnsureDateRange?: (startDate: string, endDate: string) => Promise<void> | void;
+  onLoadAllHistory?: () => Promise<void> | void;
   refetch: () => void;
   user: User;
   forceOpenForm?: boolean;
@@ -88,13 +92,22 @@ interface LancamentoItem {
   valorStr: string;
 }
 
-export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, refetch, user, forceOpenForm, onFormClose, onBack }: LancamentosProps) {
+export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, lancamentosMeta, onEnsureDateRange, onLoadAllHistory, refetch, user, forceOpenForm, onFormClose, onBack }: LancamentosProps) {
   const { preferences } = useFeatures();
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumFeatureName, setPremiumFeatureName] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [selectedDate, setSelectedDate] = useState(new Date());
+
+  useEffect(() => {
+    if (!lancamentosMeta || !onEnsureDateRange) return;
+    if (lancamentosMeta.mode !== 'window_18m') return;
+    const bounds = getMonthDateBounds(selectedDate);
+    if (bounds.monthKey < lancamentosMeta.cutoffDate.slice(0, 7)) {
+      void onEnsureDateRange(bounds.startDate, bounds.endDate);
+    }
+  }, [selectedDate, lancamentosMeta?.cutoffDate, lancamentosMeta?.mode, onEnsureDateRange]);
   const [personalCalculatedValue, setPersonalCalculatedValue] = useState<number>(0);
   const [personalKmRodados, setPersonalKmRodados] = useState<number>(0);
   const [tipo, setTipo] = useState<TipoLancamento>('receita');
@@ -2150,6 +2163,49 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, ref
         <div className="flex items-center justify-end w-10 sm:w-auto sm:ml-4 gap-2">
         </div>
       </div>
+
+      {lancamentosMeta && (lancamentosMeta.loadingRange || lancamentosMeta.rangeError || lancamentosMeta.hitMaxPages) && (
+        <div
+          role="status"
+          data-testid="lancamentos-window-status"
+          className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            lancamentosMeta.rangeError
+              ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300'
+              : lancamentosMeta.hitMaxPages
+                ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200'
+                : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-900/20 dark:text-blue-200'
+          }`}
+        >
+          <span>
+            {lancamentosMeta.loadingRange
+              ? 'Carregando lançamentos deste período...'
+              : lancamentosMeta.rangeError
+                ? lancamentosMeta.rangeError
+                : 'Limite técnico atingido: até 10.000 lançamentos carregados nesta leitura.'}
+          </span>
+          {lancamentosMeta.rangeError && onEnsureDateRange && (
+            <button
+              type="button"
+              onClick={() => {
+                const bounds = getMonthDateBounds(selectedDate);
+                void onEnsureDateRange(bounds.startDate, bounds.endDate);
+              }}
+              className="font-semibold underline underline-offset-2"
+            >
+              Tentar novamente
+            </button>
+          )}
+          {!lancamentosMeta.loadingRange && !lancamentosMeta.rangeError && lancamentosMeta.mode === 'window_18m' && onLoadAllHistory && (
+            <button
+              type="button"
+              onClick={() => void onLoadAllHistory()}
+              className="font-semibold underline underline-offset-2"
+            >
+              Carregar histórico completo
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Month Summary Cards */}
       <div className="hidden sm:grid grid-cols-2 lg:grid-cols-2 gap-3 sm:gap-4">

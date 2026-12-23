@@ -24,6 +24,31 @@ export interface PlatformTotals {
   totalShifts: number;
   openShifts: number;
   totalLancamentos: number;
+  totalLancamentosUnavailable?: boolean;
+  totalProfilesOnServer?: number | null;
+  profilesTruncated?: boolean;
+  totalVehiclesOnServer?: number | null;
+  vehiclesTruncated?: boolean;
+  totalShiftsOnServer?: number | null;
+  shiftsTruncated?: boolean;
+  perUserCountsPartialError?: boolean;
+}
+
+export interface AdminLancamentosAggregates {
+  totalLancamentos: number;
+  totalLancamentosUnavailable: boolean;
+  countByUser: Record<string, number>;
+  sumByUser: Record<string, number>;
+  lastActivityByUser: Record<string, string>;
+  perUserCountsPartialError: boolean;
+}
+
+export interface AdminLancamentosAggregateDeps {
+  getGlobalCount: () => Promise<number>;
+  getUserCount: (userId: string) => Promise<number>;
+  getUserSum?: (userId: string) => Promise<number>;
+  getUserLastActivity?: (userId: string) => Promise<string | null>;
+  concurrency?: number;
 }
 
 export interface UserEngagementRow {
@@ -266,4 +291,105 @@ export function filterEngagementRows(
     }
     return true;
   });
+}
+
+export function getTopUsersByLancamentos<T extends Pick<User, 'id' | 'lancamentos_count' | 'created_at'>>(
+  users: T[],
+  limitCount = 10,
+): T[] {
+  return [...users]
+    .sort((a, b) => {
+      const diff = Number(b.lancamentos_count ?? 0) - Number(a.lancamentos_count ?? 0);
+      if (diff !== 0) return diff;
+      const createdA = parseDateFlexible(a.created_at)?.getTime() ?? 0;
+      const createdB = parseDateFlexible(b.created_at)?.getTime() ?? 0;
+      return createdB - createdA;
+    })
+    .slice(0, Math.max(1, limitCount));
+}
+
+export function getNewestUsers<T extends Pick<User, 'id' | 'created_at'>>(
+  users: T[],
+  limitCount = 10,
+): T[] {
+  return [...users]
+    .sort((a, b) => {
+      const createdA = parseDateFlexible(a.created_at)?.getTime() ?? 0;
+      const createdB = parseDateFlexible(b.created_at)?.getTime() ?? 0;
+      return createdB - createdA;
+    })
+    .slice(0, Math.max(1, limitCount));
+}
+
+/**
+ * Counts global and per-user lancamentos using server-side aggregations (no 2,000-doc download cap).
+ */
+export async function fetchAdminLancamentosAggregates(
+  userIds: string[],
+  deps: AdminLancamentosAggregateDeps,
+): Promise<AdminLancamentosAggregates> {
+  const countByUser: Record<string, number> = {};
+  const sumByUser: Record<string, number> = {};
+  const lastActivityByUser: Record<string, string> = {};
+  let perUserCountsPartialError = false;
+  let totalLancamentos = 0;
+  let totalLancamentosUnavailable = false;
+
+  const globalPromise = deps
+    .getGlobalCount()
+    .then((count) => {
+      totalLancamentos = Number.isFinite(count) ? count : 0;
+    })
+    .catch(() => {
+      totalLancamentosUnavailable = true;
+    });
+
+  const concurrency = Math.max(1, Math.trunc(deps.concurrency ?? 10));
+  for (let i = 0; i < userIds.length; i += concurrency) {
+    const chunk = userIds.slice(i, i + concurrency);
+    await Promise.all(
+      chunk.map(async (uid) => {
+        try {
+          const count = await deps.getUserCount(uid);
+          countByUser[uid] = Number.isFinite(count) ? count : 0;
+        } catch {
+          perUserCountsPartialError = true;
+          countByUser[uid] = 0;
+        }
+
+        if (deps.getUserSum) {
+          try {
+            const total = await deps.getUserSum(uid);
+            sumByUser[uid] = Number.isFinite(total) ? total : 0;
+          } catch {
+            // Optional aggregate: keep count accurate even if sum fails
+          }
+        }
+
+        if (deps.getUserLastActivity) {
+          try {
+            const lastIso = await deps.getUserLastActivity(uid);
+            if (lastIso) lastActivityByUser[uid] = lastIso;
+          } catch {
+            // Optional latest activity lookup
+          }
+        }
+      }),
+    );
+  }
+
+  await globalPromise;
+
+  if (totalLancamentosUnavailable && !perUserCountsPartialError && userIds.length > 0) {
+    totalLancamentos = Object.values(countByUser).reduce((acc, n) => acc + n, 0);
+  }
+
+  return {
+    totalLancamentos,
+    totalLancamentosUnavailable,
+    countByUser,
+    sumByUser,
+    lastActivityByUser,
+    perUserCountsPartialError,
+  };
 }

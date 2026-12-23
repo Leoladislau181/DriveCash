@@ -276,7 +276,20 @@ export default function App() {
 
 function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) {
   const [activeTab, setActiveTab] = useState('inicio');
-  const { categorias, lancamentos, vehicles, manutencoes, workShifts, calculatorGoals, insurances, loading, refetch } = useFinanceData(user.id, user);
+  const {
+    categorias,
+    lancamentos,
+    vehicles,
+    manutencoes,
+    workShifts,
+    calculatorGoals,
+    insurances,
+    lancamentosMeta,
+    ensureLancamentosForRange,
+    loadAllLancamentos,
+    loading,
+    refetch,
+  } = useFinanceData(user.id, user);
   const [isNewLancamentoOpen, setIsNewLancamentoOpen] = useState(false);
   const [forceOpenProfile, setForceOpenProfile] = useState(false);
   const [forceOpenVehicle, setForceOpenVehicle] = useState(false);
@@ -790,6 +803,7 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             workShifts={workShifts}
             calculatorGoals={calculatorGoals}
             insurances={insurances}
+            lancamentosMeta={lancamentosMeta}
             refetch={refetchAll}
             user={user}
             onNavigate={setActiveTab}
@@ -806,6 +820,9 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             lancamentos={lancamentos}
             vehicles={vehicles}
             workShifts={workShifts}
+            lancamentosMeta={lancamentosMeta}
+            onEnsureDateRange={ensureLancamentosForRange}
+            onLoadAllHistory={loadAllLancamentos}
             refetch={refetchAll}
             user={user}
             forceOpenForm={isNewLancamentoOpen}
@@ -819,6 +836,9 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             vehicles={vehicles}
             categorias={categorias}
             workShifts={workShifts}
+            lancamentosMeta={lancamentosMeta}
+            onEnsureDateRange={ensureLancamentosForRange}
+            onLoadAllHistory={loadAllLancamentos}
             user={user}
             refetch={refetchAll}
             onBack={() => setActiveTab('configuracoes')}
