@@ -60,6 +60,7 @@ import {
   PlatformTotals,
   extractLastLancamentoIso,
   fetchAdminLancamentosAggregates,
+  isFirestoreQuotaError,
 } from '@/lib/adminEngagement';
 import { paginateDocs } from '@/lib/lancamentosQuery';
 import { EnrichedReferral, REFERRAL_GOAL_LANCAMENTOS } from '@/lib/adminReferrals';
@@ -296,6 +297,7 @@ export function Admin({ user, onBack }: AdminProps) {
     if (user.role !== 'admin') return;
     setLoading(true);
     setErrorMsg('');
+    let fetchFailed = false;
     try {
       const fetchProfilesPaged = () =>
         paginateDocs(async (cursor: QueryDocumentSnapshot | null, pageSize: number) => {
@@ -476,20 +478,48 @@ export function Admin({ user, onBack }: AdminProps) {
         perUserCountsPartialError: lancAggregates.perUserCountsPartialError,
       });
     } catch (error: any) {
+      fetchFailed = true;
       console.error('Erro ao buscar dados administrativos:', error);
-      try {
-        handleFirestoreError(error, OperationType.LIST, 'profiles');
-      } catch (handledErr: any) {
-        setErrorMsg(handledErr.message || 'Erro ao carregar dados do painel administrativo.');
+      if (isFirestoreQuotaError(error)) {
+        setErrorMsg(
+          'Cota diária gratuita de leitura do Firestore atingida (50.000 unidades/dia). A cota é reiniciada automaticamente à meia-noite (horário do Pacífico / ~05h BRT). Não foi possível carregar os dados agora.',
+        );
+      } else {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'profiles');
+        } catch (handledErr: any) {
+          setErrorMsg(handledErr.message || 'Erro ao carregar dados do painel administrativo.');
+        }
       }
     }
 
-    if (!referralCleanupDoneRef.current && !referralCleanupInFlightRef.current) {
+    const cleanupSentinelKey = 'drivecash_referral_cleanup_done_v1';
+    const alreadyCleanedInBrowser = (() => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(cleanupSentinelKey) === 'true';
+      } catch {
+        return false;
+      }
+    })();
+
+    if (
+      !fetchFailed &&
+      !alreadyCleanedInBrowser &&
+      !referralCleanupDoneRef.current &&
+      !referralCleanupInFlightRef.current
+    ) {
       referralCleanupInFlightRef.current = true;
       const checkedAt = format(new Date(), "dd/MM/yyyy 'às' HH:mm:ss");
       try {
         const cleanupResult = await cleanupLegacyReferralCodes(db);
         referralCleanupDoneRef.current = true;
+        if (cleanupResult.skipped === 0) {
+          try {
+            localStorage.setItem(cleanupSentinelKey, 'true');
+          } catch {
+            // Ignore storage errors
+          }
+        }
         if (cleanupResult.cleaned > 0 || cleanupResult.skipped > 0) {
           const message = formatReferralCleanupSuccessMessage(cleanupResult);
           const savedLog = await recordAdminAuditLog({
@@ -512,19 +542,24 @@ export function Admin({ user, onBack }: AdminProps) {
       } catch (cleanupError: unknown) {
         console.error('Erro na verificação/limpeza de códigos de indicação:', cleanupError);
         const errorMessage = formatReferralCleanupErrorMessage(cleanupError);
-        const savedLog = await recordAdminAuditLog({
-          action: 'settings_updated',
-          actorId: user.id,
-          actorEmail: user.email || user.id,
-          targetLabel: REFERRAL_CLEANUP_AUDIT_ERROR_LABEL,
-          details: errorMessage,
-        });
-        if (savedLog) {
-          setAuditLogs((prev) => [savedLog, ...prev]);
+        let savedLog: AdminAuditLog | null = null;
+        if (!isFirestoreQuotaError(cleanupError)) {
+          savedLog = await recordAdminAuditLog({
+            action: 'settings_updated',
+            actorId: user.id,
+            actorEmail: user.email || user.id,
+            targetLabel: REFERRAL_CLEANUP_AUDIT_ERROR_LABEL,
+            details: errorMessage,
+          });
+          if (savedLog) {
+            setAuditLogs((prev) => [savedLog, ...prev]);
+          }
         }
         setReferralCleanupNotice({
           type: 'error',
-          message: errorMessage,
+          message: isFirestoreQuotaError(cleanupError)
+            ? 'Cota diária gratuita de leitura do Firestore atingida ao verificar códigos de indicação. A verificação será retomada após o reset da cota.'
+            : errorMessage,
           checkedAt,
           auditSaved: Boolean(savedLog),
         });

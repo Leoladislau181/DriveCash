@@ -1084,15 +1084,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, lan
 
         if (editingId) {
           if (editingOriginal?.group_id) {
-            const userLancSnap = await getDocs(
-              query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
-            );
-            userLancSnap.docs
-              .filter(d => d.data().group_id === editingOriginal.group_id)
-              .forEach(d => {
+            const targetGroupId = editingOriginal.group_id;
+            try {
+              const userLancSnap = await getDocs(
+                query(
+                  collection(db, 'lancamentos'),
+                  where('user_id', '==', user.id),
+                  where('group_id', '==', targetGroupId),
+                  limit(50),
+                ),
+              );
+              userLancSnap.docs.forEach((d) => {
                 removedIds.push(d.id);
                 saveBatch.delete(d.ref);
               });
+            } catch {
+              lancamentos
+                .filter((item) => item.group_id === targetGroupId)
+                .forEach((item) => {
+                  removedIds.push(item.id);
+                  saveBatch.delete(doc(db, 'lancamentos', item.id));
+                });
+            }
           } else {
             removedIds.push(editingId);
             saveBatch.delete(doc(db, 'lancamentos', editingId));
@@ -1286,15 +1299,28 @@ export function Lancamentos({ categorias, lancamentos, vehicles, workShifts, lan
       } else {
         const delBatch = writeBatch(db);
         if (lancamento?.group_id) {
-          const lancSnap = await getDocs(
-            query(collection(db, 'lancamentos'), where('user_id', '==', user.id), limit(1000)),
-          );
-          lancSnap.docs
-            .filter(d => d.data().group_id === lancamento.group_id)
-            .forEach(d => {
+          const targetGroupId = lancamento.group_id;
+          try {
+            const lancSnap = await getDocs(
+              query(
+                collection(db, 'lancamentos'),
+                where('user_id', '==', user.id),
+                where('group_id', '==', targetGroupId),
+                limit(50),
+              ),
+            );
+            lancSnap.docs.forEach((d) => {
               removedIds.push(d.id);
               delBatch.delete(d.ref);
             });
+          } catch {
+            lancamentos
+              .filter((item) => item.group_id === targetGroupId)
+              .forEach((item) => {
+                removedIds.push(item.id);
+                delBatch.delete(doc(db, 'lancamentos', item.id));
+              });
+          }
         } else {
           removedIds.push(deletingId);
           delBatch.delete(doc(db, 'lancamentos', deletingId));

@@ -321,6 +321,20 @@ export function getNewestUsers<T extends Pick<User, 'id' | 'created_at'>>(
     .slice(0, Math.max(1, limitCount));
 }
 
+export function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  const code =
+    typeof (err as { code?: unknown } | null)?.code === 'string'
+      ? (err as { code: string }).code.toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded')
+  );
+}
+
 /**
  * Counts global and per-user lancamentos using server-side aggregations (no 2,000-doc download cap).
  */
@@ -334,43 +348,60 @@ export async function fetchAdminLancamentosAggregates(
   let perUserCountsPartialError = false;
   let totalLancamentos = 0;
   let totalLancamentosUnavailable = false;
+  let quotaExceeded = false;
 
   const globalPromise = deps
     .getGlobalCount()
     .then((count) => {
       totalLancamentos = Number.isFinite(count) ? count : 0;
     })
-    .catch(() => {
+    .catch((err) => {
+      if (isFirestoreQuotaError(err)) quotaExceeded = true;
       totalLancamentosUnavailable = true;
     });
 
   const concurrency = Math.max(1, Math.trunc(deps.concurrency ?? 10));
   for (let i = 0; i < userIds.length; i += concurrency) {
+    if (quotaExceeded) {
+      perUserCountsPartialError = true;
+      break;
+    }
     const chunk = userIds.slice(i, i + concurrency);
     await Promise.all(
       chunk.map(async (uid) => {
+        if (quotaExceeded) {
+          perUserCountsPartialError = true;
+          return;
+        }
         try {
           const count = await deps.getUserCount(uid);
           countByUser[uid] = Number.isFinite(count) ? count : 0;
-        } catch {
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) quotaExceeded = true;
           perUserCountsPartialError = true;
           countByUser[uid] = 0;
         }
+
+        if (quotaExceeded) return;
 
         if (deps.getUserSum) {
           try {
             const total = await deps.getUserSum(uid);
             sumByUser[uid] = Number.isFinite(total) ? total : 0;
-          } catch {
+          } catch (err) {
+            if (isFirestoreQuotaError(err)) quotaExceeded = true;
             // Optional aggregate: keep count accurate even if sum fails
           }
         }
+
+        if (quotaExceeded) return;
 
         if (deps.getUserLastActivity) {
           try {
             const lastIso = await deps.getUserLastActivity(uid);
             if (lastIso) lastActivityByUser[uid] = lastIso;
-          } catch {
+          } catch (err) {
+            if (isFirestoreQuotaError(err)) quotaExceeded = true;
             // Optional latest activity lookup
           }
         }

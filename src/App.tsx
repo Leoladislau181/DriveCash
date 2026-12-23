@@ -622,9 +622,6 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
         }
         plannedGenKeyRef.current = runKey;
         dispatchCreatedPatches();
-        if (!cancelled) {
-          void refetch();
-        }
       } catch (err) {
         if (isOfflineNetworkError(err)) {
           await enqueueDraftsOffline();

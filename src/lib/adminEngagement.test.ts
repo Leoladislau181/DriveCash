@@ -8,6 +8,7 @@ import {
   filterEngagementRows,
   getNewestUsers,
   getTopUsersByLancamentos,
+  isFirestoreQuotaError,
 } from './adminEngagement';
 
 const REF = new Date(2026, 5, 17, 12, 0, 0, 0); // 2026-06-17 (Wednesday)
@@ -219,5 +220,46 @@ describe('adminEngagement', () => {
 
     expect(getTopUsersByLancamentos(users, 2).map((u) => u.id)).toEqual(['u_old_heavy', 'u_mid']);
     expect(getNewestUsers(users, 2).map((u) => u.id)).toEqual(['u_newest', 'u_mid']);
+  });
+
+  it('detects Firestore quota errors without matching unrelated errors', () => {
+    expect(isFirestoreQuotaError({ code: 'resource-exhausted', message: 'limit hit' })).toBe(true);
+    expect(
+      isFirestoreQuotaError(new Error('Quota limit exceeded. Retry after quota limits are reset')),
+    ).toBe(true);
+    expect(isFirestoreQuotaError(new Error('Quota exceeded for quota metric'))).toBe(true);
+    expect(isFirestoreQuotaError({ code: 'permission-denied', message: 'Missing permissions' })).toBe(false);
+    expect(isFirestoreQuotaError(null)).toBe(false);
+  });
+
+  it('aborts remaining user aggregate chunks immediately after hitting quota exceeded', async () => {
+    const calledCounts: string[] = [];
+    const calledSums: string[] = [];
+    const calledActivities: string[] = [];
+
+    const result = await fetchAdminLancamentosAggregates(['u1', 'u2', 'u3'], {
+      getGlobalCount: async () => 1200,
+      getUserCount: async (uid) => {
+        calledCounts.push(uid);
+        if (uid === 'u1') {
+          throw Object.assign(new Error('Quota exceeded'), { code: 'resource-exhausted' });
+        }
+        return 10;
+      },
+      getUserSum: async (uid) => {
+        calledSums.push(uid);
+        return 100;
+      },
+      getUserLastActivity: async (uid) => {
+        calledActivities.push(uid);
+        return '2026-06-17T12:00:00.000Z';
+      },
+      concurrency: 1,
+    });
+
+    expect(result.perUserCountsPartialError).toBe(true);
+    expect(calledCounts).toEqual(['u1']);
+    expect(calledSums).toEqual([]);
+    expect(calledActivities).toEqual([]);
   });
 });
