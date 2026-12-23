@@ -12,6 +12,7 @@ import {
 } from '@/lib/offlineStore';
 import { performSafeSignOut, syncOfflineQueue } from '@/lib/offlineSync';
 import {
+  explainVehiclePlannedGeneration,
   findRentalCategory,
   findVehicleInstallmentCategory,
   generateMissingPlannedVehicleEntries,
@@ -480,8 +481,35 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       monthsAhead: 3,
     });
     const drafts = [...vehicleDrafts, ...insuranceDrafts];
+    const vehicleDiagnostics = vehicles.map((v) =>
+      explainVehiclePlannedGeneration({
+        userId: user.id,
+        vehicle: v,
+        categorias: catsForGen,
+        existingLancamentos: lancamentos,
+        todayStr,
+        monthsAhead: 3,
+      }),
+    );
+
+    console.info('[planned-debug][app] run', {
+      online: isNetworkOnline(),
+      userId: user.id,
+      todayStr,
+      attempt: attempts + 1,
+      vehiclesCount: vehicles.length,
+      categoriasCount: categorias.length,
+      lancamentosCount: lancamentos.length,
+      missingCategoryDocIds: missingCategoryDrafts.map((c) => c.docId),
+      vehicleDraftsCount: vehicleDrafts.length,
+      vehicleDraftDates: vehicleDrafts.map((d) => ({ docId: d.docId, data: d.payload.data, valor: d.payload.valor })),
+      insuranceDraftsCount: insuranceDrafts.length,
+      vehicleDiagnostics,
+    });
+
     if (drafts.length === 0) {
       plannedGenKeyRef.current = runKey;
+      console.info('[planned-debug][app] result: no_drafts_needed', { userId: user.id, todayStr });
       return;
     }
 
@@ -528,6 +556,10 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       try {
         if (!isNetworkOnline()) {
           await enqueueDraftsOffline();
+          console.info('[planned-debug][app] result: enqueued_offline', {
+            docIds: sanitizedDrafts.map((d) => d.docId),
+            ensuredCategoryIds: categoriesToEnsure.map((c) => c.docId),
+          });
         } else {
           const nowTs = serverTimestamp();
           const batch = writeBatch(db);
@@ -546,6 +578,10 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             });
           });
           await batch.commit();
+          console.info('[planned-debug][app] result: committed_online', {
+            docIds: sanitizedDrafts.map((d) => d.docId),
+            ensuredCategoryIds: categoriesToEnsure.map((c) => c.docId),
+          });
         }
         plannedGenKeyRef.current = runKey;
         if (!cancelled) {
@@ -556,12 +592,20 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
         if (isOfflineNetworkError(err)) {
           await enqueueDraftsOffline();
           plannedGenKeyRef.current = runKey;
+          console.warn('[planned-debug][app] result: offline_fallback_after_error', {
+            docIds: sanitizedDrafts.map((d) => d.docId),
+            error: err instanceof Error ? err.message : String(err),
+          });
           if (!cancelled) {
             dispatchCreatedPatches();
             void refetch();
           }
         } else {
           console.error('[App] Falha ao gerar lançamentos previstos automaticamente:', err);
+          console.error('[planned-debug][app] result: error', {
+            error: err instanceof Error ? err.message : String(err),
+            code: (err as { code?: unknown } | null)?.code ?? null,
+          });
         }
       }
     };

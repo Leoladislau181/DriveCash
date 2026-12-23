@@ -719,6 +719,267 @@ export function generateMissingPlannedVehicleEntries({
   return drafts;
 }
 
+export interface VehiclePlannedDiagnostic {
+  todayStr: string;
+  currentMonthStartStr: string;
+  maxDateStr: string;
+  userIdPresent: boolean;
+  vehicleId: string;
+  vehicleName: string;
+  status: string;
+  rawType: string;
+  rawOwnershipType: string | null;
+  resolvedOwnership: string;
+  isActive: boolean;
+  installmentValue: number;
+  installmentsTotal: number;
+  installmentsPaid: number;
+  remainingInstallments: number;
+  paymentDueDay: number;
+  contractValue: number;
+  rentalBillingPeriod: string | null;
+  rentalDueDay: number | null;
+  contractStartDate: string | null;
+  contractEndDate: string | null;
+  targetCategoryFound: boolean;
+  targetCategoryId: string | null;
+  targetCategoryName: string | null;
+  targetCategoryTipo: string | null;
+  availableCategoriesCount: number;
+  sampleCategoryNames: string[];
+  existingLancamentosCount: number;
+  existingForVehicleCount: number;
+  candidateDates: string[];
+  skippedDates: Array<{ dateStr: string; reason: string }>;
+  globalSkipReason: string | null;
+  wouldCreateDates: string[];
+}
+
+/**
+ * Pure diagnostic explainer detailing exactly why planned entries would be created
+ * or skipped for a single vehicle (never mutates state or throws).
+ */
+export function explainVehiclePlannedGeneration(params: {
+  userId: string;
+  vehicle: Vehicle;
+  categorias: Categoria[];
+  existingLancamentos: Lancamento[];
+  todayStr?: string;
+  monthsAhead?: number;
+}): VehiclePlannedDiagnostic {
+  const {
+    userId,
+    vehicle,
+    categorias,
+    existingLancamentos,
+    todayStr = getTodayDateString(),
+    monthsAhead = DEFAULT_PLANNED_HORIZON_MONTHS,
+  } = params;
+
+  const today = parseDateSafe(todayStr);
+  const currentMonthStartStr = `${todayStr.slice(0, 7)}-01`;
+  const cappedMonths = Math.max(1, Math.min(3, Math.floor(monthsAhead)));
+  const maxDate = today ? addMonths(today, cappedMonths) : null;
+  const maxDateStr = maxDate ? formatDateSafe(maxDate) : '';
+
+  const ownership = resolveVehicleOwnershipType(vehicle);
+  const isActive = !vehicle.status || vehicle.status === 'active';
+  const financing = calculateFinancingSummary(vehicle);
+  const rentalCategory = findRentalCategory(categorias);
+  const installmentCategory = findVehicleInstallmentCategory(categorias);
+  const targetCat = ownership === 'rented' ? rentalCategory : ownership === 'financed' ? installmentCategory : undefined;
+  const categoriasById = new Map<string, Categoria>(categorias.map((c) => [c.id, c]));
+
+  const existingForVehicle = existingLancamentos.filter((l) => l.vehicle_id === vehicle.id);
+
+  const base: VehiclePlannedDiagnostic = {
+    todayStr,
+    currentMonthStartStr,
+    maxDateStr,
+    userIdPresent: Boolean(userId),
+    vehicleId: vehicle.id || '',
+    vehicleName: vehicle.name || '',
+    status: vehicle.status || 'undefined(active)',
+    rawType: vehicle.type || 'undefined',
+    rawOwnershipType: vehicle.ownership_type ?? null,
+    resolvedOwnership: ownership,
+    isActive,
+    installmentValue: Number(vehicle.installment_value) || 0,
+    installmentsTotal: financing.totalInstallments,
+    installmentsPaid: financing.paidInstallments,
+    remainingInstallments: financing.remainingInstallments,
+    paymentDueDay: Number(vehicle.payment_due_day) || 0,
+    contractValue: Number(vehicle.contract_value) || 0,
+    rentalBillingPeriod: vehicle.rental_billing_period ?? null,
+    rentalDueDay: vehicle.rental_due_day ?? null,
+    contractStartDate: vehicle.contract_start_date ?? null,
+    contractEndDate: vehicle.contract_end_date ?? null,
+    targetCategoryFound: Boolean(targetCat),
+    targetCategoryId: targetCat?.id ?? null,
+    targetCategoryName: targetCat?.nome ?? null,
+    targetCategoryTipo: targetCat?.tipo ?? null,
+    availableCategoriesCount: categorias.length,
+    sampleCategoryNames: categorias.slice(0, 12).map((c) => `${c.nome}(${c.tipo})`),
+    existingLancamentosCount: existingLancamentos.length,
+    existingForVehicleCount: existingForVehicle.length,
+    candidateDates: [],
+    skippedDates: [],
+    globalSkipReason: null,
+    wouldCreateDates: [],
+  };
+
+  if (!userId) return { ...base, globalSkipReason: 'missing_user_id' };
+  if (!vehicle?.id) return { ...base, globalSkipReason: 'missing_vehicle_id' };
+  if (!today || !maxDate) return { ...base, globalSkipReason: 'invalid_today' };
+  if (!isActive) return { ...base, globalSkipReason: 'inactive_status' };
+  if (ownership === 'paid_off') return { ...base, globalSkipReason: 'paid_off_ownership' };
+
+  const existingKeys = new Set<string>();
+  const existingDocIds = new Set<string>();
+  const existingVehicleCatDate = new Set<string>();
+  const existingRentalDates = new Set<string>();
+  const existingRentalMonths = new Set<string>();
+  const existingInstallmentRealizedMonths = new Set<string>();
+  const existingInstallmentPlannedMonths = new Set<string>();
+
+  for (const item of existingLancamentos) {
+    if (item.id) existingDocIds.add(item.id);
+    if (item.planned_key) existingKeys.add(item.planned_key);
+    const d = (item.data || '').slice(0, 10);
+    const ym = d.slice(0, 7);
+    if (item.vehicle_id && item.categoria_id && d) {
+      existingVehicleCatDate.add(`${item.vehicle_id}__${item.categoria_id}__${d}`);
+    }
+    if (item.vehicle_id && d) {
+      if (isLancamentoMatchingSource(item, 'vehicle_rental', categoriasById, rentalCategory?.id)) {
+        existingRentalDates.add(`${item.vehicle_id}__${d}`);
+        if (ym.length === 7) existingRentalMonths.add(`${item.vehicle_id}__${ym}`);
+      }
+      if (isLancamentoMatchingSource(item, 'vehicle_financing', categoriasById, installmentCategory?.id)) {
+        if (ym.length === 7) {
+          if (isPlannedLancamento(item)) {
+            existingInstallmentPlannedMonths.add(`${item.vehicle_id}__${ym}`);
+          } else {
+            existingInstallmentRealizedMonths.add(`${item.vehicle_id}__${ym}`);
+          }
+        }
+      }
+    }
+  }
+
+  if (ownership === 'financed') {
+    if (base.installmentValue <= 0) return { ...base, globalSkipReason: 'non_positive_installment_value' };
+    if (base.remainingInstallments <= 0) return { ...base, globalSkipReason: 'no_remaining_installments' };
+    if (base.paymentDueDay < 1 || base.paymentDueDay > 31) return { ...base, globalSkipReason: 'invalid_due_day' };
+    if (!installmentCategory) return { ...base, globalSkipReason: 'missing_category' };
+
+    const candidateDates = getMonthlyOccurrences(base.paymentDueDay, today, maxDate);
+    base.candidateDates = candidateDates;
+    if (candidateDates.length === 0) return { ...base, globalSkipReason: 'no_dates_in_window' };
+
+    let scheduledOffset = 0;
+    for (const dateStr of candidateDates) {
+      if (dateStr < currentMonthStartStr) {
+        base.skippedDates.push({ dateStr, reason: 'before_current_month' });
+        continue;
+      }
+      if (scheduledOffset >= base.remainingInstallments) {
+        base.skippedDates.push({ dateStr, reason: 'exceeds_remaining_installments' });
+        break;
+      }
+      const ym = dateStr.slice(0, 7);
+      const monthKey = `${vehicle.id}__${ym}`;
+      const plannedKey = buildPlannedKey('vehicle_financing', vehicle.id, dateStr);
+      const docId = buildPlannedDocId('vehicle_financing', vehicle.id, dateStr);
+      const comboKey = `${vehicle.id}__${installmentCategory.id}__${dateStr}`;
+
+      if (existingInstallmentRealizedMonths.has(monthKey)) {
+        base.skippedDates.push({ dateStr, reason: 'existing_realized_month' });
+        continue;
+      }
+      if (existingInstallmentPlannedMonths.has(monthKey)) {
+        base.skippedDates.push({ dateStr, reason: 'existing_planned_month' });
+        scheduledOffset += 1;
+        continue;
+      }
+      if (existingDocIds.has(docId)) {
+        base.skippedDates.push({ dateStr, reason: 'existing_doc_id' });
+        scheduledOffset += 1;
+        continue;
+      }
+      if (existingKeys.has(plannedKey)) {
+        base.skippedDates.push({ dateStr, reason: 'existing_planned_key' });
+        scheduledOffset += 1;
+        continue;
+      }
+      if (existingVehicleCatDate.has(comboKey)) {
+        base.skippedDates.push({ dateStr, reason: 'existing_vehicle_cat_date' });
+        scheduledOffset += 1;
+        continue;
+      }
+      scheduledOffset += 1;
+      base.wouldCreateDates.push(dateStr);
+    }
+
+    if (base.wouldCreateDates.length === 0) {
+      base.globalSkipReason = 'all_dates_skipped';
+    }
+    return base;
+  }
+
+  // Rented
+  if (base.contractValue <= 0) return { ...base, globalSkipReason: 'non_positive_contract_value' };
+  if (!rentalCategory) return { ...base, globalSkipReason: 'missing_category' };
+
+  const contractEnd = parseDateSafe(vehicle.contract_end_date);
+  const effectiveMaxDate = contractEnd && contractEnd < maxDate ? contractEnd : maxDate;
+  if (effectiveMaxDate < today) return { ...base, globalSkipReason: 'contract_ended' };
+
+  const { dates, isWeekly } = computeRentalDatesForVehicle(vehicle, today, maxDate, false);
+  base.candidateDates = dates;
+  if (dates.length === 0) return { ...base, globalSkipReason: 'no_dates_in_window' };
+
+  for (const dateStr of dates) {
+    if (isWeekly ? dateStr < todayStr : dateStr < currentMonthStartStr) {
+      base.skippedDates.push({ dateStr, reason: isWeekly ? 'before_today' : 'before_current_month' });
+      continue;
+    }
+    const ym = dateStr.slice(0, 7);
+    const plannedKey = buildPlannedKey('vehicle_rental', vehicle.id, dateStr);
+    const docId = buildPlannedDocId('vehicle_rental', vehicle.id, dateStr);
+    const comboKey = `${vehicle.id}__${rentalCategory.id}__${dateStr}`;
+    const dateKey = `${vehicle.id}__${dateStr}`;
+    const monthKey = `${vehicle.id}__${ym}`;
+
+    if (existingDocIds.has(docId)) {
+      base.skippedDates.push({ dateStr, reason: 'existing_doc_id' });
+      continue;
+    }
+    if (existingKeys.has(plannedKey)) {
+      base.skippedDates.push({ dateStr, reason: 'existing_planned_key' });
+      continue;
+    }
+    if (existingVehicleCatDate.has(comboKey)) {
+      base.skippedDates.push({ dateStr, reason: 'existing_vehicle_cat_date' });
+      continue;
+    }
+    if (existingRentalDates.has(dateKey)) {
+      base.skippedDates.push({ dateStr, reason: 'existing_rental_date' });
+      continue;
+    }
+    if (!isWeekly && existingRentalMonths.has(monthKey)) {
+      base.skippedDates.push({ dateStr, reason: 'existing_rental_month' });
+      continue;
+    }
+    base.wouldCreateDates.push(dateStr);
+  }
+
+  if (base.wouldCreateDates.length === 0) {
+    base.globalSkipReason = 'all_dates_skipped';
+  }
+  return base;
+}
+
 export interface VehiclePlannedSyncPlan {
   toCreate: PlannedEntryDraft[];
   toUpdate: Array<{

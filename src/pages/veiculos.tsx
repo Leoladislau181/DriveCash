@@ -35,6 +35,7 @@ import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/f
 import { docToCategoria, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
 import {
   buildVehiclePlannedSyncPlan,
+  explainVehiclePlannedGeneration,
   findRentalCategory,
   findVehicleInstallmentCategory,
   getFuturePlannedLancamentosForVehicle,
@@ -325,6 +326,9 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
         let userCats = categorias;
 
         if (targetOwnership !== 'financed' && targetOwnership !== 'rented') {
+          console.info('[planned-debug][veiculos] category: skipped (ownership not financed/rented)', {
+            targetOwnership,
+          });
           return { catsForPlan: userCats };
         }
 
@@ -334,12 +338,16 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             : findRentalCategory(list);
 
         let existingTarget = findTarget(userCats);
+        let queriedRemote = false;
+        let remoteCount = 0;
 
         if (!existingTarget && isNetworkOnline()) {
+          queriedRemote = true;
           const catSnap = await getDocs(
             query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(200)),
           );
           const remoteCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
+          remoteCount = remoteCats.length;
           if (remoteCats.length > 0) {
             userCats = remoteCats;
             existingTarget = findTarget(userCats);
@@ -347,6 +355,15 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
         }
 
         if (existingTarget) {
+          console.info('[planned-debug][veiculos] category: found existing', {
+            targetOwnership,
+            queriedRemote,
+            remoteCount,
+            categoryId: existingTarget.id,
+            categoryName: existingTarget.nome,
+            categoryTipo: existingTarget.tipo,
+            localCount: categorias.length,
+          });
           return { catsForPlan: userCats };
         }
 
@@ -376,6 +393,11 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
         };
 
         if (!isNetworkOnline()) {
+          console.info('[planned-debug][veiculos] category: offline, queued fallback', {
+            targetOwnership,
+            docId,
+            nome,
+          });
           return {
             catsForPlan: [...userCats, createdCategory],
             createdCategory,
@@ -388,12 +410,21 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
         }
 
         const nowTs = serverTimestamp();
+        console.info('[planned-debug][veiculos] category: creating default in Firestore', {
+          targetOwnership,
+          queriedRemote,
+          remoteCount,
+          docId,
+          nome,
+        });
         // Persist category before batch-creating lancamentos so Firestore Rules get()/getAfter() passes.
         await setDoc(doc(db, 'categorias', docId), {
           ...rawPayload,
           createdAt: nowTs,
           updatedAt: nowTs,
         });
+
+        console.info('[planned-debug][veiculos] category: created default OK', { docId });
 
         return {
           catsForPlan: [...userCats, createdCategory],
@@ -426,6 +457,27 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             (!vehicleRecord.status || vehicleRecord.status === 'active') &&
             (targetOwnership === 'financed' || targetOwnership === 'rented');
 
+          console.info('[planned-debug][veiculos] sync start', {
+            mode,
+            online: isNetworkOnline(),
+            userId: user.id,
+            vehicleId: vehicleRecord.id,
+            status: vehicleRecord.status,
+            rawType: vehicleRecord.type,
+            rawOwnershipType: vehicleRecord.ownership_type ?? null,
+            resolvedOwnership: targetOwnership,
+            shouldEnsureCategory,
+            installment_value: vehicleRecord.installment_value ?? null,
+            installments_total: vehicleRecord.installments_total ?? null,
+            installments_paid: vehicleRecord.installments_paid ?? null,
+            payment_due_day: vehicleRecord.payment_due_day ?? null,
+            contract_value: vehicleRecord.contract_value ?? null,
+            rental_billing_period: vehicleRecord.rental_billing_period ?? null,
+            rental_due_day: vehicleRecord.rental_due_day ?? null,
+            categoriasCount: categorias.length,
+            lancamentosCount: lancamentos.length,
+          });
+
           const catResult = shouldEnsureCategory
             ? await resolveCatsWithEnsure(targetOwnership)
             : { catsForPlan: categorias };
@@ -433,6 +485,14 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
           ensureCategoryPayload = catResult.ensureCategoryPayload;
 
           const todayStr = format(new Date(), 'yyyy-MM-dd');
+          const diagnostic = explainVehiclePlannedGeneration({
+            userId: user.id,
+            vehicle: vehicleRecord,
+            categorias: catResult.catsForPlan,
+            existingLancamentos: lancamentos,
+            todayStr,
+            monthsAhead: 3,
+          });
           const syncPlan = buildVehiclePlannedSyncPlan({
             userId: user.id,
             vehicle: vehicleRecord,
@@ -442,11 +502,36 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             monthsAhead: 3,
           });
 
+          console.info('[planned-debug][veiculos] sync plan', {
+            mode,
+            diagnostic,
+            toCreateCount: syncPlan.toCreate.length,
+            toCreate: syncPlan.toCreate.map((d) => ({
+              docId: d.docId,
+              data: d.payload.data,
+              valor: d.payload.valor,
+              categoria_id: d.payload.categoria_id,
+              observacao: d.payload.observacao,
+              status: d.payload.status,
+              planned_source: d.payload.planned_source,
+            })),
+            toUpdateCount: syncPlan.toUpdate.length,
+            toUpdateIds: syncPlan.toUpdate.map((u) => u.id),
+            toDeleteCount: syncPlan.toDeleteIds.length,
+            toDeleteIds: syncPlan.toDeleteIds,
+          });
+
           if (
             syncPlan.toCreate.length === 0 &&
             syncPlan.toUpdate.length === 0 &&
             syncPlan.toDeleteIds.length === 0
           ) {
+            console.warn('[planned-debug][veiculos] sync result: no_changes_to_commit', {
+              mode,
+              vehicleId: vehicleRecord.id,
+              globalSkipReason: diagnostic.globalSkipReason,
+              skippedDates: diagnostic.skippedDates,
+            });
             return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
           }
 
@@ -475,6 +560,11 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
                 } as Lancamento);
               });
             }
+            console.info('[planned-debug][veiculos] sync result: enqueued_offline', {
+              mode,
+              count: sanitizedCreates.length,
+              docIds: sanitizedCreates.map((c) => c.docId),
+            });
             return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
           }
 
@@ -514,6 +604,13 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
           deletedLancamentoIds = syncPlan.toDeleteIds;
 
           await plannedBatch.commit();
+          console.info('[planned-debug][veiculos] sync result: committed_online', {
+            mode,
+            vehicleId: vehicleRecord.id,
+            createdDocIds: sanitizedCreates.map((c) => c.docId),
+            updatedIds: syncPlan.toUpdate.map((u) => u.id),
+            deletedIds: deletedLancamentoIds,
+          });
           return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
         } catch (err) {
           if (isOfflineNetworkError(err) && plannedToCreateForOffline.length > 0) {
@@ -524,9 +621,20 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
               payloads: plannedToCreateForOffline.map((c) => c.payload),
               ensureCategory: ensureCategoryPayload,
             });
+            console.warn('[planned-debug][veiculos] sync result: offline_fallback_after_error', {
+              mode,
+              count: plannedToCreateForOffline.length,
+              error: err instanceof Error ? err.message : String(err),
+            });
             return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds: [] };
           }
           console.error('[veiculos] Falha ao sincronizar lançamentos previstos:', err);
+          console.error('[planned-debug][veiculos] sync result: error', {
+            mode,
+            vehicleId: vehicleRecord.id,
+            error: err instanceof Error ? err.message : String(err),
+            code: (err as { code?: unknown } | null)?.code ?? null,
+          });
           return {
             warning:
               mode === 'create'
@@ -642,7 +750,21 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             item: newVehicleRecord,
           });
           dispatchPlannedPatches(syncResult);
+          console.info('[planned-debug][veiculos] create post-save dispatched', {
+            vehicleId: newVehicleRecord.id,
+            createdCategoryId: syncResult.createdCategory?.id ?? null,
+            upsertedCount: syncResult.upsertedLancamentos.length,
+            deletedCount: syncResult.deletedLancamentoIds.length,
+            warning: syncResult.warning || null,
+          });
         } else if (newVehicleRecord) {
+          console.warn('[planned-debug][veiculos] create skipped planned sync', {
+            vehicleId: newVehicleRecord.id,
+            newOwnership,
+            isNewActive,
+            rawOwnershipType: ownershipType,
+            rawStatus: status,
+          });
           notifyFinancePatch(user.id, {
             collection: 'vehicles',
             op: 'upsert',

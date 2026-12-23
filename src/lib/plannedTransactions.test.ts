@@ -3,6 +3,7 @@ import type { Categoria, Lancamento, Vehicle } from '@/types';
 import {
   buildVehiclePlannedSyncPlan,
   calculateBalanceBreakdown,
+  explainVehiclePlannedGeneration,
   generateMissingPlannedVehicleEntries,
   getFinancingInstallmentAdjustment,
   getFuturePlannedLancamentosForVehicle,
@@ -930,6 +931,104 @@ describe('plannedTransactions', () => {
       'Parcela 25/36 - Onix Admin',
       'Parcela 26/36 - Onix Admin',
       'Parcela 27/36 - Onix Admin',
+    ]);
+  });
+
+  it('explains step-by-step why a financed vehicle generates or skips planned entries', () => {
+    const newFinanced: Vehicle = {
+      id: 'v-fin-demo',
+      user_id: 'u-demo',
+      name: 'Demo Financiado',
+      plate: 'DEM-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 5000,
+      installment_value: 900,
+      installments_total: 24,
+      installments_paid: 5,
+      payment_due_day: 15,
+      created_at: '2026-12-23T00:00:00Z',
+    };
+
+    const okDiag = explainVehiclePlannedGeneration({
+      userId: 'u-demo',
+      vehicle: newFinanced,
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-23',
+      monthsAhead: 3,
+    });
+    expect(okDiag.globalSkipReason).toBeNull();
+    expect(okDiag.targetCategoryFound).toBe(true);
+    expect(okDiag.skippedDates).toEqual([]);
+    expect(okDiag.wouldCreateDates).toEqual([
+      '2026-12-15',
+      '2027-01-15',
+      '2027-02-15',
+      '2027-03-15',
+    ]);
+
+    const missingCatDiag = explainVehiclePlannedGeneration({
+      userId: 'u-demo',
+      vehicle: newFinanced,
+      categorias: [],
+      existingLancamentos: [],
+      todayStr: '2026-12-23',
+      monthsAhead: 3,
+    });
+    expect(missingCatDiag.globalSkipReason).toBe('missing_category');
+    expect(missingCatDiag.targetCategoryFound).toBe(false);
+    expect(missingCatDiag.wouldCreateDates).toEqual([]);
+
+    const legacyWithoutOwnership: Vehicle = {
+      ...newFinanced,
+      id: 'v-legacy-no-ownership',
+      ownership_type: undefined,
+    };
+    const legacyDiag = explainVehiclePlannedGeneration({
+      userId: 'u-demo',
+      vehicle: legacyWithoutOwnership,
+      categorias,
+      existingLancamentos: [],
+      todayStr: '2026-12-23',
+      monthsAhead: 3,
+    });
+    expect(legacyDiag.rawOwnershipType).toBeNull();
+    expect(legacyDiag.resolvedOwnership).toBe('paid_off');
+    expect(legacyDiag.globalSkipReason).toBe('paid_off_ownership');
+    expect(legacyDiag.wouldCreateDates).toEqual([]);
+
+    const withDecRealized: Lancamento[] = [
+      {
+        id: 'real-dec-demo',
+        user_id: 'u-demo',
+        tipo: 'despesa',
+        categoria_id: 'cat-parcela',
+        vehicle_id: 'v-fin-demo',
+        valor: 900,
+        data: '2026-12-10',
+        observacao: 'Parcela paga manualmente',
+        status: 'realized',
+        created_at: '2026-12-10T10:00:00Z',
+      },
+    ];
+    const skipMonthDiag = explainVehiclePlannedGeneration({
+      userId: 'u-demo',
+      vehicle: newFinanced,
+      categorias,
+      existingLancamentos: withDecRealized,
+      todayStr: '2026-12-23',
+      monthsAhead: 3,
+    });
+    expect(skipMonthDiag.globalSkipReason).toBeNull();
+    expect(skipMonthDiag.skippedDates).toEqual([
+      { dateStr: '2026-12-15', reason: 'existing_realized_month' },
+    ]);
+    expect(skipMonthDiag.wouldCreateDates).toEqual([
+      '2027-01-15',
+      '2027-02-15',
+      '2027-03-15',
     ]);
   });
 });
