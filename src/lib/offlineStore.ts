@@ -131,7 +131,6 @@ export function isOfflineNetworkError(err: unknown): boolean {
   return (
     code === 'unavailable' ||
     code === 'network-request-failed' ||
-    code === 'failed-precondition' ||
     message.includes('client is offline') ||
     message.includes('network error') ||
     message.includes('network request failed') ||

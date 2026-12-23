@@ -582,10 +582,34 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
             docIds: sanitizedDrafts.map((d) => d.docId),
             ensuredCategoryIds: categoriesToEnsure.map((c) => c.docId),
           });
+          const firstDocId = sanitizedDrafts[0]?.docId;
+          if (firstDocId) {
+            try {
+              const verifySnap = await getDoc(doc(db, 'lancamentos', firstDocId));
+              const verifyData = verifySnap.exists() ? verifySnap.data() : null;
+              console.info('[planned-debug][app] verify', {
+                docId: firstDocId,
+                exists: verifySnap.exists(),
+                fromCache: verifySnap.metadata?.fromCache ?? null,
+                hasPendingWrites: verifySnap.metadata?.hasPendingWrites ?? null,
+                status: verifyData?.status ?? null,
+                data: verifyData?.data ?? null,
+                valor: verifyData?.valor ?? null,
+                vehicle_id: verifyData?.vehicle_id ?? null,
+                categoria_id: verifyData?.categoria_id ?? null,
+              });
+            } catch (verifyErr) {
+              console.warn('[planned-debug][app] verify error', {
+                docId: firstDocId,
+                error: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+                code: (verifyErr as { code?: unknown } | null)?.code ?? null,
+              });
+            }
+          }
         }
         plannedGenKeyRef.current = runKey;
+        dispatchCreatedPatches();
         if (!cancelled) {
-          dispatchCreatedPatches();
           void refetch();
         }
       } catch (err) {

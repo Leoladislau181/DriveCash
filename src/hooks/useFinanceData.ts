@@ -2,10 +2,15 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   collection,
   doc,
+  documentId,
   getDocs,
   limit,
+  orderBy,
   query,
+  QueryConstraint,
+  QueryDocumentSnapshot,
   serverTimestamp,
+  startAfter,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -70,6 +75,102 @@ const DEFAULT_CATEGORIES: Array<{
   { slug: 'parcela_veiculo', nome: 'Parcela do veículo', tipo: 'despesa', is_system_default: true, is_deductible: false },
   { slug: 'seguro', nome: INSURANCE_CATEGORY_NAME, tipo: 'despesa', is_system_default: true, is_deductible: true },
 ];
+
+const LANCAMENTOS_PAGE_SIZE = 1000;
+const LANCAMENTOS_MAX_PAGES = 10;
+
+export interface FetchAllLancamentosResult {
+  docs: Array<{ id: string; data: () => Record<string, unknown> }>;
+  pagesFetched: number;
+  hitMaxPages: boolean;
+  usedFallback: boolean;
+}
+
+function isMissingIndexError(err: unknown): boolean {
+  const code =
+    typeof (err as { code?: unknown } | null)?.code === 'string'
+      ? (err as { code: string }).code.toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index');
+}
+
+export async function fetchAllUserLancamentos(
+  userId: string,
+  fetchPage?: (
+    cursor: QueryDocumentSnapshot | null,
+    pageSize: number,
+  ) => Promise<{ docs: Array<{ id: string; data: () => Record<string, unknown> }> }>,
+  fetchFallback?: (
+    maxRows: number,
+  ) => Promise<{ docs: Array<{ id: string; data: () => Record<string, unknown> }> }>,
+): Promise<FetchAllLancamentosResult> {
+  const runPage =
+    fetchPage ??
+    (async (cursor: QueryDocumentSnapshot | null, pageSize: number) => {
+      const constraints: QueryConstraint[] = [
+        where('user_id', '==', userId),
+        orderBy(documentId()),
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(pageSize),
+      ];
+      return getDocs(query(collection(db, 'lancamentos'), ...constraints));
+    });
+
+  const runFallback =
+    fetchFallback ??
+    (async (maxRows: number) =>
+      getDocs(query(collection(db, 'lancamentos'), where('user_id', '==', userId), limit(maxRows))));
+
+  const byId = new Map<string, { id: string; data: () => Record<string, unknown> }>();
+  let cursor: QueryDocumentSnapshot | null = null;
+  let pagesFetched = 0;
+  let hitMaxPages = false;
+
+  while (pagesFetched < LANCAMENTOS_MAX_PAGES) {
+    let snap: { docs: Array<{ id: string; data: () => Record<string, unknown> }> };
+    try {
+      snap = await runPage(cursor, LANCAMENTOS_PAGE_SIZE);
+    } catch (err) {
+      if (pagesFetched === 0 && isMissingIndexError(err)) {
+        const fallbackSnap = await runFallback(LANCAMENTOS_PAGE_SIZE);
+        for (const d of fallbackSnap.docs) {
+          byId.set(d.id, d);
+        }
+        return {
+          docs: Array.from(byId.values()),
+          pagesFetched: 1,
+          hitMaxPages: fallbackSnap.docs.length >= LANCAMENTOS_PAGE_SIZE,
+          usedFallback: true,
+        };
+      }
+      throw err;
+    }
+
+    pagesFetched += 1;
+    for (const d of snap.docs) {
+      byId.set(d.id, d);
+    }
+
+    if (snap.docs.length < LANCAMENTOS_PAGE_SIZE) {
+      break;
+    }
+
+    if (pagesFetched >= LANCAMENTOS_MAX_PAGES) {
+      hitMaxPages = true;
+      break;
+    }
+
+    cursor = snap.docs[snap.docs.length - 1] as QueryDocumentSnapshot;
+  }
+
+  return {
+    docs: Array.from(byId.values()),
+    pagesFetched,
+    hitMaxPages,
+    usedFallback: false,
+  };
+}
 
 export function useFinanceData(overrideUserId?: string, userProfile?: User) {
   const [categorias, setCategorias] = useState<Categoria[]>([]);
@@ -196,7 +297,9 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
         fetchCollection('categorias', 200),
         fetchCollection('vehicles', 100),
         fetchCollection('manutencoes', 300),
-        fetchCollection('lancamentos', 1000),
+        fetchAllUserLancamentos(userId).catch((err) => {
+          handleFirestoreError(err, OperationType.LIST, 'lancamentos');
+        }),
         fetchCollection('work_shifts', 500),
         fetchCollection('calculator_goals', 100),
         fetchCollection('insurances', 100).catch((err) => {
@@ -208,6 +311,20 @@ export function useFinanceData(overrideUserId?: string, userProfile?: User) {
           throw err;
         }),
       ]);
+
+      const plannedDocs = lanSnap.docs.filter((d) => {
+        const raw = d.data();
+        return raw.status === 'planned';
+      });
+      console.info('[planned-debug][fetch]', {
+        userId,
+        lancamentosCount: lanSnap.docs.length,
+        pagesFetched: lanSnap.pagesFetched,
+        hitMaxPages: lanSnap.hitMaxPages,
+        usedFallback: lanSnap.usedFallback,
+        plannedCount: plannedDocs.length,
+        samplePlannedIds: plannedDocs.slice(0, 8).map((d) => d.id),
+      });
 
       let catList = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
 

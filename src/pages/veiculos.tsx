@@ -30,7 +30,7 @@ import {
 import { calculateCompoundDepreciationProjection } from '@/lib/vehicleCostBreakdown';
 import { DEFAULT_MONTHLY_DEPRECIATION_PERCENT } from '@/lib/calculatorGoal';
 import { Categoria, Lancamento, Vehicle, Manutencao, User, WorkShift, FuelType, RentalBillingPeriod, VehicleOwnershipType, VehicleInsurance } from '@/types';
-import { addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, stripUndefined } from '@/lib/firebase';
 import { docToCategoria, sanitizeLancamentoInput, truncateString } from '@/lib/firestoreHelpers';
 import {
@@ -611,6 +611,28 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             updatedIds: syncPlan.toUpdate.map((u) => u.id),
             deletedIds: deletedLancamentoIds,
           });
+          const firstCreatedId = sanitizedCreates[0]?.docId;
+          if (firstCreatedId) {
+            try {
+              const verifySnap = await getDoc(doc(db, 'lancamentos', firstCreatedId));
+              const verifyData = verifySnap.exists() ? verifySnap.data() : null;
+              console.info('[planned-debug][veiculos] verify', {
+                docId: firstCreatedId,
+                exists: verifySnap.exists(),
+                fromCache: verifySnap.metadata?.fromCache ?? null,
+                hasPendingWrites: verifySnap.metadata?.hasPendingWrites ?? null,
+                status: verifyData?.status ?? null,
+                data: verifyData?.data ?? null,
+                valor: verifyData?.valor ?? null,
+              });
+            } catch (verifyErr) {
+              console.warn('[planned-debug][veiculos] verify error', {
+                docId: firstCreatedId,
+                error: verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+                code: (verifyErr as { code?: unknown } | null)?.code ?? null,
+              });
+            }
+          }
           return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
         } catch (err) {
           if (isOfflineNetworkError(err) && plannedToCreateForOffline.length > 0) {
