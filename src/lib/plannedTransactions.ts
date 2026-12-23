@@ -243,6 +243,99 @@ export function findVehicleInstallmentCategory(categorias: Categoria[]): Categor
   );
 }
 
+export interface MissingVehiclePlannedCategoryDraft {
+  docId: string;
+  payload: {
+    user_id: string;
+    nome: string;
+    tipo: 'despesa';
+    is_system_default: true;
+    is_deductible: boolean;
+  };
+  displayCategoria: Categoria;
+}
+
+/**
+ * Returns default category drafts missing from `categorias` that are required to generate
+ * automatic planned entries for active financed or rented vehicles.
+ */
+export function getMissingVehiclePlannedCategoryDrafts(params: {
+  userId: string;
+  vehicles: Vehicle[];
+  categorias: Categoria[];
+  nowIso?: string;
+}): MissingVehiclePlannedCategoryDraft[] {
+  const { userId, vehicles, categorias, nowIso = new Date().toISOString() } = params;
+  if (!userId || vehicles.length === 0) return [];
+
+  const needsFinancing = vehicles.some((v) => {
+    if (!v || !v.id) return false;
+    if (v.status && v.status !== 'active') return false;
+    if (resolveVehicleOwnershipType(v) !== 'financed') return false;
+    const value = Number(v.installment_value) || 0;
+    const financing = calculateFinancingSummary(v);
+    const dueDay = Number(v.payment_due_day) || 0;
+    return value > 0 && financing.remainingInstallments > 0 && dueDay >= 1 && dueDay <= 31;
+  });
+
+  const needsRental = vehicles.some((v) => {
+    if (!v || !v.id) return false;
+    if (v.status && v.status !== 'active') return false;
+    if (resolveVehicleOwnershipType(v) !== 'rented') return false;
+    return (Number(v.contract_value) || 0) > 0;
+  });
+
+  const missing: MissingVehiclePlannedCategoryDraft[] = [];
+
+  if (needsFinancing && !findVehicleInstallmentCategory(categorias)) {
+    const docId = `${userId}_default_parcela_veiculo`;
+    missing.push({
+      docId,
+      payload: {
+        user_id: userId,
+        nome: VEHICLE_INSTALLMENT_CATEGORY_NAME,
+        tipo: 'despesa',
+        is_system_default: true,
+        is_deductible: false,
+      },
+      displayCategoria: {
+        id: docId,
+        user_id: userId,
+        nome: VEHICLE_INSTALLMENT_CATEGORY_NAME,
+        tipo: 'despesa',
+        is_system_default: true,
+        is_deductible: false,
+        created_at: nowIso,
+      },
+    });
+  }
+
+  if (needsRental && !findRentalCategory(categorias)) {
+    const docId = `${userId}_default_aluguel`;
+    missing.push({
+      docId,
+      payload: {
+        user_id: userId,
+        nome: VEHICLE_RENTAL_CATEGORY_NAME,
+        tipo: 'despesa',
+        is_system_default: true,
+        is_deductible: true,
+      },
+      displayCategoria: {
+        id: docId,
+        user_id: userId,
+        nome: VEHICLE_RENTAL_CATEGORY_NAME,
+        tipo: 'despesa',
+        is_system_default: true,
+        is_deductible: true,
+        created_at: nowIso,
+      },
+    });
+  }
+
+  return missing;
+}
+
 function getMonthlyOccurrences(
   dueDay: number,
   today: Date,

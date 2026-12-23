@@ -50,6 +50,11 @@ import { useFeatures } from '@/contexts/FeatureContext';
 
 import { PremiumLockedOverlay } from '@/components/PremiumLockedOverlay';
 import { notifyFinancePatch, showAppToast } from '@/lib/appFeedback';
+import {
+  enqueueOfflineItem,
+  isNetworkOnline,
+  isOfflineNetworkError,
+} from '@/lib/offlineStore';
 
 interface VeiculosProps {
   vehicles: Vehicle[];
@@ -315,21 +320,32 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
       const resolveCatsWithEnsure = async (targetOwnership: VehicleOwnershipType): Promise<{
         catsForPlan: Categoria[];
         createdCategory?: Categoria;
+        ensureCategoryPayload?: { docId: string; payload: Record<string, unknown>; displayCategoria: Categoria };
       }> => {
         let userCats = categorias;
-        if (userCats.length === 0) {
-          const catSnap = await getDocs(query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(200)));
-          userCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
-        }
 
         if (targetOwnership !== 'financed' && targetOwnership !== 'rented') {
           return { catsForPlan: userCats };
         }
 
-        const existingTarget =
+        const findTarget = (list: Categoria[]) =>
           targetOwnership === 'financed'
-            ? findVehicleInstallmentCategory(userCats)
-            : findRentalCategory(userCats);
+            ? findVehicleInstallmentCategory(list)
+            : findRentalCategory(list);
+
+        let existingTarget = findTarget(userCats);
+
+        if (!existingTarget && isNetworkOnline()) {
+          const catSnap = await getDocs(
+            query(collection(db, 'categorias'), where('user_id', '==', user.id), limit(200)),
+          );
+          const remoteCats = catSnap.docs.map((d) => docToCategoria(d.id, d.data()));
+          if (remoteCats.length > 0) {
+            userCats = remoteCats;
+            existingTarget = findTarget(userCats);
+          }
+        }
+
         if (existingTarget) {
           return { catsForPlan: userCats };
         }
@@ -341,20 +357,14 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             : VEHICLE_RENTAL_CATEGORY_NAME;
         const isDeductible = targetOwnership === 'rented';
         const docId = `${user.id}_default_${slug}`;
-        const nowTs = serverTimestamp();
         const nowIso = new Date().toISOString();
-
-        // Persist category before batch-creating lancamentos so Firestore Rules get() passes.
-        await setDoc(doc(db, 'categorias', docId), {
+        const rawPayload = {
           user_id: user.id,
           nome,
           tipo: 'despesa',
           is_system_default: true,
           is_deductible: isDeductible,
-          createdAt: nowTs,
-          updatedAt: nowTs,
-        });
-
+        };
         const createdCategory: Categoria = {
           id: docId,
           user_id: user.id,
@@ -364,9 +374,35 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
           is_deductible: isDeductible,
           created_at: nowIso,
         };
+
+        if (!isNetworkOnline()) {
+          return {
+            catsForPlan: [...userCats, createdCategory],
+            createdCategory,
+            ensureCategoryPayload: {
+              docId,
+              payload: rawPayload,
+              displayCategoria: createdCategory,
+            },
+          };
+        }
+
+        const nowTs = serverTimestamp();
+        // Persist category before batch-creating lancamentos so Firestore Rules get()/getAfter() passes.
+        await setDoc(doc(db, 'categorias', docId), {
+          ...rawPayload,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        });
+
         return {
           catsForPlan: [...userCats, createdCategory],
           createdCategory,
+          ensureCategoryPayload: {
+            docId,
+            payload: rawPayload,
+            displayCategoria: createdCategory,
+          },
         };
       };
 
@@ -382,6 +418,8 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
         const upsertedLancamentos: Lancamento[] = [];
         let deletedLancamentoIds: string[] = [];
         let createdCategory: Categoria | undefined;
+        let ensureCategoryPayload: { docId: string; payload: Record<string, unknown>; displayCategoria: Categoria } | undefined;
+        let plannedToCreateForOffline: Array<{ docId: string; payload: Record<string, unknown> }> = [];
         try {
           const targetOwnership = resolveVehicleOwnershipType(vehicleRecord);
           const shouldEnsureCategory =
@@ -392,6 +430,7 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             ? await resolveCatsWithEnsure(targetOwnership)
             : { catsForPlan: categorias };
           createdCategory = catResult.createdCategory;
+          ensureCategoryPayload = catResult.ensureCategoryPayload;
 
           const todayStr = format(new Date(), 'yyyy-MM-dd');
           const syncPlan = buildVehiclePlannedSyncPlan({
@@ -411,13 +450,38 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
             return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
           }
 
-          const plannedBatch = writeBatch(db);
-          const nowTs = serverTimestamp();
           const nowIso = new Date().toISOString();
           const existingById = new Map(lancamentos.map((l) => [l.id, l]));
+          const sanitizedCreates = syncPlan.toCreate.map(({ docId, payload: draftPayload }) => ({
+            docId,
+            payload: sanitizeLancamentoInput(draftPayload),
+          }));
+          plannedToCreateForOffline = sanitizedCreates;
 
-          syncPlan.toCreate.forEach(({ docId, payload: draftPayload }) => {
-            const sanitizedDraft = sanitizeLancamentoInput(draftPayload);
+          if (!isNetworkOnline()) {
+            if (sanitizedCreates.length > 0) {
+              await enqueueOfflineItem({
+                userId: user.id,
+                kind: 'create_lancamento',
+                docIds: sanitizedCreates.map((c) => c.docId),
+                payloads: sanitizedCreates.map((c) => c.payload),
+                ensureCategory: ensureCategoryPayload,
+              });
+              sanitizedCreates.forEach(({ docId, payload: sanitizedDraft }) => {
+                upsertedLancamentos.push({
+                  id: docId,
+                  ...sanitizedDraft,
+                  created_at: nowIso,
+                } as Lancamento);
+              });
+            }
+            return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
+          }
+
+          const plannedBatch = writeBatch(db);
+          const nowTs = serverTimestamp();
+
+          sanitizedCreates.forEach(({ docId, payload: sanitizedDraft }) => {
             plannedBatch.set(doc(db, 'lancamentos', docId), {
               ...sanitizedDraft,
               createdAt: nowTs,
@@ -452,6 +516,17 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
           await plannedBatch.commit();
           return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds };
         } catch (err) {
+          if (isOfflineNetworkError(err) && plannedToCreateForOffline.length > 0) {
+            await enqueueOfflineItem({
+              userId: user.id,
+              kind: 'create_lancamento',
+              docIds: plannedToCreateForOffline.map((c) => c.docId),
+              payloads: plannedToCreateForOffline.map((c) => c.payload),
+              ensureCategory: ensureCategoryPayload,
+            });
+            return { warning: '', createdCategory, upsertedLancamentos, deletedLancamentoIds: [] };
+          }
+          console.error('[veiculos] Falha ao sincronizar lançamentos previstos:', err);
           return {
             warning:
               mode === 'create'
@@ -521,11 +596,14 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
 
         resetForm();
         setIsFormOpen(false);
-        showAppToast('Veículo atualizado!');
-        refetch();
         if (syncResult.warning) {
           setErrorMsg(syncResult.warning);
+          showAppToast('Veículo atualizado, mas falhou ao gerar previstos.', 'error', 7000);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          showAppToast('Veículo atualizado!');
         }
+        refetch();
         return;
       } else {
         let newVehicleId = '';
@@ -551,7 +629,11 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
           : null;
 
         let postSaveWarning = '';
-        if (newVehicleRecord && (ownershipType === 'rented' || ownershipType === 'financed') && status === 'active') {
+        const newOwnership = newVehicleRecord ? resolveVehicleOwnershipType(newVehicleRecord) : ownershipType;
+        const isNewActive = newVehicleRecord
+          ? !newVehicleRecord.status || newVehicleRecord.status === 'active'
+          : status === 'active';
+        if (newVehicleRecord && (newOwnership === 'rented' || newOwnership === 'financed') && isNewActive) {
           const syncResult = await syncPlannedForVehicle(newVehicleRecord, 'create');
           postSaveWarning = syncResult.warning;
           notifyFinancePatch(user.id, {
@@ -571,14 +653,17 @@ export function Veiculos({ vehicles, categorias = [], lancamentos, manutencoes, 
         const createdName = name.trim();
         resetForm();
         setIsFormOpen(false);
-        showAppToast('Veículo salvo!');
-        refetch();
         if (postSaveWarning) {
           setErrorMsg(postSaveWarning);
+          showAppToast('Veículo salvo, mas falhou ao gerar previstos.', 'error', 7000);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          showAppToast('Veículo salvo!');
+          if (newVehicleId && isNewActive && newOwnership !== 'rented') {
+            setInsurancePromptVehicle({ id: newVehicleId, name: createdName });
+          }
         }
-        if (newVehicleId && status === 'active' && ownershipType !== 'rented') {
-          setInsurancePromptVehicle({ id: newVehicleId, name: createdName });
-        }
+        refetch();
         return;
       }
     } catch (err) {

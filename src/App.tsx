@@ -15,12 +15,14 @@ import {
   findRentalCategory,
   findVehicleInstallmentCategory,
   generateMissingPlannedVehicleEntries,
+  getMissingVehiclePlannedCategoryDrafts,
 } from '@/lib/plannedTransactions';
 import {
   findInsuranceCategory,
   generateMissingPlannedInsuranceEntries,
 } from '@/lib/vehicleInsurance';
-import { User } from '@/types';
+import { notifyFinancePatch } from '@/lib/appFeedback';
+import { Lancamento, User } from '@/types';
 import { isPremium, parseLocalDate } from '@/lib/utils';
 import { getLegalPageKindFromPath, LEGAL_NAVIGATE_EVENT, navigateToPath } from '@/lib/legal';
 import { Auth } from '@/pages/auth';
@@ -423,8 +425,9 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
   }, [user.id, refetchAll]);
 
   const plannedGenKeyRef = useRef<string>('');
+  const plannedGenAttemptsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
-    if (loading || !user.id || vehicles.length === 0 || categorias.length === 0) return;
+    if (loading || !user.id || vehicles.length === 0) return;
     const nowLocal = new Date();
     const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
     const vehiclesSig = vehicles
@@ -444,12 +447,25 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
     const catsSig = `${findRentalCategory(categorias)?.id || ''}:${findVehicleInstallmentCategory(categorias)?.id || ''}:${findInsuranceCategory(categorias)?.id || ''}`;
     const runKey = `${user.id}__${todayStr}__${catsSig}__${vehiclesSig}__${insurancesSig}`;
     if (plannedGenKeyRef.current === runKey) return;
-    plannedGenKeyRef.current = runKey;
+    const attempts = plannedGenAttemptsRef.current.get(runKey) || 0;
+    if (attempts >= 2) return;
+
+    const nowIso = nowLocal.toISOString();
+    const missingCategoryDrafts = getMissingVehiclePlannedCategoryDrafts({
+      userId: user.id,
+      vehicles,
+      categorias,
+      nowIso,
+    });
+    const catsForGen =
+      missingCategoryDrafts.length > 0
+        ? [...categorias, ...missingCategoryDrafts.map((c) => c.displayCategoria)]
+        : categorias;
 
     const vehicleDrafts = generateMissingPlannedVehicleEntries({
       userId: user.id,
       vehicles,
-      categorias,
+      categorias: catsForGen,
       existingLancamentos: lancamentos,
       todayStr,
       monthsAhead: 3,
@@ -458,48 +474,94 @@ function MainApp({ user, setUser }: { user: User; setUser: (u: User) => void }) 
       userId: user.id,
       insurances,
       vehicles,
-      categorias,
+      categorias: catsForGen,
       existingLancamentos: lancamentos,
       todayStr,
       monthsAhead: 3,
     });
     const drafts = [...vehicleDrafts, ...insuranceDrafts];
-    if (drafts.length === 0) return;
+    if (drafts.length === 0) {
+      plannedGenKeyRef.current = runKey;
+      return;
+    }
 
+    const usedCatIds = new Set(drafts.map((d) => d.payload.categoria_id));
+    const categoriesToEnsure = missingCategoryDrafts.filter((c) => usedCatIds.has(c.docId));
+    const sanitizedDrafts = drafts.map(({ docId, payload }) => ({
+      docId,
+      payload: sanitizeLancamentoInput(payload),
+    }));
+
+    plannedGenAttemptsRef.current.set(runKey, attempts + 1);
     let cancelled = false;
+
+    const dispatchCreatedPatches = () => {
+      categoriesToEnsure.forEach((cat) => {
+        notifyFinancePatch(user.id, {
+          collection: 'categorias',
+          op: 'upsert',
+          item: cat.displayCategoria,
+        });
+      });
+      notifyFinancePatch(user.id, {
+        collection: 'lancamentos',
+        op: 'upsertMany',
+        items: sanitizedDrafts.map(({ docId, payload }) => ({
+          id: docId,
+          ...payload,
+          created_at: nowIso,
+        } as Lancamento)),
+      });
+    };
+
+    const enqueueDraftsOffline = async () => {
+      await enqueueOfflineItem({
+        userId: user.id,
+        kind: 'create_lancamento',
+        docIds: sanitizedDrafts.map((d) => d.docId),
+        payloads: sanitizedDrafts.map((d) => d.payload),
+        ensureCategory: categoriesToEnsure[0],
+      });
+    };
+
     const persistDrafts = async () => {
       try {
         if (!isNetworkOnline()) {
-          await enqueueOfflineItem({
-            userId: user.id,
-            kind: 'create_lancamento',
-            docIds: drafts.map((d) => d.docId),
-            payloads: drafts.map((d) => sanitizeLancamentoInput(d.payload)),
-          });
+          await enqueueDraftsOffline();
         } else {
           const nowTs = serverTimestamp();
           const batch = writeBatch(db);
-          drafts.forEach(({ docId, payload }) => {
+          categoriesToEnsure.forEach((cat) => {
+            batch.set(doc(db, 'categorias', cat.docId), {
+              ...cat.payload,
+              createdAt: nowTs,
+              updatedAt: nowTs,
+            });
+          });
+          sanitizedDrafts.forEach(({ docId, payload }) => {
             batch.set(doc(db, 'lancamentos', docId), {
-              ...sanitizeLancamentoInput(payload),
+              ...payload,
               createdAt: nowTs,
               updatedAt: nowTs,
             });
           });
           await batch.commit();
         }
+        plannedGenKeyRef.current = runKey;
         if (!cancelled) {
+          dispatchCreatedPatches();
           void refetch();
         }
       } catch (err) {
         if (isOfflineNetworkError(err)) {
-          await enqueueOfflineItem({
-            userId: user.id,
-            kind: 'create_lancamento',
-            docIds: drafts.map((d) => d.docId),
-            payloads: drafts.map((d) => sanitizeLancamentoInput(d.payload)),
-          });
-          if (!cancelled) void refetch();
+          await enqueueDraftsOffline();
+          plannedGenKeyRef.current = runKey;
+          if (!cancelled) {
+            dispatchCreatedPatches();
+            void refetch();
+          }
+        } else {
+          console.error('[App] Falha ao gerar lançamentos previstos automaticamente:', err);
         }
       }
     };

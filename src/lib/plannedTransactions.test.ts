@@ -6,6 +6,7 @@ import {
   generateMissingPlannedVehicleEntries,
   getFinancingInstallmentAdjustment,
   getFuturePlannedLancamentosForVehicle,
+  getMissingVehiclePlannedCategoryDrafts,
   getNextPaidInstallments,
   getPreviousPaidInstallments,
   getUpcomingPlannedTransactions,
@@ -868,6 +869,67 @@ describe('plannedTransactions', () => {
       '2027-01-05',
       '2027-02-05',
       '2027-03-05',
+    ]);
+  });
+
+  it('detects missing default categories for active financed and rented vehicles and generates Dec/2026-Mar/2027 entries once provided', () => {
+    const financed: Vehicle = {
+      id: 'v-fin-nocat',
+      user_id: 'u-admin',
+      name: 'Onix Admin',
+      plate: 'ADM-2026',
+      type: 'own',
+      ownership_type: 'financed',
+      status: 'active',
+      initial_odometer: 10000,
+      installment_value: 1284.57,
+      installments_total: 36,
+      installments_paid: 23,
+      payment_due_day: 5,
+      created_at: '2026-12-23T00:00:00Z',
+    };
+    const inactiveRented: Vehicle = {
+      id: 'v-rent-off',
+      user_id: 'u-admin',
+      name: 'Antigo',
+      plate: 'OLD-0001',
+      type: 'rented',
+      ownership_type: 'rented',
+      status: 'deactivated',
+      initial_odometer: 5000,
+      contract_value: 2000,
+      rental_billing_period: 'monthly',
+      rental_due_day: 5,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+
+    const missing = getMissingVehiclePlannedCategoryDrafts({
+      userId: 'u-admin',
+      vehicles: [financed, inactiveRented],
+      categorias: [],
+      nowIso: '2026-12-23T12:00:00Z',
+    });
+    expect(missing.map((m) => m.docId)).toEqual(['u-admin_default_parcela_veiculo']);
+
+    const drafts = generateMissingPlannedVehicleEntries({
+      userId: 'u-admin',
+      vehicles: [financed, inactiveRented],
+      categorias: missing.map((m) => m.displayCategoria),
+      existingLancamentos: [],
+      todayStr: '2026-12-23',
+      monthsAhead: 3,
+    });
+    expect(drafts.map((d) => d.payload.data)).toEqual([
+      '2026-12-05',
+      '2027-01-05',
+      '2027-02-05',
+      '2027-03-05',
+    ]);
+    expect(drafts.map((d) => d.payload.observacao)).toEqual([
+      'Parcela 24/36 - Onix Admin',
+      'Parcela 25/36 - Onix Admin',
+      'Parcela 26/36 - Onix Admin',
+      'Parcela 27/36 - Onix Admin',
     ]);
   });
 });

@@ -1043,5 +1043,123 @@ describe('Veiculos patrimônio estimado card', () => {
       vi.useRealTimers();
     }
   });
+
+  it('queries Firestore and creates missing "Parcela do veículo" category even when unrelated categories exist in state', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 11, 23, 12, 0, 0));
+    try {
+      const unrelatedCat: Categoria = {
+        id: 'cat-comb',
+        user_id: 'u1',
+        nome: 'Combustível',
+        tipo: 'despesa',
+        is_system_default: true,
+        created_at: '2026-01-01T00:00:00Z',
+      };
+      mockGetDocs.mockResolvedValueOnce({
+        docs: [
+          {
+            id: 'cat-comb',
+            data: () => ({ user_id: 'u1', nome: 'Combustível', tipo: 'despesa', is_system_default: true }),
+          },
+        ],
+      });
+
+      render(
+        <FeatureProvider user={user}>
+          <Veiculos
+            vehicles={[]}
+            categorias={[unrelatedCat]}
+            lancamentos={[]}
+            manutencoes={[]}
+            workShifts={[]}
+            refetch={vi.fn()}
+            user={user}
+          />
+        </FeatureProvider>,
+      );
+
+      fireEvent.click(screen.getByText('Adicionar Veículo'));
+      fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'Onix Novo' } });
+      fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'ONX-9999' } });
+      fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '12000' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+      fireEvent.change(screen.getByLabelText(/Valor da parcela/i), { target: { value: '128457' } });
+      fireEvent.change(screen.getByLabelText(/Número total de parcelas/i), { target: { value: '36' } });
+      fireEvent.change(screen.getByLabelText(/Parcelas já pagas/i), { target: { value: '23' } });
+      fireEvent.change(screen.getByLabelText(/Dia de vencimento da parcela/i), { target: { value: '5' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+      await waitFor(() => {
+        expect(mockGetDocs).toHaveBeenCalledTimes(1);
+        expect(mockSetDoc).toHaveBeenCalledTimes(1);
+        expect(mockBatchSet).toHaveBeenCalledTimes(4);
+        expect(mockBatchCommit).toHaveBeenCalledTimes(1);
+      });
+
+      const createdDates = mockBatchSet.mock.calls.map((c) => (c[1] as { data: string }).data);
+      expect(createdDates).toEqual(['2026-12-05', '2027-01-05', '2027-02-05', '2027-03-05']);
+      expect(mockBatchSet.mock.calls.every((c) => (c[1] as { valor: number }).valor === 1284.57)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows visible error banner and skips insurance prompt modal when planned batch fails on vehicle create', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const parcelCat: Categoria = {
+      id: 'u1_default_parcela_veiculo',
+      user_id: 'u1',
+      nome: 'Parcela do veículo',
+      tipo: 'despesa',
+      is_system_default: true,
+      created_at: '2026-01-01T00:00:00Z',
+    };
+    mockBatchCommit.mockRejectedValueOnce(new Error('Missing or insufficient permissions.'));
+
+    try {
+      render(
+        <FeatureProvider user={user}>
+          <Veiculos
+            vehicles={[]}
+            categorias={[parcelCat]}
+            lancamentos={[]}
+            manutencoes={[]}
+            workShifts={[]}
+            refetch={vi.fn()}
+            user={user}
+          />
+        </FeatureProvider>,
+      );
+
+      fireEvent.click(screen.getByText('Adicionar Veículo'));
+      fireEvent.change(screen.getByPlaceholderText('Ex: Corolla 2015'), { target: { value: 'Polo Erro' } });
+      fireEvent.change(screen.getByPlaceholderText('ABC-1234'), { target: { value: 'ERR-0001' } });
+      fireEvent.change(screen.getByPlaceholderText('Ex: 50000'), { target: { value: '5000' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Próprio quitado' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Próprio financiado' }));
+      fireEvent.change(screen.getByLabelText(/Valor da parcela/i), { target: { value: '128457' } });
+      fireEvent.change(screen.getByLabelText(/Número total de parcelas/i), { target: { value: '36' } });
+      fireEvent.change(screen.getByLabelText(/Parcelas já pagas/i), { target: { value: '23' } });
+      fireEvent.change(screen.getByLabelText(/Dia de vencimento da parcela/i), { target: { value: '5' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Salvar Veículo' }));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('vehicle-page-error-banner')).toBeTruthy();
+      });
+      expect(screen.getByTestId('vehicle-page-error-banner').textContent).toContain(
+        'Missing or insufficient permissions.',
+      );
+      expect(screen.queryByTestId('new-vehicle-insurance-prompt')).toBeNull();
+      expect(consoleErrorSpy).toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });
 
